@@ -562,6 +562,8 @@ def detect_available_plugins() -> List[str]:
             'boundarylayerconductance': ['createBoundaryLayerConductanceModel'],
             'planthydraulics': ['createPlantHydraulicsModel'],
             'soiltransport': ['createSoilTransportModel'],
+            'physicsengine': ['createPhysicsEngine'],
+            'robotics': ['createFruitHarvestTask'],
             'lidar': ['createLiDARcloud', 'addLiDARScan'],
             'aeriallidar': ['createAerialLiDARmodel'],
             'plantarchitecture': ['createPlantArchitecture'],

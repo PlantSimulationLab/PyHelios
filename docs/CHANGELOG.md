@@ -1,5 +1,37 @@
 # Changelog
 
+# [Unreleased]
+
+- Updated helios-core to the dev/physicsengine branch (Helios 1.3.99 with the physics engine and robotics plug-ins)
+
+## Build
+- The `physicsengine` and `robotics` plugins are built by default (MuJoCo 3.16.0 is downloaded and built with them); PyPI wheels do not include them yet
+
+## Context
+- Results seeded with `seedRandomGenerator()` (plant growth, canopies, scans) differ from earlier versions, since Helios's random distributions are now the same on every platform
+
+## EnergyBalance
+- `evaluateAirEnergyBalance()` now raises an error when the air temperature comes out non-finite (such as for a canopy with no height), instead of returning NaN
+
+## PhysicsEngine
+- Added the `PhysicsEngine` plugin, which simulates plants, articulations, kinematic boxes and robot models with MuJoCo in many parallel instances
+- Added `PlantArticulation` and `NearestPlantOrgan`, for choosing which plant links to simulate and finding the organ nearest a point
+- Added `ContactSensor`, which splits the contact force on a robot body by what touches it
+
+## Robotics
+- Added `FruitHarvestTask`, the robotics plugin's fruit-picking reinforcement learning task, with its wrist camera and movie rendering
+- Added `Robot`, `VacuumCup`, `VacuumCupGripAction`, `ToolVelocityAction`, `ProtectiveStop`, `JointPositionAction`, `JointVelocityAction`, `ControlLoop` and `ParallelRobotSimulations`, with methods that read or set every copy in one call
+- Added `RobotCamera`, which renders color, depth, primitive and object images of a simulation instance
+
+## RobotLearning
+- Added `pyhelios.robotlearning.FruitHarvestVecEnv`, a Stable-Baselines3 vector environment over the fruit harvest task, with its scripted controller and `evaluate()`
+- Added `RobotTask` and `make_vec_env()`, which turn a robot task written in Python into a Stable-Baselines3 vector environment
+- Added `record()`, `render_movie()` and `export_policy()` (to ONNX) for robot learning environments
+- Added the `rl` install extra: `pip install pyhelios3d[rl]`
+- Added `RobotTask.after_step()` and `RobotTask.episode_info()`, for bookkeeping between a control step and its observation and for extra infos of finished episodes
+- Added the `two_arm_apple_harvest` task (`pyhelios.robotlearning.tasks.two_arm_harvest`): a gantry with two suction arms that picks as many apples as it can from a fruiting wall and delivers them to a bin
+- `make_vec_env()` finds the tasks shipped in `pyhelios.robotlearning.tasks` by name without their module being imported first
+
 # [v0.1.42] 2026-11-14
 
 - Updated helios-core to v1.3.97

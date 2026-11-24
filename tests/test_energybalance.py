@@ -5,6 +5,7 @@ This module tests the EnergyBalanceModel class and energy balance simulation cap
 Tests are designed to work in both native and mock modes.
 """
 
+import math
 import pytest
 import sys
 import os
@@ -646,7 +647,7 @@ class TestEnergyBalanceEdgeCases:
     def test_very_small_timesteps(self):
         """Test energy balance with very small timesteps"""
         with Context() as context:
-            context.addPatch(center=vec3(0, 0, 1), size=vec2(1, 1))
+            uuid = context.addPatch(center=vec3(0, 0, 1), size=vec2(1, 1))
             
             # Set up radiation data required for energy balance
             setup_radiation_for_energy_balance(context, "SW")
@@ -657,14 +658,16 @@ class TestEnergyBalanceEdgeCases:
                 # Test very small timestep (should still work)
                 energy_balance.run(dt=0.1)  # 0.1 second
                 
-                # Test very small air energy balance timestep
-                energy_balance.enableAirEnergyBalance()
+                # Test very small air energy balance timestep. A single flat patch has no canopy height
+                # of its own, which leaves the airspace undefined, so the heights are given.
+                energy_balance.enableAirEnergyBalance(canopy_height_m=1.0, reference_height_m=2.0)
                 energy_balance.evaluateAirEnergyBalance(dt_sec=0.5, time_advance_sec=1.0)
+                assert math.isfinite(context.getPrimitiveData(uuid, "air_temperature"))
     
     def test_large_timesteps(self):
         """Test energy balance with large timesteps"""
         with Context() as context:
-            context.addPatch(center=vec3(0, 0, 1), size=vec2(1, 1))
+            uuid = context.addPatch(center=vec3(0, 0, 1), size=vec2(1, 1))
             
             # Set up radiation data required for energy balance
             setup_radiation_for_energy_balance(context, "SW")
@@ -675,9 +678,10 @@ class TestEnergyBalanceEdgeCases:
                 # Test large timestep
                 energy_balance.run(dt=3600.0)  # 1 hour
                 
-                # Test large air energy balance timestep
-                energy_balance.enableAirEnergyBalance()
+                # Test large air energy balance timestep (heights given: see test_very_small_timesteps)
+                energy_balance.enableAirEnergyBalance(canopy_height_m=1.0, reference_height_m=2.0)
                 energy_balance.evaluateAirEnergyBalance(dt_sec=300.0, time_advance_sec=7200.0)  # 5min steps, 2 hour total
+                assert math.isfinite(context.getPrimitiveData(uuid, "air_temperature"))
 
 @pytest.mark.cross_platform
 class TestCanopyAirspaceValidation:

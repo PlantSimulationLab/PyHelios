@@ -23,4 +23,7 @@ from . import ULiDARWrapper
 from . import UParameterOptimizationWrapper
 from . import UPlantHydraulicsWrapper
 from . import USoilTransportWrapper
+from . import URoboticsWrapper
+from . import UPhysicsEngineWrapper
+from . import URobotWrapper
 

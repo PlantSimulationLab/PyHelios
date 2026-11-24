@@ -139,10 +139,13 @@ INPUT                  = pyhelios \
                          docs/plugin_lidar.md \
                          docs/plugin_parameteroptimization.md \
                          docs/plugin_photosynthesis.md \
+                         docs/plugin_physicsengine.md \
                          docs/plugin_plantarchitecture.md \
                          docs/plugin_planthydraulics.md \
                          docs/plugin_soiltransport.md \
                          docs/plugin_radiation.md \
+                         docs/plugin_robotics.md \
+                         docs/robotlearning.md \
                          docs/plugin_solarposition.md \
                          docs/plugin_stomatalconductance.md \
                          docs/plugin_visualizer.md \
@@ -167,6 +170,9 @@ EXCLUDE                = pyhelios/plugins/__pycache__ \
                          pyhelios/wrappers/UPlantArchitectureWrapper.py \
                          pyhelios/wrappers/UPlantHydraulicsWrapper.py \
                          pyhelios/wrappers/USoilTransportWrapper.py \
+                         pyhelios/wrappers/UPhysicsEngineWrapper.py \
+                         pyhelios/wrappers/URobotWrapper.py \
+                         pyhelios/wrappers/URoboticsWrapper.py \
                          pyhelios/wrappers/URadiationModelWrapper.py \
                          pyhelios/wrappers/UEnergyBalanceWrapper.py \
                          pyhelios/wrappers/UPhotosynthesisWrapper.py \

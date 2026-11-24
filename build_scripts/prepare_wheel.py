@@ -13,6 +13,39 @@ from pathlib import Path
 import subprocess
 import ctypes
 
+# Plug-ins built by default but not shipped in wheels. physicsengine bundles MuJoCo as a third-party shared
+# library, whose packaging through auditwheel, delocate and delvewheel has not been verified on every platform;
+# robotics depends on it.
+WHEEL_EXCLUDED_PLUGINS = ['physicsengine', 'robotics']
+
+
+def add_wheel_exclusions(build_args):
+    """Return build_args with WHEEL_EXCLUDED_PLUGINS added to its --exclude list (build_helios.py keeps only the last --exclude)."""
+    if '--plugins' in build_args or any(arg.startswith('--plugins=') for arg in build_args):
+        # An explicit plug-in list is the caller's choice
+        return list(build_args)
+    args = []
+    excluded = []
+    i = 0
+    while i < len(build_args):
+        arg = build_args[i]
+        if arg == '--exclude':
+            i += 1
+            while i < len(build_args) and not build_args[i].startswith('-'):
+                excluded.extend(p for p in build_args[i].split(',') if p)
+                i += 1
+            continue
+        if arg.startswith('--exclude='):
+            excluded.extend(p for p in arg.split('=', 1)[1].split(',') if p)
+        else:
+            args.append(arg)
+        i += 1
+    for plugin in WHEEL_EXCLUDED_PLUGINS:
+        if plugin not in excluded:
+            excluded.append(plugin)
+    return args + ['--exclude'] + excluded
+
+
 def validate_library(lib_path):
     """
     Validate that library is a proper PyHelios library that can be loaded.
@@ -579,7 +612,7 @@ def main():
         print("  python build_scripts/build_helios.py --list-all-plugins")
         sys.exit(0 if '--help' in sys.argv or '-h' in sys.argv else 1)
     
-    build_args = sys.argv[1:]
+    build_args = add_wheel_exclusions(sys.argv[1:])
     build_and_prepare(build_args)
 
 if __name__ == '__main__':

@@ -52,7 +52,9 @@ INTEGRATED_PLUGINS = [
     "lidar",
     "parameteroptimization",
     "planthydraulics",
-    "soiltransport"
+    "soiltransport",
+    "physicsengine",
+    "robotics"
 ]
 
 # Execute dependency_resolver.py to get PluginDependencyResolver

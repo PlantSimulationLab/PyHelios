@@ -139,6 +139,19 @@ if("leafoptics" IN_LIST PLUGINS)
     list(APPEND PYHELIOS_WRAPPER_SOURCES ../native/src/pyhelios_wrapper_leafoptics.cpp)
 endif()
 
+if("physicsengine" IN_LIST PLUGINS)
+    list(APPEND PYHELIOS_WRAPPER_SOURCES ../native/src/pyhelios_wrapper_physicsengine.cpp)
+endif()
+
+if("robotics" IN_LIST PLUGINS)
+    list(APPEND PYHELIOS_WRAPPER_SOURCES ../native/src/pyhelios_wrapper_robot.cpp)
+endif()
+
+# FruitHarvestTask is compiled into the robotics plug-in only when plantarchitecture is in the build
+if("robotics" IN_LIST PLUGINS AND "plantarchitecture" IN_LIST PLUGINS)
+    list(APPEND PYHELIOS_WRAPPER_SOURCES ../native/src/pyhelios_wrapper_robotics.cpp)
+endif()
+
 if("lidar" IN_LIST PLUGINS)
     list(APPEND PYHELIOS_WRAPPER_SOURCES ../native/src/pyhelios_wrapper_lidar.cpp)
 endif()
@@ -272,6 +285,17 @@ if(NOT DEFINED ENV{CIBUILDWHEEL})
         target_include_directories(pyhelios_interface PRIVATE
             ${BASE_DIRECTORY}/plugins/leafoptics/include
         )
+    endif()
+endif()
+
+if(NOT DEFINED ENV{CIBUILDWHEEL})
+    # The include directories and the PUBLIC definitions (HELIOS_ROBOTICS_CAMERA, HELIOS_ROBOTICS_RADIATION)
+    # reach the shim through the plug-in targets
+    if("physicsengine" IN_LIST PLUGINS)
+        target_link_libraries(pyhelios_interface PUBLIC physicsengine)
+    endif()
+    if("robotics" IN_LIST PLUGINS)
+        target_link_libraries(pyhelios_interface PUBLIC robotics)
     endif()
 endif()
 
@@ -434,6 +458,18 @@ if("leafoptics" IN_LIST PLUGINS)
     )
 endif()
 
+if("physicsengine" IN_LIST PLUGINS)
+    target_include_directories(pyhelios_shared PRIVATE
+        ${BASE_DIRECTORY}/plugins/physicsengine/include
+    )
+endif()
+
+if("robotics" IN_LIST PLUGINS)
+    target_include_directories(pyhelios_shared PRIVATE
+        ${BASE_DIRECTORY}/plugins/robotics/include
+    )
+endif()
+
 if("lidar" IN_LIST PLUGINS)
     target_include_directories(pyhelios_shared PRIVATE
         ${BASE_DIRECTORY}/plugins/lidar/include
@@ -560,5 +596,23 @@ if("radiation" IN_LIST PLUGINS AND WIN32)
         "${CMAKE_BINARY_DIR}/lib/${OPTIX_DLL}"
         COMMENT "Copying OptiX DLL to lib directory for wheel packaging"
     )
+endif()
+
+# MuJoCo (physicsengine) is a shared library that must be found next to libhelios, so that the build's lib
+# directory still loads when it is moved or packaged
+if("physicsengine" IN_LIST PLUGINS AND TARGET mujoco::mujoco)
+    if(WIN32)
+        # MuJoCo builds mujoco.dll into the build directory's root, not into lib/ beside libhelios.dll
+        add_custom_command(TARGET pyhelios_shared POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:mujoco::mujoco>" "${CMAKE_BINARY_DIR}/lib/"
+            COMMENT "Copying the MuJoCo DLL next to libhelios"
+        )
+    elseif(APPLE)
+        set_property(TARGET pyhelios_shared APPEND PROPERTY BUILD_RPATH "@loader_path")
+        set_property(TARGET pyhelios_shared APPEND PROPERTY INSTALL_RPATH "@loader_path")
+    else()
+        set_property(TARGET pyhelios_shared APPEND PROPERTY BUILD_RPATH "$ORIGIN")
+        set_property(TARGET pyhelios_shared APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
+    endif()
 endif()
 

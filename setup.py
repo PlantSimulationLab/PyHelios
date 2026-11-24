@@ -315,6 +315,15 @@ setup(
         'build': [
             'cmake',
         ],
+        # pyhelios.robotlearning: vector environments for training, policy export to ONNX, and movies
+        'rl': [
+            'gymnasium>=0.29',
+            'stable-baselines3>=2.0',
+            'onnx',
+            'onnxscript',
+            'imageio>=2.28',
+            'imageio-ffmpeg',
+        ],
     },
     
     # Entry points for build utilities

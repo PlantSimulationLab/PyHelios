@@ -1,0 +1,283 @@
+"""
+Tests for the two-arm gantry harvester task (pyhelios.robotlearning.tasks.two_arm_harvest).
+
+The native tests grow a mature apple fruiting wall (about a minute and 0.7 GB each), so they are marked slow.
+(The file name contains "robotics" so that the conftest skips its native tests when the robotics plug-in is not built.)
+"""
+
+import xml.etree.ElementTree as ET
+
+import numpy as np
+import pytest
+
+from pyhelios import VacuumCupParameters, PlantArticulationLinkType
+from pyhelios.robotlearning.tasks.two_arm_harvest import (ARMS, ARM_INDEX, ARM_OBSERVATION_SIZE, TwoArmAppleHarvest, TwoArmGantry, candidate_fruit, flexible_wood,
+                                                          gantry_urdf, scripted_actions)
+
+
+# ----------------------------------------------------------------------------------------------
+# Tests that need no native library
+# ----------------------------------------------------------------------------------------------
+
+@pytest.mark.cross_platform
+class TestGantryModel:
+
+    def test_six_sliding_joints_and_no_angular_ones(self):
+        robot = ET.fromstring(gantry_urdf(TwoArmGantry(), VacuumCupParameters()))
+        joints = {j.get("name"): j for j in robot.iter("joint")}
+        assert sorted(joints) == sorted(f"{arm}_{axis}" for arm in ARMS for axis in "yzx")
+        assert all(j.get("type") == "prismatic" for j in joints.values())
+        axes = {name: tuple(float(v) for v in j.find("axis").get("xyz").split()) for name, j in joints.items()}
+        for arm in ARMS:
+            assert axes[f"{arm}_y"] == (0, 1, 0) and axes[f"{arm}_z"] == (0, 0, 1) and axes[f"{arm}_x"] == (1, 0, 0)
+
+    @pytest.mark.parametrize("gantry", [TwoArmGantry(), TwoArmGantry(half_width=0.8, split_clearance=0.05, reach=0.9)])
+    def test_each_arm_stays_in_its_slice(self, gantry):
+        """The along-row travel of each arm, plus the cup's lip, never reaches the split at y = 0"""
+        cup = VacuumCupParameters()
+        robot = ET.fromstring(gantry_urdf(gantry, cup))
+        joints = {j.get("name"): j for j in robot.iter("joint")}
+        lip = cup.lip_radius + cup.lip_thickness
+        reach = {}
+        for arm in ARMS:
+            j = joints[f"{arm}_y"]
+            origin_y = float(j.find("origin").get("xyz").split()[1])
+            limit = j.find("limit")
+            low, high = origin_y + float(limit.get("lower")), origin_y + float(limit.get("upper"))
+            assert (low, high) == pytest.approx(gantry.slice(arm), abs=1e-4)
+            assert float(limit.get("lower")) <= 0 <= float(limit.get("upper"))  # the home pose is within the limits
+            reach[arm] = (low - lip, high + lip)
+        assert reach["left"][1] < 0 < reach["right"][0]
+        x_limit = joints["left_x"].find("limit")
+        assert (float(x_limit.get("lower")), float(x_limit.get("upper"))) == pytest.approx((0, gantry.reach))
+
+    def test_slices(self):
+        gantry = TwoArmGantry()
+        assert gantry.slice("left") == (-0.5, -0.03) and gantry.slice("right") == (0.03, 0.5)
+        with pytest.raises(ValueError):
+            gantry.slice("middle")
+
+    def test_candidate_fruit(self):
+        gantry = TwoArmGantry()
+        fruit, wood = int(PlantArticulationLinkType.FRUIT), int(PlantArticulationLinkType.INTERNODE)
+        positions = np.array([[-0.2, -0.2, 1.0],   # left, in reach
+                              [-0.2, 0.2, 1.0],    # right, in reach
+                              [-0.2, 0.0, 1.0],    # on the split: neither arm can center on it
+                              [-0.2, -0.2, 0.3],   # below the arms' travel
+                              [0.4, -0.2, 1.0],    # beyond the reach
+                              [-0.2, -0.2, 1.2]])  # wood, not fruit
+        types = np.array([fruit, fruit, fruit, fruit, fruit, wood])
+        assert candidate_fruit(positions, types, gantry, "left") == [0]
+        assert candidate_fruit(positions, types, gantry, "right") == [1]
+
+    def test_flexible_wood_reaches_back_along_the_branch(self):
+        """A fruit on a spur of 2.5 mm internodes: the flexible wood runs past the spur into the branch behind it, up to the length given"""
+
+        class Articulation:
+            # trunk 0-1 (0.2 m each), branch 2-6 (0.1 m each), spur 7-10 (0.0025 m each), peduncle 11, fruit 12
+            parents = np.array([-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+            internode, peduncle, fruit = int(PlantArticulationLinkType.INTERNODE), int(PlantArticulationLinkType.PEDUNCLE), int(PlantArticulationLinkType.FRUIT)
+            types = np.array([internode] * 11 + [peduncle, fruit])
+            half = np.array([0.1, 0.1] + [0.05] * 5 + [0.00125] * 4 + [0.01, 0.04])
+
+            def getLinkParents(self):
+                return self.parents
+
+            def getLinkTypes(self):
+                return self.types
+
+            def getLinkHalfLengths(self):
+                return self.half
+
+            def findBearingInternode(self, link):
+                return 10
+
+        flexible = flexible_wood(Articulation(), [12], 0.3)
+        # The whole spur (1 cm) and the three branch internodes that bring the length past 0.3 m; the trunk stays rigid
+        assert flexible == [4, 5, 6, 7, 8, 9, 10]
+        assert flexible_wood(Articulation(), [12], 5.0) == list(range(1, 11))  # the root, welded to the ground, is never flexible
+        # Every second internode by depth from the root, whichever fruit the walk starts from
+        assert flexible_wood(Articulation(), [12], 5.0, spacing=2) == [2, 4, 6, 8, 10]
+        with pytest.raises(ValueError):
+            flexible_wood(Articulation(), [12], 0.3, spacing=0)
+
+    def test_candidate_fruit_needs_a_clear_path_from_the_plane(self):
+        """A fruit whose straight path from the arms' plane passes too close to the wood is not a candidate"""
+        gantry = TwoArmGantry()
+        fruit = int(PlantArticulationLinkType.FRUIT)
+        positions = np.array([[-0.2, -0.2, 1.0], [-0.2, -0.3, 1.5]])
+        types = np.array([fruit, fruit])
+
+        class Wood:
+            # A horizontal branch along y at x = -0.6, z = 1.0 (1 cm in radius): it crosses the path to the first fruit only
+            def find(self, points):
+                points = np.asarray(points, float).reshape(-1, 3)
+                offset = np.stack([np.full(len(points), -0.6), points[:, 1], np.full(len(points), 1.0)], axis=1) - points
+                distance = np.linalg.norm(offset, axis=1) - 0.01
+                return np.zeros(len(points), int), offset, distance
+
+        assert candidate_fruit(positions, types, gantry, "left", Wood()) == [1]
+        assert candidate_fruit(positions, types, gantry, "left") == [0, 1]
+
+    def test_flexible_wood_is_the_same_whichever_fruit_shares_a_branch(self):
+        """Two spurs on one branch: the joints kept for both together are those kept for each alone, so shared wood is not doubled"""
+
+        class Articulation:
+            # branch 0-8 (5 cm each); spur A 9-10 on 8, spur B 11-13 on 5; peduncle and fruit on each spur's tip
+            parents = np.array([-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 5, 11, 12, 10, 15, 13, 17])
+            internode, peduncle, fruit = int(PlantArticulationLinkType.INTERNODE), int(PlantArticulationLinkType.PEDUNCLE), int(PlantArticulationLinkType.FRUIT)
+            types = np.array([internode] * 14 + [peduncle, fruit, peduncle, fruit])
+            half = np.array([0.025] * 9 + [0.002] * 5 + [0.01, 0.04, 0.01, 0.04])
+            bearing = {15: 10, 17: 13}
+
+            def getLinkParents(self):
+                return self.parents
+
+            def getLinkTypes(self):
+                return self.types
+
+            def getLinkHalfLengths(self):
+                return self.half
+
+            def findBearingInternode(self, link):
+                return self.bearing[link]
+
+        a = Articulation()
+        for spacing in (1, 2, 3):
+            both = flexible_wood(a, [15, 17], 0.25, spacing)
+            assert both == sorted(set(flexible_wood(a, [15], 0.25, spacing)) | set(flexible_wood(a, [17], 0.25, spacing)))
+            depth = lambda link: 0 if a.parents[link] < 0 else 1 + depth(a.parents[link])
+            assert all(depth(link) % spacing == 0 for link in both)
+
+    def test_gantry_settings_are_checked(self):
+        for bad in (dict(half_width=0.02), dict(z_min=3.0), dict(reach=-0.1), dict(z_min=0.25), dict(max_speed=0.0)):
+            with pytest.raises(ValueError):
+                TwoArmGantry(**bad)
+
+    def test_task_settings_are_checked(self):
+        with pytest.raises(ValueError):
+            TwoArmAppleHarvest({"gantry": {"reach": 1.0}})
+        with pytest.raises(ValueError):
+            TwoArmAppleHarvest({"min_detach_force": 30.0, "max_detach_force": 20.0})
+        task = TwoArmAppleHarvest({"episode_seconds": 12})
+        assert task.max_steps == 300 and task.urdf.exists()
+        assert (task.min_detach, task.max_detach) == (15.0, 35.0)
+        with pytest.raises(ValueError):
+            TwoArmAppleHarvest({"show_leaves": True})
+        with pytest.raises(ValueError):
+            TwoArmAppleHarvest({"max_slips_per_fruit": 0})
+        for bad in ({"flexible_joint_spacing": 0}, {"episode_seconds": 0}, {"flexible_wood_length": -0.1}, {"deliver_extension": -0.01}):
+            with pytest.raises(ValueError):
+                TwoArmAppleHarvest(bad)
+
+
+def arm_observations(to_target=(0.3, 0.0, 0.0), has_target=1.0, extension=0.0, gripped=0.0, carrying=0.0, contact_newtons=0.0, nearest_wood=(0.0, 0.0, 0.5),
+                     stem=(0.0, 0.0, 0.03)):
+    block = np.zeros(ARM_OBSERVATION_SIZE, np.float32)
+    block[ARM_INDEX["to_target"]] = to_target
+    block[ARM_INDEX["has_target"]] = has_target
+    block[ARM_INDEX["joints"]] = (0.0, 0.0, extension)
+    block[ARM_INDEX["gripped"]] = gripped
+    block[ARM_INDEX["carrying"]] = carrying
+    block[ARM_INDEX["contact"]] = contact_newtons / 10.0
+    block[ARM_INDEX["nearest_wood"]] = nearest_wood
+    block[ARM_INDEX["stem"]] = stem
+    return block
+
+
+def observations(left, right):
+    return np.concatenate([left, right, [0.0]])[None, :].astype(np.float32)
+
+
+@pytest.mark.cross_platform
+class TestScriptedController:
+
+    def test_lined_up_arm_extends_until_seated(self):
+        actions = scripted_actions(observations(arm_observations((0.3, 0, 0)), arm_observations((0.03, 0, 0))))
+        assert actions.shape == (1, 8)
+        assert actions[0, 2] > 0.9 and abs(actions[0, 6]) < 1e-6  # the left arm extends; the right is seated
+        assert actions[0, 3] == 1.0 and actions[0, 7] == 1.0
+
+    def test_off_line_arm_retracts_before_moving_across(self):
+        deep = scripted_actions(observations(arm_observations((0.2, 0.1, 0.0), extension=0.6), arm_observations()))
+        assert deep[0, 0] == 0.0 and deep[0, 2] == -1.0
+        shallow = scripted_actions(observations(arm_observations((0.2, 0.1, 0.0), extension=0.1), arm_observations()))
+        assert shallow[0, 0] > 0.0
+
+    def test_pressed_pull_slows_and_gives_up_before_the_stop(self):
+        """A held fruit whose branch presses on the arm: pull back at half speed, and let go of the fruit before the protective stop"""
+        def held(contact, carrying=0.0):
+            return scripted_actions(observations(arm_observations((0.03, 0, 0), gripped=1.0, carrying=carrying, extension=0.7, contact_newtons=contact),
+                                                 arm_observations(has_target=0.0)))[0]
+        free, pressed, hard = held(0.0), held(10.0), held(35.0)
+        assert tuple(free[:4]) == (0.0, 0.0, -1.0, 1.0)
+        assert tuple(pressed[:4]) == (0.0, 0.0, -0.5, 1.0)
+        assert hard[3] < 0.0 and hard[2] == -1.0  # let go and back off
+        # Once the fruit is off the tree, the arm carries it straight back and keeps holding it
+        assert tuple(held(35.0, carrying=1.0)[:4]) == (0.0, 0.0, -1.0, 1.0)
+
+    def test_holding_pulls_back_and_no_target_retracts(self):
+        actions = scripted_actions(observations(arm_observations((0.03, 0, 0), gripped=1.0), arm_observations(has_target=0.0)))
+        assert tuple(actions[0, :3]) == (0.0, 0.0, -1.0)
+        assert tuple(actions[0, 4:7]) == (0.0, 0.0, -1.0)
+
+
+# ----------------------------------------------------------------------------------------------
+# Native tests
+# ----------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def env(check_native_library):
+    pytest.importorskip("stable_baselines3")
+    from pyhelios.robotlearning import make_vec_env
+    env = make_vec_env("two_arm_apple_harvest", variants=[1], copies_per_variant=1, threads=1, seed=0, config={"episode_seconds": 12})
+    yield env
+    env.close()
+
+
+@pytest.mark.native_only
+@pytest.mark.slow
+def test_arms_cannot_cross_into_each_others_slice(env):
+    task = env.task
+    assert env.observation_space.shape == (2 * ARM_OBSERVATION_SIZE + 1,) and env.action_space.shape == (8,)
+    assert task.robot.joint_names == [f"{arm}_{axis}" for arm in ARMS for axis in "yzx"]
+    env.reset()
+    # Drive each arm toward the other at full speed, retracted, for 3 s
+    push = np.zeros((1, 8), np.float32)
+    push[0, 0], push[0, 4] = 1.0, -1.0
+    push[0, 2], push[0, 6] = -1.0, -1.0
+    lip = task.cup_parameters.lip_radius + task.cup_parameters.lip_thickness
+    for _ in range(75):
+        env.step(push)
+        left, right = task.cups["left"].point()[0], task.cups["right"].point()[0]
+        assert left[1] + lip < 0.005 and right[1] - lip > -0.005
+    assert left[1] == pytest.approx(task.gantry.slice("left")[1], abs=0.01)
+    assert right[1] == pytest.approx(task.gantry.slice("right")[0], abs=0.01)
+
+
+@pytest.mark.native_only
+@pytest.mark.slow
+def test_plant_joints_have_armature(env, tmp_path):
+    """Without joint armature the stiff, light plant links leave the constraint solver badly conditioned (many more iterations)"""
+    assert all(p.apply_joint_armature for p in env.task.plant_physics_parameters)
+    path = tmp_path / "scene.xml"
+    env.scenes[0].engine.writeMJCF(str(path))
+    balls = [j for j in ET.parse(path).iter("joint") if j.get("type") == "ball"]
+    assert balls and all(float(j.get("armature", 0)) > 0 for j in balls)
+
+
+@pytest.mark.native_only
+@pytest.mark.slow
+def test_scripted_controller_picks_fruit(env):
+    from pyhelios.robotlearning import evaluate
+    records = []
+    rates, total = evaluate(env, scripted_actions, 1, records)
+    info = records[0][1]
+    assert total == 1 and info["outcome"] in ("timeout", "collision")
+    assert set(info) >= {"picks", "picks_left", "picks_right", "detached", "dropped", "knocked_off", "slips", "let_go", "skipped", "candidates"}
+    # A fruit is skipped after max_slips_per_fruit slips, or when the arm lets go of it
+    assert info["skipped"] <= info["slips"] // env.task.max_slips_per_fruit + info["let_go"]
+    assert info["picks"] == info["picks_left"] + info["picks_right"]
+    assert info["picks"] >= 2, info
+    # Every fruit delivered was first taken off the tree by a cup; the rest were dropped or still being carried when the episode ended
+    assert info["picks"] + info["dropped"] <= info["detached"] <= info["candidates"]

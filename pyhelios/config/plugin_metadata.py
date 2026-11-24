@@ -146,6 +146,28 @@ PLUGIN_METADATA: Dict[str, PluginMetadata] = {
         test_symbols=["createSoilTransportModel", "runSoilTransportModel"]
     ),
     
+    "physicsengine": PluginMetadata(
+        name="physicsengine",
+        description="MuJoCo-based simulation of rigid and articulated bodies, including plants as articulations, in many parallel instances",
+        system_dependencies=[],  # MuJoCo 3.16.0 is downloaded and built by CMake unless mujoco_DIR points at an installed copy
+        plugin_dependencies=[],  # plant support is compiled when plantarchitecture is also in the build
+        platforms=["windows", "linux", "macos"],
+        gpu_required=False,
+        optional=True,
+        test_symbols=["createPhysicsEngine", "destroyPhysicsEngine"]
+    ),
+
+    "robotics": PluginMetadata(
+        name="robotics",
+        description="Robot arms, end effectors and parallel robot simulations on the physics engine, with the fruit harvest reinforcement learning task",
+        system_dependencies=[],
+        plugin_dependencies=["physicsengine", "plantarchitecture"],
+        platforms=["windows", "linux", "macos"],
+        gpu_required=False,
+        optional=True,
+        test_symbols=["createFruitHarvestTask", "fruitHarvestTaskTreeHasReachableFruit"]
+    ),
+
     "plantarchitecture": PluginMetadata(
         name="plantarchitecture",
         description="Advanced plant structure and architecture modeling with procedural plant library",

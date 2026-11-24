@@ -178,6 +178,94 @@ except (AttributeError, ImportError):
     isSoilTextureAvailable = None
 
 try:
+    from .FruitHarvestTask import (
+        FruitHarvestTask,
+        FruitHarvestTaskError,
+        FruitHarvestTaskParameters,
+        VacuumCupParameters,
+        FruitHarvestOutcome,
+        FruitHarvestEpisodeRecord,
+        FruitHarvestCameraView,
+        FruitHarvestJointServo,
+    )
+except (AttributeError, ImportError):
+    # Robotics functions not available in current library
+    FruitHarvestTask = None
+    FruitHarvestTaskError = None
+    FruitHarvestTaskParameters = None
+    VacuumCupParameters = None
+    FruitHarvestOutcome = None
+    FruitHarvestEpisodeRecord = None
+    FruitHarvestCameraView = None
+    FruitHarvestJointServo = None
+
+try:
+    from .PhysicsEngine import (
+        PhysicsEngine,
+        PhysicsEngineError,
+        PhysicsEngineParameters,
+        USDExportParameters,
+        PlantPhysicsParameters,
+        PhysicsShapeType,
+        PhysicsJointType,
+        PlantArticulationLinkType,
+        PhysicsCollisionShape,
+        PhysicsLink,
+        PhysicsArticulation,
+        ContactSensor,
+        PlantArticulation,
+        NearestPlantOrgan,
+        plantLinkLabel,
+    )
+except (AttributeError, ImportError):
+    # PhysicsEngine functions not available in current library
+    PhysicsEngine = None
+    PhysicsEngineError = None
+    PhysicsEngineParameters = None
+    USDExportParameters = None
+    PlantPhysicsParameters = None
+    PhysicsShapeType = None
+    PhysicsJointType = None
+    PlantArticulationLinkType = None
+    PhysicsCollisionShape = None
+    PhysicsLink = None
+    PhysicsArticulation = None
+    ContactSensor = None
+    PlantArticulation = None
+    NearestPlantOrgan = None
+    plantLinkLabel = None
+
+try:
+    from .Robotics import (
+        Robot,
+        RoboticsError,
+        VacuumCup,
+        VacuumCupGripAction,
+        ToolVelocityAction,
+        ProtectiveStop,
+        JointPositionAction,
+        JointVelocityAction,
+        ControlLoop,
+        ParallelRobotSimulations,
+        RobotCamera,
+        RobotCameraParameters,
+    )
+except (AttributeError, ImportError):
+    # Robotics functions not available in current library
+    Robot = None
+    RoboticsError = None
+    VacuumCup = None
+    VacuumCupGripAction = None
+    ToolVelocityAction = None
+    ProtectiveStop = None
+    JointPositionAction = None
+    JointVelocityAction = None
+    ControlLoop = None
+    ParallelRobotSimulations = None
+    RobotCamera = None
+    RobotCameraParameters = None
+
+try:
     from .PhotosynthesisModel import (
         PhotosynthesisModel,
         PhotosynthesisModelError,
