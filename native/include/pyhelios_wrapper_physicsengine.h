@@ -35,6 +35,8 @@ typedef struct {
     int gravity;
     int merge_welded_links;
     float memory_arena_megabytes;
+    float ground_friction;
+    float ground_rolling_friction;
 } PyHeliosPhysicsEngineParameters;
 
 // A PhysicsArticulation (PhysicsEngine.h) as flat arrays. Per link (link_count): NUL-separated names and labels,
@@ -107,6 +109,9 @@ typedef struct {
     unsigned int flexible_link_count;
     const unsigned int *detachable_links;
     unsigned int detachable_link_count;
+    const unsigned int *stiffness_scaled_links;
+    const float *stiffness_scales;
+    unsigned int stiffness_scaled_link_count;
 } PyHeliosPlantPhysicsParameters;
 
 #endif // PLANTARCHITECTURE_PLUGIN_AVAILABLE
@@ -172,6 +177,8 @@ PYHELIOS_API int physicsEngineGetLinkBodyID(PhysicsEngine *engine, unsigned int 
 PYHELIOS_API int physicsEngineHasOwnBody(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index);
 PYHELIOS_API void physicsEngineGetLinkPosition(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index, unsigned int instance, float *position);
 PYHELIOS_API void physicsEngineGetLinkPositions(PhysicsEngine *engine, unsigned int articulationID, const unsigned int *link_indices, unsigned int count, unsigned int instance, float *positions);
+// Current position of a point fixed to a link, given where the point is when the link is in its rest pose
+PYHELIOS_API void physicsEngineGetLinkPointPosition(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index, const float *rest_point, unsigned int instance, float *position);
 PYHELIOS_API void physicsEngineGetExternalContactForce(PhysicsEngine *engine, unsigned int articulationID, unsigned int instance, float *force);
 PYHELIOS_API unsigned int physicsEngineGetContactCount(PhysicsEngine *engine, unsigned int instance);
 PYHELIOS_API float physicsEngineGetMaxLinkDisplacement(PhysicsEngine *engine, unsigned int instance);
@@ -233,6 +240,9 @@ PYHELIOS_API NearestPlantOrgan *createNearestPlantOrgan(PlantArticulation *artic
 PYHELIOS_API void destroyNearestPlantOrgan(NearestPlantOrgan *finder);
 // For each of count points (3 values each): the nearest organ's link, the offset from the point to its axis (3) and the distance to its surface
 PYHELIOS_API void nearestPlantOrganFind(NearestPlantOrgan *finder, const float *points, unsigned int count, unsigned int *link_indices, float *axis_offsets, float *surface_distances);
+// The same, with the organs where they are now in one instance of a simulation
+PYHELIOS_API void nearestPlantOrganFindLive(NearestPlantOrgan *finder, PhysicsEngine *engine, unsigned int articulationID, unsigned int instance, const float *points, unsigned int count, unsigned int *link_indices, float *axis_offsets,
+                                            float *surface_distances);
 
 #endif // PLANTARCHITECTURE_PLUGIN_AVAILABLE
 

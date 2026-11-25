@@ -18,13 +18,15 @@ and a grip value (positive: seal the cup on the target when it can; otherwise le
 Observations (35): for each arm (left, then right), the target fruit from the cup's mouth (3); the wood the target hangs from, from
 the target, where it is now (3); whether it has a target (1); its three joint positions (3); whether its cup holds the target (1);
 whether it is carrying a picked fruit back (1); the seal's load as a fraction of what breaks it (1); the contact force of the arm
-on the wood in units of 10 N (1); the offset from the cup's mouth to the nearest wood of the tree at rest (3), which does not
-follow a branch that bends. Then the fraction of the episode elapsed (1).
+on the wood in units of 10 N (1); the offset from the cup's mouth to the nearest wood, where it is now (3). Then the fraction of the
+episode elapsed (1).
 
 The wood of the trees is rigid except, behind each fruit the arms can reach, the branch back toward the trunk for
 flexible_wood_length (0.6 m), so that a branch bends as its fruit is pulled; plant joints get armature, which keeps the constraint
-solver well conditioned. The force to detach each fruit is drawn for each
-episode from 15 to 35 N, around the 20-31 N measured for a straight pull on apple stems.
+solver well conditioned. The force to detach each fruit is drawn for each episode from a normal distribution (18 +/- 7 N, kept
+within 7-38 N), after straight-pull measurements on apple stems: 16.3 +/- 7.5 N over Gala, Golden Delicious and Red Delicious
+(Michigan State), 19.9-24.8 N (Penn State), and a median of 15 N over 7-38 N for robotic picks in the field. Fallen fruit come to
+rest on the ground (sliding and rolling friction).
 """
 
 import shutil
@@ -154,22 +156,8 @@ def gantry_urdf(gantry: TwoArmGantry, cup: VacuumCupParameters) -> str:
     return "\n".join(parts) + "\n"
 
 
-def flexible_wood(articulation, fruit_links, length: float, spacing: int = 1) -> list:
-    """
-    The internodes simulated as flexible: for each fruit, the wood from the fruit back toward the trunk, up to length meters along it.
-    A fixed number of internodes is not enough, since most fruit hang on spurs whose internodes are a few millimeters long: the
-    branch behind the spur, which does most of the bending, would be rigid.
-
-    With spacing k > 1, only internodes whose depth from the root is a multiple of k bend, each carrying the k - 1 internodes after it;
-    their joints are then k times too stiff, which elastic_modulus / k corrects (k equal springs in series are one of a k-th the
-    stiffness). The depth decides, not the walk from each fruit, so chains of fruit that share a branch keep the same joints.
-    """
-    if spacing < 1:
-        raise ValueError(f"spacing must be at least 1, got {spacing}")
-    parents = articulation.getLinkParents()
-    types = articulation.getLinkTypes()
-    half = articulation.getLinkHalfLengths()
-    internode = int(PlantArticulationLinkType.INTERNODE)
+def _depths(parents):
+    """Depth of each link from the root, computed on demand"""
     depth = {}
 
     def depth_of(link):
@@ -183,16 +171,76 @@ def flexible_wood(articulation, fruit_links, length: float, spacing: int = 1) ->
             depth[l] = d
         return depth[chain[0]] if chain else depth[link]
 
+    return depth_of
+
+
+def _walk_toward_trunk(articulation, fruit, length):
+    """The internodes from a fruit's bearing internode back toward the trunk, up to length meters along them (the root excluded)"""
+    parents = articulation.getLinkParents()
+    types = articulation.getLinkTypes()
+    half = articulation.getLinkHalfLengths()
+    internode = int(PlantArticulationLinkType.INTERNODE)
+    link = articulation.findBearingInternode(int(fruit))
+    travelled = 0.0
+    while link >= 0 and parents[link] >= 0 and types[link] == internode and travelled < length:
+        yield int(link)
+        travelled += 2.0 * float(half[link])
+        link = int(parents[link])
+
+
+def flexible_wood(articulation, fruit_links, length: float, spacing: int = 1) -> list:
+    """
+    The internodes simulated as flexible: for each fruit, the wood from the fruit back toward the trunk, up to length meters along it.
+    A fixed number of internodes is not enough, since most fruit hang on spurs whose internodes are a few millimeters long: the
+    branch behind the spur, which does most of the bending, would be rigid.
+
+    With spacing k > 1, only internodes whose depth from the root is a multiple of k bend, each carrying the internodes welded beyond
+    it; series_stiffness_scales() gives the factors that make each such joint as compliant as the internodes it stands for. The depth
+    decides, not the walk from each fruit, so chains of fruit that share a branch keep the same joints.
+    """
+    if spacing < 1:
+        raise ValueError(f"spacing must be at least 1, got {spacing}")
+    depth_of = _depths(articulation.getLinkParents())
     flexible = set()
     for fruit in fruit_links:
-        link = articulation.findBearingInternode(int(fruit))
-        travelled = 0.0
-        while link >= 0 and parents[link] >= 0 and types[link] == internode and travelled < length:
-            if depth_of(int(link)) % spacing == 0:
-                flexible.add(int(link))
-            travelled += 2.0 * float(half[link])
-            link = int(parents[link])
+        for link in _walk_toward_trunk(articulation, fruit, length):
+            if depth_of(link) % spacing == 0:
+                flexible.add(link)
     return sorted(flexible)
+
+
+def series_stiffness_scales(articulation, fruit_links, length: float, flexible) -> dict:
+    """
+    For each flexible internode from flexible_wood(), the factor on its joint stiffness that makes it as compliant as itself and the n
+    welded internodes it carries toward each fruit, taken as springs of equal stiffness in series: 1 / (1 + n). Where the paths from
+    several fruit differ, the factor is their mean. Internodes beyond the last flexible one toward the trunk are part of the rigid wood.
+
+    Summing the welded joints' own compliances instead (1 / K = sum of 1 / K_j) over-softens the branch: it gives each welded joint the
+    full lever arm of the joint it is lumped into, so the thin internodes nearest the fruit, which bend little under a load at the
+    fruit, dominate. On a fruiting-wall apple tree it left settled fruit twice as far from where they settle with a joint at every
+    internode as the equal-stiffness factor does.
+    """
+    flexible = set(int(f) for f in flexible)
+    per_link = {}
+    for fruit in fruit_links:
+        carried = 0  # welded internodes passed since the last flexible one
+        for link in _walk_toward_trunk(articulation, fruit, length):
+            if link in flexible:
+                per_link.setdefault(link, []).append(1.0 / (1.0 + carried))
+                carried = 0
+            else:
+                carried += 1
+    return {link: float(np.mean(values)) for link, values in sorted(per_link.items())}
+
+
+def draw_detach_forces(rng: np.random.Generator, count: int, mean: float, sd: float, low: float, high: float) -> np.ndarray:
+    """count forces from a normal distribution kept within [low, high] (values outside it are drawn again)"""
+    forces = rng.normal(mean, sd, count) if sd > 0 else np.full(count, float(mean))
+    outside = (forces < low) | (forces > high)
+    while np.any(outside):
+        forces[outside] = rng.normal(mean, sd, int(outside.sum()))
+        outside = (forces < low) | (forces > high)
+    return forces
 
 
 def candidate_fruit(positions: np.ndarray, types: np.ndarray, gantry: TwoArmGantry, arm: str, wood=None) -> list:
@@ -251,24 +299,62 @@ def add_harvester_geometry(scene, gantry: TwoArmGantry, cup: VacuumCupParameters
     context.addPatch(center=vec3(0, 0, 0), size=vec2(12, 12), color=RGBcolor(0.42, 0.36, 0.26))
 
 
-def add_bin(scene, gantry: TwoArmGantry) -> None:
+def bin_boxes(gantry: TwoArmGantry) -> list:
     """
-    The bin the arms deliver fruit into: an open crate on the ground below the plane, where a retracted cup lets go. Its walls are
-    kinematic boxes, so fruit let go over it land in it (the arms pass above it and do not touch it). A fruit dropped from the top of
-    the arms' travel lands at about 7 m/s, so the floor and walls are thick enough not to be passed through in a time step, and the
-    walls as tall as the arms allow.
+    The (center, size) of each box of the bin the arms deliver fruit into: an open crate on the ground below the plane, in front of
+    the gantry frame, where a retracted cup lets go. A fruit dropped from the top of the arms' travel lands at about 7 m/s, so the
+    floor and walls are thick enough not to be passed through in a time step, and the walls as tall as the arms allow.
     """
-    color = RGBcolor(0.55, 0.38, 0.2)
     span = gantry.half_width + 0.1
-    x0, x1, wall, floor = gantry.plane_x - 0.09, gantry.plane_x + 0.3, 0.06, 0.1  # in front of the gantry frame (plane_x - 0.18)
+    x0, x1, wall, floor = gantry.plane_x - 0.09, gantry.plane_x + 0.3, 0.06, 0.1  # the frame's rails stand at plane_x - 0.18
     height = gantry.z_min - gantry.BIN_TOP_CLEARANCE
-    engine = scene.engine
-    for y in (-span, span):
-        engine.addKinematicBox(vec3(0.5 * (x0 + x1), y, 0.5 * height), vec3(x1 - x0 + wall, wall, height), color)
-    for x in (x0, x1):
-        engine.addKinematicBox(vec3(x, 0, 0.5 * height), vec3(wall, 2 * span + wall, height), color)
+    boxes = [(vec3(0.5 * (x0 + x1), y, 0.5 * height), vec3(x1 - x0 + wall, wall, height)) for y in (-span, span)]
+    boxes += [(vec3(x, 0, 0.5 * height), vec3(wall, 2 * span + wall, height)) for x in (x0, x1)]
     # The floor's top is 2 cm above the ground; the rest of it is below the ground
-    engine.addKinematicBox(vec3(0.5 * (x0 + x1), 0, 0.02 - 0.5 * floor), vec3(x1 - x0, 2 * span, floor), color)
+    boxes.append((vec3(0.5 * (x0 + x1), 0, 0.02 - 0.5 * floor), vec3(x1 - x0, 2 * span, floor)))
+    return boxes
+
+
+def add_bin(scene, gantry: TwoArmGantry) -> None:
+    """The bin of bin_boxes(), as kinematic boxes, so fruit let go over it land in it (the arms pass above it and do not touch it)"""
+    color = RGBcolor(0.55, 0.38, 0.2)
+    for center, size in bin_boxes(gantry):
+        scene.engine.addKinematicBox(center, size, color)
+
+
+def screen_tree(seed: int, gantry: Optional[TwoArmGantry] = None, plant_age: float = 2114.0) -> dict:
+    """
+    Grow a tree as the task does, without simulating it, and report whether it can be used: the candidate fruit of each arm, and the
+    plant links that start inside the bin (which its kinematic boxes would push). Takes seconds rather than the minutes of building
+    and settling a simulation, so seeds can be screened before training.
+    """
+    from ...Context import Context
+    from ...PlantArchitecture import PlantArchitecture
+    from ...PhysicsEngine import PlantArticulation
+    gantry = gantry if gantry is not None else TwoArmGantry()
+    if not isinstance(gantry, TwoArmGantry):
+        raise ValueError(f"gantry must be a TwoArmGantry, got {type(gantry).__name__}")
+    context = Context()
+    try:
+        context.seedRandomGenerator(int(seed))
+        plants = PlantArchitecture(context)
+        plants.loadPlantModelFromLibrary("apple_fruitingwall")
+        plant_id = plants.buildPlantInstanceFromLibrary(vec3(0, 0, 0), plant_age)
+        plants.removePlantLeaves(plant_id)
+        articulation = PlantArticulation(plants, plant_id)
+        positions, types = articulation.getLinkPositions(), articulation.getLinkTypes()
+        wood = NearestPlantOrgan(articulation, PlantArticulationLinkType.INTERNODE)
+        candidates = {arm: candidate_fruit(positions, types, gantry, arm, wood) for arm in ARMS}
+        radii = articulation.getLinkRadii()
+        in_bin = set()
+        for center, size in bin_boxes(gantry):
+            c, h = np.array(center.to_list()), 0.5 * np.array(size.to_list())
+            inside = np.all(np.abs(positions - c) <= h + radii[:, None], axis=1)
+            in_bin.update(np.flatnonzero(inside).tolist())
+        return {"seed": int(seed), "candidates": {arm: list(map(int, v)) for arm, v in candidates.items()}, "links_in_bin": sorted(in_bin),
+                "usable": bool(candidates["left"] or candidates["right"]) and not in_bin}
+    finally:
+        context.__exit__(None, None, None)
 
 
 def add_leaves_to_draw(scene, plant, variant, age):
@@ -306,10 +392,12 @@ class TwoArmAppleHarvest(RobotTask):
     Config (all optional):
       - gantry (TwoArmGantry), cup (VacuumCupParameters), episode_seconds (30), plant_age (2114 days)
       - flexible_wood_length (0.6 m of branch behind each fruit in reach simulated as flexible; 0 to use flexible_internodes_per_candidate, 4, instead)
-      - flexible_joint_spacing (4: only every k-th internode of that wood bends, with the wood's elastic modulus divided by k so that
-        each joint is as compliant as the k internodes it stands for; 1 for a joint at every internode, several times slower)
+      - flexible_joint_spacing (4: only every k-th internode of that wood bends, each joint made as compliant as the internodes it
+        stands for in series, see series_stiffness_scales(); 1 for a joint at every internode, several times slower)
       - joint_armature (True: give the plant's joints armature, which the constraint solver needs to converge quickly)
-      - settling_physics_steps (5000), protective_stop_force (50 N), min_detach_force (15 N), max_detach_force (35 N)
+      - settling_physics_steps (5000), protective_stop_force (50 N)
+      - detach_force_mean (18 N), detach_force_sd (7 N), min_detach_force (7 N), max_detach_force (38 N): the normal distribution each
+        fruit's detach force is drawn from every episode, kept within the bounds
       - deliver_extension (0.05 m: how far out an arm may still be when it delivers a fruit), knock_off_penalty (8), drop_penalty (5)
       - max_slips_per_fruit (2: slips after which an arm gives up on a fruit and moves to the next)
       - for showing: show (False: give the harvester and the ground geometry for the Visualizer, which changes nothing simulated) and
@@ -320,7 +408,9 @@ class TwoArmAppleHarvest(RobotTask):
     """
 
     control_hz = 25.0
-    physics = PhysicsEngineParameters(ground_collisions=True, articulation_collisions=True, keep_initial_link_overlaps=True, memory_arena_megabytes=32.0)
+    # Fallen fruit come to rest: without ground friction they would slide (or roll) away indefinitely
+    physics = PhysicsEngineParameters(ground_collisions=True, articulation_collisions=True, keep_initial_link_overlaps=True, memory_arena_megabytes=32.0,
+                                      ground_friction=1.0, ground_rolling_friction=0.003)
 
     def __init__(self, config: Optional[dict] = None):
         super().__init__(config)
@@ -341,7 +431,8 @@ class TwoArmAppleHarvest(RobotTask):
         self.show = bool(c.get("show", False))
         self.leaves = bool(c.get("leaves", False))
         self.stop_force = float(c.get("protective_stop_force", 50.0))
-        self.min_detach, self.max_detach = float(c.get("min_detach_force", 15.0)), float(c.get("max_detach_force", 35.0))
+        self.min_detach, self.max_detach = float(c.get("min_detach_force", 7.0)), float(c.get("max_detach_force", 38.0))
+        self.detach_mean, self.detach_sd = float(c.get("detach_force_mean", 18.0)), float(c.get("detach_force_sd", 7.0))
         self.deliver_extension = float(c.get("deliver_extension", 0.05))
         self.knock_off_penalty = float(c.get("knock_off_penalty", 8.0))
         self.drop_penalty = float(c.get("drop_penalty", 5.0))
@@ -358,8 +449,10 @@ class TwoArmAppleHarvest(RobotTask):
         self.show_leaves = bool(c.get("show_leaves", False))
         if self.show_leaves and not self.show:
             raise ValueError("config['show_leaves'] needs config['show']")
-        if not 0 < self.min_detach <= self.max_detach:
-            raise ValueError(f"detach forces must satisfy 0 < min <= max, got {self.min_detach} and {self.max_detach}")
+        if not 0 < self.min_detach <= self.detach_mean <= self.max_detach:
+            raise ValueError(f"detach forces must satisfy 0 < min <= mean <= max, got {self.min_detach}, {self.detach_mean} and {self.max_detach}")
+        if not self.detach_sd >= 0:
+            raise ValueError(f"config['detach_force_sd'] must not be negative, got {self.detach_sd}")
         directory = tempfile.mkdtemp(prefix="two_arm_gantry_")
         weakref.finalize(self, shutil.rmtree, directory, ignore_errors=True)
         self.urdf = Path(directory) / "two_arm_gantry.urdf"
@@ -391,16 +484,15 @@ class TwoArmAppleHarvest(RobotTask):
             else:
                 flexible = []
             self.flexible_links.append(flexible)
+            scales = series_stiffness_scales(articulation, reachable, self.flexible_length, flexible) if self.flexible_length > 0 else {}
             # Joint armature: the discrete integrator is stable without it, but stiff joints on very light links (fruit stem tips welded to
             # their fruit) leave the constraint solver badly conditioned, so it needs two to three times the iterations
             settings = PlantPhysicsParameters(rigid_internodes=True, rigid_leaves=True, leaf_collisions=False, apply_joint_armature=self.joint_armature,
-                                              detachable_links=reachable, flexible_links=flexible)
+                                              detachable_links=reachable, flexible_links=flexible, stiffness_scaled_links=list(scales), stiffness_scales=list(scales.values()))
             self.plant_physics_parameters.append(settings)
             return settings
 
         plant_physics = FruitHarvestTask.plantArticulationParameters(harvest_settings)
-        if self.flexible_length > 0:
-            plant_physics = replace(plant_physics, elastic_modulus=plant_physics.elastic_modulus / self.flexible_spacing)
         self.plant = scene.add_plant_from_library("apple_fruitingwall", age=self.plant_age, seed=variant, physics=physics, leaves=self.leaves,
                                                   plant_physics=plant_physics)
         servos = [(f"{arm}_{axis}",) + SERVOS[axis] for arm in ARMS for axis in "yzx"]
@@ -409,7 +501,7 @@ class TwoArmAppleHarvest(RobotTask):
         self.contacts = {arm: self.robot.add(ContactByOrgan(f"{arm}_carriage_y")) for arm in ARMS}
         # The wood is what a stop protects; pressing on fruit, and holding the target, are not reasons to stop
         self.stops = {arm: self.robot.add(ProtectiveStop(self.contacts[arm], self.stop_force, ignored=("target", "fruit"))) for arm in ARMS}
-        self.nearest_wood = NearestOrganView(self.plant, "wood")
+        self.nearest_wood = NearestOrganView(self.plant, "wood", live=True)
         add_bin(scene, gantry)
         if self.show:
             add_harvester_geometry(scene, gantry, self.cup_parameters)
@@ -536,7 +628,7 @@ class TwoArmAppleHarvest(RobotTask):
             copies += [copy] * len(fruit)
             links += fruit
         if copies:
-            self.plant.set_detach_force(copies, links, rng.uniform(self.min_detach, self.max_detach, len(copies)))
+            self.plant.set_detach_force(copies, links, draw_detach_forces(rng, len(copies), self.detach_mean, self.detach_sd, self.min_detach, self.max_detach))
         # The arms start at random places in their slices, retracted
         g = self.gantry
         joints = self.robot.joint_positions()[ids]

@@ -54,6 +54,8 @@ class CPhysicsEngineParameters(ctypes.Structure):
         ("gravity", ctypes.c_int),
         ("merge_welded_links", ctypes.c_int),
         ("memory_arena_megabytes", ctypes.c_float),
+        ("ground_friction", ctypes.c_float),
+        ("ground_rolling_friction", ctypes.c_float),
     ]
 
 
@@ -126,6 +128,9 @@ class CPlantPhysicsParameters(ctypes.Structure):
         ("flexible_link_count", ctypes.c_uint),
         ("detachable_links", _UP),
         ("detachable_link_count", ctypes.c_uint),
+        ("stiffness_scaled_links", _UP),
+        ("stiffness_scales", _FP),
+        ("stiffness_scaled_link_count", ctypes.c_uint),
     ]
 
 
@@ -191,6 +196,7 @@ _PROTOTYPES = {
     "physicsEngineHasOwnBody": ([_E, _U, _U], _I),
     "physicsEngineGetLinkPosition": ([_E, _U, _U, _U, _FP], None),
     "physicsEngineGetLinkPositions": ([_E, _U, _UP, _U, _U, _FP], None),
+    "physicsEngineGetLinkPointPosition": ([_E, _U, _U, _FP, _U, _FP], None),
     "physicsEngineGetExternalContactForce": ([_E, _U, _U, _FP], None),
     "physicsEngineGetContactCount": ([_E, _U], _U),
     "physicsEngineGetMaxLinkDisplacement": ([_E, _U], _F),
@@ -237,6 +243,7 @@ _PLANT_PROTOTYPES = {
     "plantArticulationFindSupportingInternodes": ([_A, _U, _U, _UP], _UP),
     "createNearestPlantOrgan": ([_A, _I], _N),
     "nearestPlantOrganFind": ([_N, _FP, _U, _UP, _FP, _FP], None),
+    "nearestPlantOrganFindLive": ([_N, _E, _U, _U, _FP, _U, _UP, _FP, _FP], None),
 }
 
 _DESTRUCTORS = {

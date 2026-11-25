@@ -179,6 +179,7 @@ _PROTOTYPES = {
     "toolVelocityActionGetTargetAll": ([_S, P(_TV), _FP], None),
     "physicsEngineGetLinkPositionAll": ([_S, _UP, _UP, _FP], None),
     "physicsEngineIsLinkDetachedAll": ([_S, _UP, _UP, _IP], None),
+    "nearestPlantOrganFindLiveAll": ([_S, P(ctypes.c_void_p), _UP, _FP, _UP, _FP, _FP], None),
     "physicsEngineGetDetachableLinkLoadAll": ([_S, _UP, _UP, _FP], None),
     "physicsEngineSetDetachForceFor": ([_S, _UP, _U, _UP, _UP, _FP], None),
 }

@@ -142,11 +142,20 @@ class PhysicsEngineParameters:
     merge_welded_links: bool = True
     #: Megabytes of MuJoCo memory per instance; zero chooses automatically. MuJoCo ends the program if its solver runs out, so leave a wide margin.
     memory_arena_megabytes: float = 0.0
+    #: Sliding friction coefficient of contacts with the ground, with ground_collisions. Zero (the default) leaves the ground
+    #: frictionless when articulation_collisions is enabled, so that a fallen link slides on indefinitely; a positive value gives
+    #: ground contacts sliding, torsional, and rolling friction.
+    ground_friction: float = 0.0
+    #: Rolling friction of ground contacts in meters, used when ground_friction is positive; a few millimeters stops a fallen fruit
+    #: from rolling on indefinitely
+    ground_rolling_friction: float = 0.0
 
     def _to_c(self) -> pe.CPhysicsEngineParameters:
         owner = "PhysicsEngineParameters"
         for name in ("timestep", "contact_time_constant", "articulation_collision_margin", "friction", "memory_arena_megabytes"):
             _number(owner, name, getattr(self, name))
+        for name in ("ground_friction", "ground_rolling_friction"):
+            _number(owner, name, getattr(self, name), minimum=0.0)
         for name in ("articulation_collisions", "keep_initial_link_overlaps", "ground_collisions", "gravity", "merge_welded_links"):
             _bool_field(owner, name, getattr(self, name))
         for name in ("integrator", "solver"):
@@ -235,7 +244,7 @@ class PlantPhysicsParameters:
     leaf_collisions: bool = True
     #: Thickness in meters of leaf collision shapes
     leaf_collision_thickness: float = 0.002
-    #: Leaf collision shape: "box" or "mesh"
+    #: Leaf collision shape: "box", "ellipsoid", or "triangles"
     leaf_collision_shape: str = "box"
     #: Weld all internodes to their parents (rigid wood), except flexible_links
     rigid_internodes: bool = False
@@ -245,6 +254,12 @@ class PlantPhysicsParameters:
     flexible_links: List[int] = field(default_factory=list)
     #: Links (fruit) held by a detachable joint that can break
     detachable_links: List[int] = field(default_factory=list)
+    #: Links whose joint stiffness, damping and armature are multiplied by the matching entry of stiffness_scales; each must keep its
+    #: joint. With rigid_internodes, a flexible internode that carries n welded internodes beyond it can be given 1 / (1 + n), so that
+    #: it is about as compliant as those internodes bending in series (see two_arm_harvest.series_stiffness_scales).
+    stiffness_scaled_links: List[int] = field(default_factory=list)
+    #: Positive factor for each link in stiffness_scaled_links
+    stiffness_scales: List[float] = field(default_factory=list)
 
     def _to_c(self) -> Tuple[pe.CPlantPhysicsParameters, list]:
         owner = "PlantPhysicsParameters"
@@ -256,6 +271,12 @@ class PlantPhysicsParameters:
             raise ValueError(f"{owner}.leaf_collision_shape must be a str shorter than {pe.NAME_CAPACITY} bytes")
         flexible = pe.uint_array(list(self.flexible_links), f"{owner}.flexible_links")
         detachable = pe.uint_array(list(self.detachable_links), f"{owner}.detachable_links")
+        scaled = pe.uint_array(list(self.stiffness_scaled_links), f"{owner}.stiffness_scaled_links")
+        scales = pe.float_array(list(self.stiffness_scales), f"{owner}.stiffness_scales")
+        if scales.size != scaled.size:
+            raise ValueError(f"{owner} has {scaled.size} stiffness_scaled_links but {scales.size} stiffness_scales; give one scale per link")
+        if np.any(scales <= 0):
+            raise ValueError(f"{owner}.stiffness_scales must be positive, got {scales[scales <= 0].tolist()}")
         c = pe.CPlantPhysicsParameters()
         c.apply_joint_armature = int(self.apply_joint_armature)
         c.max_joint_bend_degrees = float(self.max_joint_bend_degrees)
@@ -268,8 +289,11 @@ class PlantPhysicsParameters:
         c.flexible_link_count = flexible.size
         c.detachable_links = pe.uptr(detachable)
         c.detachable_link_count = detachable.size
+        c.stiffness_scaled_links = pe.uptr(scaled)
+        c.stiffness_scales = pe.fptr(scales)
+        c.stiffness_scaled_link_count = scaled.size
         # The arrays must outlive the native call
-        return c, [flexible, detachable]
+        return c, [flexible, detachable, scaled, scales]
 
 
 @dataclass
@@ -675,6 +699,14 @@ class PhysicsEngine:
         self._call("getLinkPosition()", pe.lib.physicsEngineGetLinkPosition, _require_index(articulationID, "articulationID"), _require_index(link_index, "link_index"), _require_index(instance, "instance"), out)
         return _to_vec3(out)
 
+    def getLinkPointPosition(self, articulationID: int, link_index: int, rest_point: vec3, instance: int = 0) -> vec3:
+        """Where a point fixed to a link is now, given where it is when the link is in its rest pose"""
+        _require_vec3(rest_point, "rest_point")
+        out = pe.vec3_buffer()
+        self._call("getLinkPointPosition()", pe.lib.physicsEngineGetLinkPointPosition, _require_index(articulationID, "articulationID"), _require_index(link_index, "link_index"), _vec3_array(rest_point),
+                   _require_index(instance, "instance"), out)
+        return _to_vec3(out)
+
     def getLinkPositions(self, articulationID: int, link_indices: Sequence[int], instance: int = 0) -> np.ndarray:
         """Positions of several links of an articulation: shape (links, 3)"""
         links = pe.uint_array(list(link_indices), "link_indices")
@@ -949,6 +981,27 @@ class NearestPlantOrgan:
         offsets = np.empty((n, 3), np.float32)
         distances = np.empty(n, np.float32)
         _native("NearestPlantOrgan", "find()", pe.lib.nearestPlantOrganFind, self._finder, pe.fptr(array), n, pe.uptr(links), pe.fptr(offsets), pe.fptr(distances))
+        return links, offsets, distances
+
+    def find_live(self, points, engine: "PhysicsEngine", articulationID: int, instance: int = 0) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        As find(), with the organs where they are now in one instance of a simulation (the plant added to engine as articulationID),
+        so that the search follows wood that bends. Slower than find(), which searches the rest shape.
+        """
+        if not isinstance(engine, PhysicsEngine):
+            raise ValueError(f"engine must be a PhysicsEngine, got {type(engine).__name__}")
+        if isinstance(points, vec3):
+            points = [[points.x, points.y, points.z]]
+        array = pe.float_array(points, "points").reshape(-1, 3)
+        n = array.shape[0]
+        links = np.empty(n, np.uint32)
+        offsets = np.empty((n, 3), np.float32)
+        distances = np.empty(n, np.float32)
+        if engine._engine is None:
+            raise PhysicsEngineError("NearestPlantOrgan.find_live(): the engine has been destroyed.")
+        check_context_alive(engine.context, "PhysicsEngine")
+        _native("NearestPlantOrgan", "find_live()", pe.lib.nearestPlantOrganFindLive, self._finder, engine._engine, _require_index(articulationID, "articulationID"), _require_index(instance, "instance"),
+                pe.fptr(array), n, pe.uptr(links), pe.fptr(offsets), pe.fptr(distances))
         return links, offsets, distances
 
     def getNativePtr(self):

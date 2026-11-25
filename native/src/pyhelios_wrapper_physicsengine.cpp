@@ -105,6 +105,8 @@ namespace {
         params.gravity = p->gravity != 0;
         params.merge_welded_links = p->merge_welded_links != 0;
         params.memory_arena_megabytes = p->memory_arena_megabytes;
+        params.ground_friction = p->ground_friction;
+        params.ground_rolling_friction = p->ground_rolling_friction;
         return params;
     }
 
@@ -123,6 +125,8 @@ namespace {
         p->gravity = params.gravity ? 1 : 0;
         p->merge_welded_links = params.merge_welded_links ? 1 : 0;
         p->memory_arena_megabytes = params.memory_arena_megabytes;
+        p->ground_friction = params.ground_friction;
+        p->ground_rolling_friction = params.ground_rolling_friction;
     }
 
     PhysicsArticulation fromC(const PyHeliosPhysicsArticulation *a) {
@@ -436,6 +440,12 @@ extern "C" {
         });
     }
 
+    PYHELIOS_API void physicsEngineGetLinkPointPosition(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index, const float *rest_point, unsigned int instance, float *position) {
+        guardedVoid("physicsEngineGetLinkPointPosition", [&]() {
+            fromVec3(requireEngine(engine)->getLinkPointPosition(articulationID, link_index, toVec3(rest_point, "rest_point"), instance), position, "position");
+        });
+    }
+
     PYHELIOS_API void physicsEngineGetExternalContactForce(PhysicsEngine *engine, unsigned int articulationID, unsigned int instance, float *force) {
         guardedVoid("physicsEngineGetExternalContactForce", [&]() { fromVec3(requireEngine(engine)->getExternalContactForce(articulationID, instance), force, "force"); });
     }
@@ -584,6 +594,12 @@ namespace {
         }
         params.flexible_links.assign(p->flexible_links, p->flexible_links + p->flexible_link_count);
         params.detachable_links.assign(p->detachable_links, p->detachable_links + p->detachable_link_count);
+        if (p->stiffness_scaled_link_count > 0) {
+            requirePointer(p->stiffness_scaled_links, "stiffness_scaled_links");
+            requirePointer(p->stiffness_scales, "stiffness_scales");
+            params.stiffness_scaled_links.assign(p->stiffness_scaled_links, p->stiffness_scaled_links + p->stiffness_scaled_link_count);
+            params.stiffness_scales.assign(p->stiffness_scales, p->stiffness_scales + p->stiffness_scaled_link_count);
+        }
         return params;
     }
 
@@ -799,6 +815,26 @@ extern "C" {
             }
             for (unsigned int i = 0; i < count; i++) {
                 const NearestPlantOrganResult result = finder->find(toVec3(points + 3 * i, "points"));
+                link_indices[i] = result.link_index;
+                fromVec3(result.axis_offset, axis_offsets + 3 * i, "axis_offsets");
+                surface_distances[i] = result.surface_distance;
+            }
+        });
+    }
+
+    PYHELIOS_API void nearestPlantOrganFindLive(NearestPlantOrgan *finder, PhysicsEngine *engine, unsigned int articulationID, unsigned int instance, const float *points, unsigned int count, unsigned int *link_indices, float *axis_offsets,
+                                                float *surface_distances) {
+        guardedVoid("nearestPlantOrganFindLive", [&]() {
+            requirePointer(finder, "NearestPlantOrgan");
+            requireEngine(engine);
+            if (count > 0) {
+                requirePointer(points, "points");
+                requirePointer(link_indices, "link_indices");
+                requirePointer(axis_offsets, "axis_offsets");
+                requirePointer(surface_distances, "surface_distances");
+            }
+            for (unsigned int i = 0; i < count; i++) {
+                const NearestPlantOrganResult result = finder->find(toVec3(points + 3 * i, "points"), *engine, articulationID, instance);
                 link_indices[i] = result.link_index;
                 fromVec3(result.axis_offset, axis_offsets + 3 * i, "axis_offsets");
                 surface_distances[i] = result.surface_distance;

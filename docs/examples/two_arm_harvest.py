@@ -8,10 +8,14 @@ and 0.7 GB to build.
     python docs/examples/two_arm_harvest.py evaluate --trees 101-104 --controller scripted
 
     # Train (resumable: run again with the same --output to continue from its last checkpoint)
-    python docs/examples/two_arm_harvest.py train --train-trees 1-8 --held-out 101-104 --steps 3000000 --threads 16 --output runs/two_arm
+    python docs/examples/two_arm_harvest.py train --steps 3000000 --threads 16 --output runs/two_arm
 
-    # A trained policy on held-out trees, and its export to ONNX
+    # A trained policy on held-out trees
     python docs/examples/two_arm_harvest.py evaluate --trees 101-104 --controller runs/two_arm/final
+
+Three disjoint sets of trees are used: training trees, validation trees (on which the best policy so far is chosen) and test trees
+(used only for the final report, which compares each policy with the scripted controller on the same trees and episodes). Each set
+is screened first (two_arm_harvest.screen_tree), so that seeds with no fruit in reach are skipped before the minutes of building.
 
 Needs the robotics plug-in (build_scripts/build_helios) and pip install pyhelios3d[rl].
 """
@@ -37,6 +41,68 @@ def parse_seeds(text):
 
 def make_env(seeds, copies, threads, seed):
     return rl.make_vec_env("two_arm_apple_harvest", variants=seeds, copies_per_variant=copies, threads=threads, seed=seed)
+
+
+def screen_seeds(seeds, count, processes, label):
+    """
+    The first count seeds whose trees the task can use, screened in batches of parallel processes until enough are found. Each process
+    grows its tree on one thread: with Helios's OpenMP using every core in every process, the processes slow each other down many times over.
+    """
+    import multiprocessing
+    import os
+    from concurrent.futures import ProcessPoolExecutor
+    from pyhelios.robotlearning.tasks.two_arm_harvest import screen_tree
+    usable = []
+    threads_before = os.environ.get("OMP_NUM_THREADS")
+    os.environ["OMP_NUM_THREADS"] = "1"  # read by each spawned process as it loads Helios
+    try:
+        with ProcessPoolExecutor(max_workers=processes, mp_context=multiprocessing.get_context("spawn")) as pool:
+            for start in range(0, len(seeds), processes):
+                for report in pool.map(screen_tree, seeds[start:start + processes]):
+                    if report["usable"]:
+                        usable.append(report["seed"])
+                    else:
+                        reason = "no fruit in reach" if not (report["candidates"]["left"] or report["candidates"]["right"]) else f"{len(report['links_in_bin'])} links start inside the bin"
+                        print(f"{label} tree {report['seed']} skipped: {reason}", flush=True)
+                if len(usable) >= count:
+                    break
+    finally:
+        if threads_before is None:
+            del os.environ["OMP_NUM_THREADS"]
+        else:
+            os.environ["OMP_NUM_THREADS"] = threads_before
+    if len(usable) < count:
+        raise RuntimeError(f"Only {len(usable)} of the {label} seeds {seeds[0]}-{seeds[-1]} are usable, {count} are needed; give a wider range")
+    return usable[:count]
+
+
+def one_episode_each(env, controller, seed):
+    """Run every copy for one episode from the draws a seed gives, so that controllers can be compared on the same episodes: infos by copy"""
+    env.seed(seed)
+    observations = env.reset()
+    infos_by_copy = [None] * env.num_envs
+    while any(info is None for info in infos_by_copy):
+        observations, _, dones, infos = env.step(controller(observations))
+        for i in np.flatnonzero(dones):
+            if infos_by_copy[i] is None:
+                infos_by_copy[i] = infos[i]
+    return infos_by_copy
+
+
+def paired_report(env, controllers, seeds):
+    """Each controller on the same episodes (every copy, once per seed), and each one's difference from the first, with a 95% interval"""
+    infos = {name: [info for seed in seeds for info in one_episode_each(env, controller, seed)] for name, controller in controllers.items()}
+    report = {name: summarize([(None, info) for info in values]) for name, values in infos.items()}
+    reference = next(iter(controllers))
+    base = np.array([info["picks"] for info in infos[reference]], float)
+    for name, values in infos.items():
+        if name == reference:
+            continue
+        difference = np.array([info["picks"] for info in values], float) - base
+        half_width = 1.96 * difference.std(ddof=1) / np.sqrt(difference.size) if difference.size > 1 else float("nan")
+        report[name][f"picks_minus_{reference}"] = {"mean": float(difference.mean()), "ci95": [float(difference.mean() - half_width), float(difference.mean() + half_width)],
+                                                     "episodes": int(difference.size)}
+    return report
 
 
 def summarize(records):
@@ -137,16 +203,29 @@ def train(args):
     torch.set_num_threads(2)
 
     start = time.time()
-    training_env = make_env(parse_seeds(args.train_trees), args.copies, args.threads, args.seed)
-    held_out_env = make_env(parse_seeds(args.held_out), 1, args.threads, args.seed + 1000)
-    print(f"built {training_env.num_envs} training and {held_out_env.num_envs} held-out simulations in {time.time() - start:.0f} s", flush=True)
+    training_trees = screen_seeds(parse_seeds(args.train_trees), args.train_count, args.threads, "training")
+    validation_trees = screen_seeds(parse_seeds(args.validation_trees), args.validation_count, args.threads, "validation")
+    test_trees = screen_seeds(parse_seeds(args.test_trees), args.test_count, args.threads, "test")
+    if set(training_trees) & set(validation_trees) or set(training_trees) & set(test_trees) or set(validation_trees) & set(test_trees):
+        raise ValueError("The training, validation and test trees must be different")
+    (output / "trees.json").write_text(json.dumps({"training": training_trees, "validation": validation_trees, "test": test_trees}))
+    print(f"screened trees in {time.time() - start:.0f} s: training {training_trees}, validation {validation_trees}, test {test_trees}", flush=True)
+    start = time.time()
+    training_env = make_env(training_trees, args.copies, args.threads, args.seed)
+    validation_env = make_env(validation_trees, 1, args.threads, args.seed + 1000)
+    print(f"built {training_env.num_envs} training and {validation_env.num_envs} validation simulations in {time.time() - start:.0f} s", flush=True)
+    validation_seed = args.seed + 500
+
+    def validate(controller):
+        """A controller on the validation trees, on the same episodes every time it is called"""
+        return summarize([(None, info) for info in one_episode_each(validation_env, controller, validation_seed)])
 
     best = output / "best"
     best_score_path = output / "best_score.json"
     best_score = json.loads(best_score_path.read_text())["picks_per_episode"] if best_score_path.exists() else -1.0
 
     def keep_if_best(model, normalization, result, stage):
-        """Save the policy if it picks the most fruit on the held-out trees so far"""
+        """Save the policy if it picks the most fruit on the validation trees so far"""
         nonlocal best_score
         if result["picks_per_episode"] > best_score:
             best_score = result["picks_per_episode"]
@@ -166,18 +245,18 @@ def train(args):
         model = PPO("MlpPolicy", env, n_steps=256, batch_size=2048, n_epochs=args.n_epochs, learning_rate=args.learning_rate, target_kl=args.target_kl, gamma=0.99,
                     gae_lambda=0.95, clip_range=0.2, ent_coef=0.001, policy_kwargs=dict(net_arch=[256, 256]), seed=args.seed, device="cpu", verbose=0)
         def log(controller, result, steps=0):
-            print(f"{controller} on held-out trees: {result}", flush=True)
+            print(f"{controller} on validation trees: {result}", flush=True)
             with open(log_path, "a") as f:
                 f.write(json.dumps({"steps": steps, "controller": controller, **result}) + "\n")
 
-        baseline = evaluate_controller(held_out_env, scripted_actions, 1)
+        baseline = validate(scripted_actions)
         log("scripted", baseline)
         if args.imitate:
             observations, labels = collect(env, args.imitate)
             set_normalization(env, observations)
             fit_policy(model, env, observations, labels)
             deterministic = lambda o: model.predict(env.normalize_obs(o), deterministic=True)[0]
-            result = evaluate_controller(held_out_env, deterministic, 1)
+            result = validate(deterministic)
             log("imitation", result)
             keep_if_best(model, env, result, "imitation")
             # DAgger: while the imitation picks much less than the scripted controller, label the states it visits and imitate again on everything
@@ -187,7 +266,7 @@ def train(args):
                 visited, visited_labels = collect(env, args.dagger_steps, act_with=deterministic)
                 observations, labels = np.concatenate([observations, visited]), np.concatenate([labels, visited_labels])
                 fit_policy(model, env, observations, labels)
-                result = evaluate_controller(held_out_env, deterministic, 1)
+                result = validate(deterministic)
                 log(f"dagger {iteration + 1}", result)
                 keep_if_best(model, env, result, f"dagger {iteration + 1}")
             with torch.no_grad():
@@ -200,7 +279,7 @@ def train(args):
             model.learn(args.value_warmup, callback=None, reset_num_timesteps=True)
             for parameter in policy_parameters(model):
                 parameter.requires_grad_(True)
-            result = evaluate_controller(held_out_env, lambda o: model.predict(env.normalize_obs(o), deterministic=True)[0], 1)
+            result = validate(lambda o: model.predict(env.normalize_obs(o), deterministic=True)[0])
             log("after value warm-up", result, int(model.num_timesteps))
             keep_if_best(model, env, result, "after value warm-up")
             resume = True  # the main training continues the step count
@@ -216,9 +295,9 @@ def train(args):
             if self.num_timesteps >= self.next_report:
                 self.next_report += args.eval_every
                 normalize = self.model.get_vec_normalize_env()
-                result = evaluate_controller(held_out_env, lambda o: self.model.predict(normalize.normalize_obs(o), deterministic=True)[0], 1)
+                result = validate(lambda o: self.model.predict(normalize.normalize_obs(o), deterministic=True)[0])
                 rate = (self.num_timesteps - self.start_steps) / (time.time() - self.start)
-                print(f"steps {self.num_timesteps:9d}  {rate:5.0f} steps/s  action std {action_std(self.model):.3f}  held-out {result}", flush=True)
+                print(f"steps {self.num_timesteps:9d}  {rate:5.0f} steps/s  action std {action_std(self.model):.3f}  validation {result}", flush=True)
                 with open(log_path, "a") as f:
                     f.write(json.dumps({"steps": int(self.num_timesteps), "controller": "policy", "action_std": action_std(self.model), **result}) + "\n")
                 self.model.save(str(checkpoint))
@@ -232,16 +311,22 @@ def train(args):
     model.save(str(final))
     env.save(str(final) + "_normalization.pkl")
     rl.export_policy(model, str(final) + ".onnx", training_env.observation_layout, normalization=env)
-    report = {"scripted": evaluate_controller(held_out_env, scripted_actions, args.final_episodes),
-              "last": evaluate_controller(held_out_env, lambda o: model.predict(env.normalize_obs(o), deterministic=True)[0], args.final_episodes)}
+    controllers = {"scripted": scripted_actions, "last": lambda o: model.predict(env.normalize_obs(o), deterministic=True)[0]}
     if (output / "best.zip").exists():
         best_model, best_normalization, best_controller = load_policy(best)
         rl.export_policy(best_model, str(best) + ".onnx", training_env.observation_layout, normalization=best_normalization)
-        report["best"] = {"stage": json.loads(best_score_path.read_text())["stage"], **evaluate_controller(held_out_env, best_controller, args.final_episodes)}
-    (output / "final_report.json").write_text(json.dumps(report, indent=1))
-    print(f"final, {args.final_episodes} episodes per held-out simulation: {report}", flush=True)
+        controllers["best"] = best_controller
     training_env.close()
-    held_out_env.close()
+    validation_env.close()
+    # The test trees are used only here: every controller on the same trees and episodes
+    test_env = make_env(test_trees, 1, args.threads, args.seed + 2000)
+    report = paired_report(test_env, controllers, [args.seed + 3000 + k for k in range(args.final_episodes)])
+    if "best" in report:
+        report["best"]["stage"] = json.loads(best_score_path.read_text())["stage"]
+    report["trees"] = {"training": training_trees, "validation": validation_trees, "test": test_trees}
+    (output / "final_report.json").write_text(json.dumps(report, indent=1))
+    print(f"final, {args.final_episodes} episodes on each of {len(test_trees)} test trees: {json.dumps(report)}", flush=True)
+    test_env.close()
 
 
 def evaluate(args):
@@ -261,9 +346,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("train")
-    p.add_argument("--train-trees", default="1-8")
-    p.add_argument("--held-out", default="101-104")
-    p.add_argument("--copies", type=int, default=2, help="copies of each training tree")
+    p.add_argument("--train-trees", default="1-40", help="seeds to screen for training trees")
+    p.add_argument("--train-count", type=int, default=16, help="training trees to use: the first usable seeds")
+    p.add_argument("--validation-trees", default="201-220", help="seeds to screen for the trees the best policy is chosen on")
+    p.add_argument("--validation-count", type=int, default=6)
+    p.add_argument("--test-trees", default="101-160", help="seeds to screen for the trees of the final report")
+    p.add_argument("--test-count", type=int, default=20)
+    p.add_argument("--copies", type=int, default=1, help="copies of each training tree")
     p.add_argument("--threads", type=int, default=16)
     p.add_argument("--steps", type=int, default=3_000_000)
     p.add_argument("--imitate", type=int, default=1_000_000, help="transitions of the scripted controller to imitate before training (0: none)")
@@ -276,7 +365,7 @@ def main():
     p.add_argument("--value-warmup", type=int, default=200_000, help="steps of training at the start in which only the value estimate learns")
     p.add_argument("--initial-log-std", type=float, default=-1.6, help="log standard deviation of the actions after imitation")
     p.add_argument("--eval-every", type=int, default=100_000)
-    p.add_argument("--final-episodes", type=int, default=3)
+    p.add_argument("--final-episodes", type=int, default=3, help="episodes of each controller on each test tree in the final report")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--output", default="runs/two_arm")
     p = sub.add_parser("evaluate")

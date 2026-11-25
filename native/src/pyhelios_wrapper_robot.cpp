@@ -731,6 +731,31 @@ extern "C" {
         });
     }
 
+#ifdef PLANTARCHITECTURE_PLUGIN_AVAILABLE
+    PYHELIOS_API void nearestPlantOrganFindLiveAll(ParallelRobotSimulations *simulations, NearestPlantOrgan *const *finders, const unsigned int *articulationIDs, const float *points, unsigned int *link_indices, float *axis_offsets,
+                                                   float *surface_distances) {
+        guardedVoid("nearestPlantOrganFindLiveAll", [&]() {
+            const uint copies = requireSimulations(simulations)->getCopyCount();
+            if (copies > 0) {
+                requirePointer(finders, "finders");
+                requirePointer(articulationIDs, "articulationIDs");
+                requirePointer(points, "points");
+                requirePointer(link_indices, "link_indices");
+                requirePointer(axis_offsets, "axis_offsets");
+                requirePointer(surface_distances, "surface_distances");
+            }
+            for (uint copy = 0; copy < copies; copy++) {
+                const NearestPlantOrgan *finder = requirePointer(finders[copy], "NearestPlantOrgan");
+                const PhysicsEngine *engine = simulations->getPhysicsEngine(simulations->getVariant(copy));
+                const NearestPlantOrganResult result = finder->find(toVec3(points + 3 * copy, "points"), *engine, articulationIDs[copy], simulations->getInstance(copy));
+                link_indices[copy] = result.link_index;
+                fromVec3(result.axis_offset, axis_offsets + 3 * copy, "axis_offsets");
+                surface_distances[copy] = result.surface_distance;
+            }
+        });
+    }
+#endif
+
     PYHELIOS_API void physicsEngineIsLinkDetachedAll(ParallelRobotSimulations *simulations, const unsigned int *articulationIDs, const unsigned int *link_indices, int *detached) {
         guardedVoid("physicsEngineIsLinkDetachedAll", [&]() {
             const uint copies = requireSimulations(simulations)->getCopyCount();

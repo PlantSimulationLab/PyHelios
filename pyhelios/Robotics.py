@@ -30,7 +30,7 @@ from .wrappers import UPhysicsEngineWrapper as pe
 from .wrappers.DataTypes import vec2, vec3, RGBcolor
 from .Context import Context, check_context_alive
 from .exceptions import HeliosError
-from .PhysicsEngine import PhysicsEngine, ContactSensor
+from .PhysicsEngine import PhysicsEngine, ContactSensor, NearestPlantOrgan
 from .FruitHarvestTask import VacuumCupParameters
 
 
@@ -755,6 +755,31 @@ class ParallelRobotSimulations(_NativeObject):
     def _per_copy_links(self, articulationIDs, link_indices):
         n = self.getCopyCount()
         return pe.uint_array(np.broadcast_to(np.asarray(articulationIDs), (n,)).copy(), "articulationIDs", n), pe.uint_array(np.asarray(link_indices).reshape(-1), "link_indices", n)
+
+    def nearestPlantOrganFindLiveAll(self, finders: Sequence[NearestPlantOrgan], articulationIDs, points) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        For each copy, the organ nearest its point with the plant where it is now in that copy (NearestPlantOrgan.find_live() in every
+        copy at once): the link index, the offset from the point to the organ's axis (copies, 3) and the distance to its surface.
+        finders has one NearestPlantOrgan per variant, built from that variant's plant; articulationIDs is one ID for all copies or one per copy.
+        """
+        finders = list(finders)
+        if len(finders) != len(self.variants):
+            raise ValueError(f"expected one NearestPlantOrgan per variant ({len(self.variants)}), got {len(finders)}")
+        for f in finders:
+            if not isinstance(f, NearestPlantOrgan):
+                raise ValueError(f"expected NearestPlantOrgan objects, got {type(f).__name__}")
+            if f.getNativePtr() is None:
+                raise ValueError("ParallelRobotSimulations.nearestPlantOrganFindLiveAll(): a NearestPlantOrgan has been destroyed")
+        n = self.getCopyCount()
+        variants, _ = self.getCopies()
+        per_copy = (ctypes.c_void_p * n)(*[ctypes.cast(finders[int(v)].getNativePtr(), ctypes.c_void_p).value for v in variants])
+        arts = pe.uint_array(np.broadcast_to(np.asarray(articulationIDs), (n,)).copy(), "articulationIDs", n)
+        array = pe.float_array(points, "points", 3 * n).reshape(n, 3)
+        links = np.empty(n, np.uint32)
+        offsets = np.empty((n, 3), np.float32)
+        distances = np.empty(n, np.float32)
+        self._call("nearestPlantOrganFindLiveAll()", lambda p: rw.lib.nearestPlantOrganFindLiveAll(p, per_copy, pe.uptr(arts), pe.fptr(array), pe.uptr(links), pe.fptr(offsets), pe.fptr(distances)))
+        return links, offsets, distances
 
     # ---------------------------------------------------------------- engines and sensors of every copy
 

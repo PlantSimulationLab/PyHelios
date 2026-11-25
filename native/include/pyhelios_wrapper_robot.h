@@ -15,6 +15,9 @@
 #include "ControlLoop.h"
 #include "ParallelRobotSimulations.h"
 #include "ContactSensor.h"
+#ifdef PLANTARCHITECTURE_PLUGIN_AVAILABLE
+#include "PlantPhysics.h"
+#endif
 #ifdef HELIOS_ROBOTICS_CAMERA
 #include "RobotCamera.h"
 #endif
@@ -181,6 +184,11 @@ PYHELIOS_API void protectiveStopIsStoppedAll(ParallelRobotSimulations *simulatio
 PYHELIOS_API void toolVelocityActionGetTargetAll(ParallelRobotSimulations *simulations, ToolVelocityAction *const *per_variant, float *targets);
 // One articulation and link per copy, in each copy's own physics engine
 PYHELIOS_API void physicsEngineGetLinkPositionAll(ParallelRobotSimulations *simulations, const unsigned int *articulationIDs, const unsigned int *link_indices, float *positions);
+#ifdef PLANTARCHITECTURE_PLUGIN_AVAILABLE
+// For each copy, the organ nearest its point with the plant where it is now in that copy: finders, articulation IDs and points are one per copy
+PYHELIOS_API void nearestPlantOrganFindLiveAll(ParallelRobotSimulations *simulations, NearestPlantOrgan *const *finders, const unsigned int *articulationIDs, const float *points, unsigned int *link_indices, float *axis_offsets,
+                                               float *surface_distances);
+#endif
 PYHELIOS_API void physicsEngineIsLinkDetachedAll(ParallelRobotSimulations *simulations, const unsigned int *articulationIDs, const unsigned int *link_indices, int *detached);
 PYHELIOS_API void physicsEngineGetDetachableLinkLoadAll(ParallelRobotSimulations *simulations, const unsigned int *articulationIDs, const unsigned int *link_indices, float *loads);
 PYHELIOS_API void physicsEngineSetDetachForceFor(ParallelRobotSimulations *simulations, const unsigned int *copies, unsigned int count, const unsigned int *articulationIDs, const unsigned int *link_indices,

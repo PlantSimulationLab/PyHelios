@@ -12,7 +12,7 @@ import pytest
 
 from pyhelios import VacuumCupParameters, PlantArticulationLinkType
 from pyhelios.robotlearning.tasks.two_arm_harvest import (ARMS, ARM_INDEX, ARM_OBSERVATION_SIZE, TwoArmAppleHarvest, TwoArmGantry, candidate_fruit, flexible_wood,
-                                                          gantry_urdf, scripted_actions)
+                                                          gantry_urdf, scripted_actions, series_stiffness_scales, draw_detach_forces)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -149,6 +149,54 @@ class TestGantryModel:
             depth = lambda link: 0 if a.parents[link] < 0 else 1 + depth(a.parents[link])
             assert all(depth(link) % spacing == 0 for link in both)
 
+    def test_series_stiffness_scales_keep_the_branch_as_compliant(self):
+        """Each kept joint stands for itself and the welded internodes it carries toward the fruit, as equal springs in series"""
+
+        class Articulation:
+            # trunk 0, branch 1-6 (radius thinning toward the tip), spur 7-8, peduncle 9, fruit 10
+            parents = np.array([-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+            internode, peduncle, fruit = int(PlantArticulationLinkType.INTERNODE), int(PlantArticulationLinkType.PEDUNCLE), int(PlantArticulationLinkType.FRUIT)
+            types = np.array([internode] * 9 + [peduncle, fruit])
+            half = np.array([0.1] + [0.025] * 6 + [0.002] * 2 + [0.01, 0.04])
+            stiffness = np.array([0, 80, 60, 40, 30, 20, 10, 2, 1, 5, 10], float)  # joint of each link with its parent
+
+            def getLinkParents(self):
+                return self.parents
+
+            def getLinkTypes(self):
+                return self.types
+
+            def getLinkHalfLengths(self):
+                return self.half
+
+            def findBearingInternode(self, link):
+                return 8
+
+            def getJoints(self):
+                children = np.arange(1, 11)
+                return self.parents[children], children, self.stiffness[children], 0.1 * self.stiffness[children]
+
+        a = Articulation()
+        flexible = flexible_wood(a, [10], 1.0, spacing=2)
+        assert flexible == [2, 4, 6, 8]
+        scales = series_stiffness_scales(a, [10], 1.0, flexible)
+        # Joint 8 carries nothing welded; joints 6, 4 and 2 each carry one welded internode (7, 5 and 3). Link 1 is welded to the trunk.
+        expected = {8: 1.0, 6: 0.5, 4: 0.5, 2: 0.5}
+        assert scales.keys() == expected.keys()
+        for link, value in expected.items():
+            assert scales[link] == pytest.approx(value)
+        # Every internode kept: nothing is welded between them, so nothing is scaled
+        assert all(v == pytest.approx(1.0) for v in series_stiffness_scales(a, [10], 1.0, flexible_wood(a, [10], 1.0, spacing=1)).values())
+
+    def test_detach_forces_follow_the_measured_distribution(self):
+        rng = np.random.default_rng(0)
+        forces = draw_detach_forces(rng, 20000, mean=18.0, sd=7.0, low=7.0, high=38.0)
+        assert forces.shape == (20000,) and forces.min() >= 7.0 and forces.max() <= 38.0
+        assert np.mean(forces) == pytest.approx(18.5, abs=0.4)  # truncation at 7 N lifts the mean a little
+        assert np.std(forces) == pytest.approx(6.3, abs=0.4)
+        assert np.all(draw_detach_forces(rng, 10, mean=20.0, sd=0.0, low=7.0, high=38.0) == 20.0)
+        assert draw_detach_forces(rng, 0, mean=18.0, sd=7.0, low=7.0, high=38.0).shape == (0,)
+
     def test_gantry_settings_are_checked(self):
         for bad in (dict(half_width=0.02), dict(z_min=3.0), dict(reach=-0.1), dict(z_min=0.25), dict(max_speed=0.0)):
             with pytest.raises(ValueError):
@@ -161,12 +209,14 @@ class TestGantryModel:
             TwoArmAppleHarvest({"min_detach_force": 30.0, "max_detach_force": 20.0})
         task = TwoArmAppleHarvest({"episode_seconds": 12})
         assert task.max_steps == 300 and task.urdf.exists()
-        assert (task.min_detach, task.max_detach) == (15.0, 35.0)
+        assert (task.min_detach, task.max_detach, task.detach_mean, task.detach_sd) == (7.0, 38.0, 18.0, 7.0)
+        assert task.physics.ground_friction > 0 and task.physics.ground_rolling_friction > 0
         with pytest.raises(ValueError):
             TwoArmAppleHarvest({"show_leaves": True})
         with pytest.raises(ValueError):
             TwoArmAppleHarvest({"max_slips_per_fruit": 0})
-        for bad in ({"flexible_joint_spacing": 0}, {"episode_seconds": 0}, {"flexible_wood_length": -0.1}, {"deliver_extension": -0.01}):
+        for bad in ({"flexible_joint_spacing": 0}, {"episode_seconds": 0}, {"flexible_wood_length": -0.1}, {"deliver_extension": -0.01},
+                    {"detach_force_sd": -1.0}, {"detach_force_mean": 50.0}):
             with pytest.raises(ValueError):
                 TwoArmAppleHarvest(bad)
 
@@ -253,6 +303,26 @@ def test_arms_cannot_cross_into_each_others_slice(env):
         assert left[1] + lip < 0.005 and right[1] - lip > -0.005
     assert left[1] == pytest.approx(task.gantry.slice("left")[1], abs=0.01)
     assert right[1] == pytest.approx(task.gantry.slice("right")[0], abs=0.01)
+
+
+@pytest.mark.native_only
+@pytest.mark.slow
+def test_screening_finds_the_task_candidates(env):
+    """screen_tree() grows the tree as the task does, so it reports the same candidate fruit and a bin no plant link starts inside"""
+    from pyhelios.robotlearning.tasks.two_arm_harvest import screen_tree
+    report = screen_tree(1)
+    assert report["candidates"]["left"] == env.task.candidates["left"][0] and report["candidates"]["right"] == env.task.candidates["right"][0]
+    assert report["links_in_bin"] == [] and report["usable"]
+
+
+@pytest.mark.native_only
+@pytest.mark.slow
+def test_scaled_branch_joints_are_as_compliant_as_the_internodes_they_carry(env):
+    """Kept wood joints carry the series stiffness of the welded internodes beyond them; peduncles keep their own"""
+    task = env.task
+    settings = task.plant_physics_parameters[0]
+    assert settings.stiffness_scaled_links and set(settings.stiffness_scaled_links) <= set(settings.flexible_links)
+    assert all(0 < s <= 1 for s in settings.stiffness_scales) and min(settings.stiffness_scales) < 0.5
 
 
 @pytest.mark.native_only

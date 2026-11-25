@@ -52,6 +52,10 @@ with Context() as context:
 
 `PlantPhysicsParameters` choose how a plant is simulated: `rigid_internodes` welds the wood (much faster), with `flexible_links` left springy; `detachable_links` (fruit) are held by joints that break at the force `setDetachForce()` gives. `USDExportParameters` give the physical properties of wood and organs (Young's modulus, density, organ masses).
 
+- `stiffness_scaled_links` and `stiffness_scales` multiply chosen joints' stiffness (with their damping and armature). With `rigid_internodes`, a flexible internode carries the welded internodes beyond it, so its joint should be about as compliant as all of them in series: for n welded internodes, the factor 1 / (1 + n). Summing the welded joints' own compliances over-softens the branch, since the thin internodes nearest the fruit, which bend little under a load there, then dominate.
+- `apply_joint_armature` adds the joint armature the plant model computes. The discrete integrator is stable without it, but the iterative solvers (PGS, CG) then need several times more iterations on plants, whose stiff joints on very light links (such as fruit stem tips) leave their problem badly conditioned.
+- With `ground_collisions` and `articulation_collisions`, the ground is frictionless unless `PhysicsEngineParameters.ground_friction` is positive; `ground_rolling_friction` (a few millimeters) stops fallen fruit from rolling away.
+
 Articulations can also be described directly with `PhysicsArticulation`, `PhysicsLink` and `PhysicsCollisionShape`, and models loaded with `addModelFile(filename, prefix)`; `addPositionServo()` drives a model's joint toward a target.
 
 ## Parallel Instances
@@ -67,7 +71,7 @@ Instances share the compiled model but have separate states, so stepping them in
 
 ## Plant Queries
 
-`PlantArticulation` gives a plant's links (names, organ types, parents, positions, radii, masses, the Context object of each) for choosing links to simulate or to target, and `findBearingInternode()` and `findSupportingInternodes()` walk from an organ toward the trunk. `NearestPlantOrgan` finds the organ of a type nearest each of many points, such as the wood behind a fruit.
+`PlantArticulation` gives a plant's links (names, organ types, parents, positions, radii, masses, the Context object of each) for choosing links to simulate or to target, and `findBearingInternode()` and `findSupportingInternodes()` walk from an organ toward the trunk. `NearestPlantOrgan` finds the organ of a type nearest each of many points, such as the wood behind a fruit: `find()` searches the plant's rest shape, and `find_live(points, engine, articulationID)` searches it where it is now in a simulation, following wood that bends. `PhysicsEngine.getLinkPointPosition()` gives where a point fixed to a link has moved to.
 
 ## Contact Sensing
 

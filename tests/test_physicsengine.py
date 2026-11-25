@@ -135,6 +135,8 @@ class TestPhysicsEngineStructs:
         PhysicsEngineParameters(gravity=1),
         PhysicsEngineParameters(timestep="fast"),
         PhysicsEngineParameters(integrator="x" * 40),
+        PhysicsEngineParameters(ground_friction=-0.5),
+        PhysicsEngineParameters(ground_rolling_friction=float("nan")),
     ])
     def test_engine_parameters_reject_wrong_types(self, parameters):
         with pytest.raises(ValueError):
@@ -143,6 +145,11 @@ class TestPhysicsEngineStructs:
     def test_plant_physics_parameters_reject_negative_links(self):
         with pytest.raises(ValueError):
             PlantPhysicsParameters(detachable_links=[-1])._to_c()
+
+    @pytest.mark.parametrize("links, scales", [([3], []), ([3, 4], [0.5]), ([3], [0.0]), ([3], [-1.0]), ([3], [float("inf")]), ([-3], [0.5])])
+    def test_plant_physics_parameters_reject_bad_stiffness_scales(self, links, scales):
+        with pytest.raises(ValueError):
+            PlantPhysicsParameters(stiffness_scaled_links=links, stiffness_scales=scales)._to_c()
 
     def test_enum_values(self):
         assert [int(v) for v in PhysicsShapeType] == [0, 1, 2, 3, 4]
@@ -280,8 +287,41 @@ class TestPhysicsEngineNative:
 
 
 
+def make_thrown_sphere() -> PhysicsArticulation:
+    """A pendulum swinging down from 1.2 rad, whose bob carries a sphere held by a joint that can be released: let go near the
+    bottom of the swing, the sphere lands moving sideways at about 2.5 m/s"""
+    pivot, length, angle = vec3(0, 0, 0.6), 0.5, 1.2
+    bob_position = vec3(length * np.sin(angle), 0, pivot.z - length * np.cos(angle))
+    root = PhysicsLink(name="pivot", position=pivot, mass=1.0, inertia_diagonal=vec3(1e-3, 1e-3, 1e-3))
+    bob = PhysicsLink(name="bob", parent_index=0, position=bob_position, mass=1.0, inertia_diagonal=vec3(1e-6, 1e-6, 1e-6), joint_type=PhysicsJointType.BALL)
+    sphere = PhysicsLink(name="sphere", label="fruit", parent_index=1, position=bob_position, mass=0.15, inertia_diagonal=vec3(5.4e-5, 5.4e-5, 5.4e-5),
+                         joint_type=PhysicsJointType.DETACHABLE, shapes=[PhysicsCollisionShape(type=PhysicsShapeType.SPHERE, size=vec3(0.02, 0, 0))])
+    return PhysicsArticulation(name="pendulum", links=[root, bob, sphere])
+
+
+@pytest.mark.native_only
+@pytest.mark.parametrize("ground_friction, rolling, moves", [(0.0, 0.0, True), (1.0, 0.003, False)])
+def test_sphere_on_the_ground_stops_only_with_ground_friction(context, ground_friction, rolling, moves):
+    engine = PhysicsEngine(context)
+    engine.disableMessages()
+    pendulum = engine.addArticulation(make_thrown_sphere())
+    engine.initialize(PhysicsEngineParameters(ground_collisions=True, articulation_collisions=True, ground_friction=ground_friction, ground_rolling_friction=rolling))
+    engine.step(177)  # a quarter of the pendulum's period
+    engine.detachLink(pendulum, 2)
+    engine.step(1000)
+    after_2s = engine.getLinkPosition(pendulum, 2)
+    engine.step(1000)
+    after_4s = engine.getLinkPosition(pendulum, 2)
+    travelled = np.linalg.norm(np.subtract(after_4s.to_list(), after_2s.to_list()))
+    assert after_4s.z < 0.05
+    assert (travelled > 0.5) if moves else (travelled < 0.01), travelled
+    engine.destroy()
+
+
 @pytest.fixture
 def tomato(context):
+    # Seeded, so that the plant is the same (and bears fruit) in every run
+    context.seedRandomGenerator(3)
     plants = PlantArchitecture(context)
     plants.loadPlantModelFromLibrary("tomato")
     plant = plants.buildPlantInstanceFromLibrary(vec3(0, 0, 0), 100)
@@ -331,6 +371,63 @@ class TestPlantPhysicsNative:
         engine.updateContextGeometry()
         assert not engine.isLinkDetached(plant_id, fruit[0])
         assert engine.getDetachableLinkLoad(plant_id, fruit[0]) > 0
+        engine.destroy()
+
+    def test_scaled_joint_stiffness_reaches_the_model(self, context, tomato, tmp_path):
+        """A stiffness scale multiplies the joint's stiffness and damping in the simulated model"""
+        import xml.etree.ElementTree as ET
+        plants, plant = tomato
+        articulation = PlantArticulation(plants, plant)
+        types, parents, names = articulation.getLinkTypes(), articulation.getLinkParents(), articulation.getLinkNames()
+        flexible = max(i for i in range(len(types)) if types[i] == PlantArticulationLinkType.INTERNODE and parents[i] >= 0)
+
+        def joint(scales):
+            engine = PhysicsEngine(context)
+            engine.disableMessages()
+            plant_id = engine.addPlant(plants, plant, USDExportParameters(), PlantPhysicsParameters(rigid_internodes=True, leaf_collisions=False, flexible_links=[flexible],
+                                                                                                  stiffness_scaled_links=[flexible] if scales else [], stiffness_scales=scales))
+            engine.initialize()
+            path = tmp_path / f"plant_{len(scales)}.xml"
+            engine.writeMJCF(str(path))
+            engine.destroy()
+            body = next(b for b in ET.parse(path).iter("body") if b.get("name", "").endswith("_" + names[flexible]))
+            j = body.find("joint")
+            return float(j.get("stiffness")), float(j.get("damping"))
+
+        (k1, d1), (k4, d4) = joint([]), joint([0.25])
+        assert k1 > 0 and k4 == pytest.approx(0.25 * k1, rel=1e-4) and d4 == pytest.approx(0.25 * d1, rel=1e-4)
+
+    def test_nearest_organ_follows_the_simulated_plant(self, context, tomato):
+        """A box pushes the top of the stem aside: the live search finds the moved wood where it is now, the rest-shape search does not"""
+        plants, plant = tomato
+        articulation = PlantArticulation(plants, plant)
+        types, radii, rest = articulation.getLinkTypes(), articulation.getLinkRadii(), articulation.getLinkPositions()
+        internodes = [i for i in range(len(types)) if types[i] == PlantArticulationLinkType.INTERNODE]
+        top = max(internodes, key=lambda i: rest[i][2])
+        engine = PhysicsEngine(context)
+        engine.disableMessages()
+        plant_id = engine.addPlant(plants, plant, USDExportParameters(), PlantPhysicsParameters(leaf_collisions=False))
+        start = vec3(float(rest[top][0]) - 0.04 - float(radii[top]), float(rest[top][1]), float(rest[top][2]))
+        box = engine.addKinematicBox(start, vec3(0.06, 0.06, 0.06))
+        engine.initialize()
+        speed = 0.2
+        for k in range(1, 501):  # 10 cm along +x in 0.5 s
+            engine.setKinematicBoxPosition(box, vec3(start.x + speed * 0.002 * k, start.y, start.z), vec3(speed, 0, 0))
+            engine.step(1)
+        now = {i: np.array(engine.getLinkPosition(plant_id, i).to_list()) for i in internodes}
+        moved = max(internodes, key=lambda i: np.linalg.norm(now[i] - rest[i]))
+        assert np.linalg.norm(now[moved] - rest[moved]) > 2 * radii[moved] + 0.01
+
+        point = engine.getLinkPointPosition(plant_id, moved, vec3(*rest[moved].tolist()))
+        assert np.allclose(point.to_list(), now[moved], atol=1e-5)
+
+        wood = NearestPlantOrgan(articulation, PlantArticulationLinkType.INTERNODE)
+        _, live_offsets, live_distances = wood.find_live(now[moved][None, :], engine, plant_id)
+        _, _, rest_distances = wood.find(now[moved][None, :])
+        assert live_distances[0] == pytest.approx(-radii[moved], abs=1e-4) and np.linalg.norm(live_offsets[0]) < 1e-4
+        assert rest_distances[0] > live_distances[0] + 1e-3
+        with pytest.raises(ValueError):
+            wood.find_live(now[moved][None, :], "engine", plant_id)
         engine.destroy()
 
     def test_plant_link_labels(self, check_native_library):

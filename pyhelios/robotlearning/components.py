@@ -194,15 +194,21 @@ class ProtectiveStop(_ComponentSpec):
 
 
 class NearestOrgan:
-    """The organ of a kind nearest each copy's point, from a plant's rest shape: for observations such as the wood behind a fruit"""
+    """
+    The organ of a kind nearest each copy's point: for observations such as the wood behind a fruit. With live=False it searches the
+    plant's rest shape (faster); with live=True it searches the plant where it is now in each copy, so it follows wood that bends.
+    """
 
-    def __init__(self, plant: PlantView, organ: str = "wood"):
+    def __init__(self, plant: PlantView, organ: str = "wood", live: bool = False):
         if not isinstance(plant, PlantView):
             raise ValueError(f"plant must be a PlantView, got {type(plant).__name__}")
         if organ not in _ORGANS:
             raise ValueError(f"organ must be one of {sorted(_ORGANS)}, got '{organ}'")
+        if not isinstance(live, bool):
+            raise ValueError(f"live must be a bool, got {type(live).__name__}")
         self.plant = plant
         self.organ = organ
+        self.live = live
         self._finders = {}
 
     def _finder(self, variant: int) -> _NearestPlantOrgan:
@@ -214,6 +220,10 @@ class NearestOrgan:
         """Offset from each copy's point (shape (copies, 3)) to the nearest organ's axis"""
         env = self.plant.env
         points = np.asarray(points, np.float32).reshape(-1, 3)
+        if self.live:
+            finders = [self._finder(variant) for variant in range(env.variant_count)]
+            _, offsets, _ = env.simulations.nearestPlantOrganFindLiveAll(finders, self.plant._articulation_rows(), points)
+            return offsets
         result = np.empty_like(points)
         for variant in range(env.variant_count):
             rows = np.flatnonzero(env.copy_variants == variant)

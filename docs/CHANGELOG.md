@@ -17,6 +17,9 @@
 - Added the `PhysicsEngine` plugin, which simulates plants, articulations, kinematic boxes and robot models with MuJoCo in many parallel instances
 - Added `PlantArticulation` and `NearestPlantOrgan`, for choosing which plant links to simulate and finding the organ nearest a point
 - Added `ContactSensor`, which splits the contact force on a robot body by what touches it
+- Added `PlantPhysicsParameters.stiffness_scaled_links` and `stiffness_scales`, which scale chosen plant joints' stiffness, damping and armature
+- Added `PhysicsEngineParameters.ground_friction` and `ground_rolling_friction`, without which fallen links slide or roll on the ground indefinitely
+- Added `NearestPlantOrgan.find_live()` and `PhysicsEngine.getLinkPointPosition()`, which follow a plant's links where they are now in a simulation
 
 ## Robotics
 - Added `FruitHarvestTask`, the robotics plugin's fruit-picking reinforcement learning task, with its wrist camera and movie rendering
@@ -31,6 +34,7 @@
 - Added `RobotTask.after_step()` and `RobotTask.episode_info()`, for bookkeeping between a control step and its observation and for extra infos of finished episodes
 - Added the `two_arm_apple_harvest` task (`pyhelios.robotlearning.tasks.two_arm_harvest`): a gantry with two suction arms that picks as many apples as it can from a fruiting wall and delivers them to a bin
 - `make_vec_env()` finds the tasks shipped in `pyhelios.robotlearning.tasks` by name without their module being imported first
+- Added a `live` option to `NearestOrgan`, which finds the nearest organ where the plant is now rather than in its rest shape
 
 # [v0.1.42] 2026-11-14
 

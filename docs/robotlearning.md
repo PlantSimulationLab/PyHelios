@@ -96,8 +96,8 @@ rl.export_policy(model, "policy.onnx", env.observation_layout)
 |---|---|
 | Episode | 30 s of picking as many fruit as possible: a fruit counts once an arm has pulled it off and carried it back to the plane, where the cup lets it go into a bin. Ends early only if an arm presses on the wood hard enough for its protective stop |
 | Actions (8) | Per arm: velocity along the row, vertical velocity, extension velocity (each in [-1, 1] of 0.4 m/s), and grip |
-| Observations (35) | Per arm: its target fruit from the cup's mouth, the wood the target hangs from (where it is now), whether it has a target, its joints, whether it holds the target, whether it is carrying a picked fruit back, the seal's load, its contact force on the wood, the offset to the nearest wood (of the tree at rest); and the time elapsed |
-| Trees | Rigid wood, except the 0.6 m of branch behind each fruit in reach, which bends as the fruit is pulled (`flexible_wood_length`); each fruit takes 15-35 N to detach, drawn per episode |
+| Observations (35) | Per arm: its target fruit from the cup's mouth, the wood the target hangs from (where it is now), whether it has a target, its joints, whether it holds the target, whether it is carrying a picked fruit back, the seal's load, its contact force on the wood, the offset to the nearest wood (where it is now); and the time elapsed |
+| Trees | Rigid wood, except the 0.6 m of branch behind each fruit in reach, which bends as the fruit is pulled (`flexible_wood_length`); each fruit takes 18 ± 7 N (within 7-38 N) to detach, drawn per episode after straight-pull measurements on apple stems; fallen fruit come to rest on the ground |
 | Targets | Each arm's target is the fruit left in its slice nearest it, among the fruit it can reach in a straight line without passing the wood; a fruit the arm lets go of while it is still on the tree, or that slips from the cup twice, is skipped |
 | Episode infos | `picks` (delivered), `picks_left`, `picks_right`, `detached` (pulled off by a cup), `dropped`, `knocked_off`, `slips`, `let_go` (fruit given up on), `skipped` and `candidates` (the fruit in reach) |
 
@@ -112,6 +112,6 @@ rl.evaluate(env, scripted_actions, 3, records)
 print(sum(info["picks"] for _, info in records) / len(records), "fruit picked per episode")
 ```
 
-`docs/examples/two_arm_harvest.py` trains a policy: it imitates the scripted controller (behaviour cloning, then DAgger rounds), warms up the value function, and fine-tunes with PPO, keeping the best policy seen. It evaluates against the scripted controller on held-out trees and exports both policies to ONNX; it resumes from its last checkpoint when run again.
+`docs/examples/two_arm_harvest.py` trains a policy: it imitates the scripted controller (behaviour cloning, then DAgger rounds), warms up the value function, and fine-tunes with PPO, keeping the best policy seen. It screens seeds for usable trees and keeps three disjoint sets: training trees, validation trees on which the best policy is chosen, and test trees used only in the final report, which compares each policy with the scripted controller on the same trees and episodes (with a 95% interval on the difference). It exports both policies to ONNX and resumes from its last checkpoint when run again.
 
 The task shows the hooks a task can use beyond the required ones: `after_step()` releases a delivered fruit and chooses the arm's next target before the observation is taken, `episode_info()` adds the pick counts to the infos of finished episodes, and the class attribute `physics` gives the engine settings the task needs.
