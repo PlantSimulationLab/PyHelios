@@ -11,8 +11,6 @@ import math
 import tempfile
 import warnings
 from typing import Dict, List, Optional, Union
-from contextlib import contextmanager
-from pathlib import Path
 import os
 
 import numpy as np
@@ -36,61 +34,8 @@ from .validation.plugin_decorators import (
     validate_min_scatter_energy_params
 )
 from .Context import Context, check_context_alive
-from .assets import get_asset_manager
-from .assets.working_directory import build_working_directory
 
 logger = logging.getLogger(__name__)
-
-
-@contextmanager
-def _radiation_working_directory():
-    """
-    Context manager that temporarily changes working directory to where RadiationModel assets are located.
-    
-    RadiationModel C++ code uses hardcoded relative paths like "plugins/radiation/" for GPU
-    backend files (SPIR-V shaders for Vulkan, PTX files for OptiX), expecting assets relative
-    to working directory. This manager temporarily changes to the build directory where assets
-    are actually located.
-    
-    Raises:
-        RuntimeError: If build directory or RadiationModel assets are not found, indicating a build system error.
-    """
-    # Find the build directory containing RadiationModel assets
-    # Try asset manager first (works for both development and wheel installations)
-    asset_manager = get_asset_manager()
-    working_dir = asset_manager._get_helios_build_path()
-    
-    if working_dir and working_dir.exists():
-        radiation_assets = working_dir / 'plugins' / 'radiation'
-    else:
-        # For wheel installations, check packaged assets  
-        current_dir = Path(__file__).parent
-        packaged_build = current_dir / 'assets' / 'build'
-        
-        if packaged_build.exists():
-            working_dir = packaged_build
-            radiation_assets = working_dir / 'plugins' / 'radiation'
-        else:
-            # Fallback to development paths
-            repo_root = current_dir.parent
-            build_lib_dir = repo_root / 'pyhelios_build' / 'build' / 'lib'
-            working_dir = build_lib_dir.parent
-            radiation_assets = working_dir / 'plugins' / 'radiation'
-            
-            if not build_lib_dir.exists():
-                raise RuntimeError(
-                    f"PyHelios build directory not found at {build_lib_dir}. "
-                    f"Run: python build_scripts/build_helios.py --plugins radiation"
-                )
-    
-    if not radiation_assets.exists():
-        raise RuntimeError(
-            f"RadiationModel assets not found at {radiation_assets}. "
-            f"This indicates a build system error. The build script should copy shader/backend files to this location."
-        )
-    
-    with build_working_directory(working_dir):
-        yield working_dir
 
 
 class RadiationModelError(Exception):
@@ -534,15 +479,13 @@ class RadiationModel:
             
             raise RadiationModelError(error_msg)
         
-        # Plugin is available - create radiation model using working directory context manager
         try:
-            with _radiation_working_directory():
-                self.radiation_model = radiation_wrapper.createRadiationModel(context.getNativePtr())
-                if self.radiation_model is None:
-                    raise RadiationModelError(
-                        "Failed to create RadiationModel instance. "
-                        "This may indicate a problem with the native library or GPU initialization."
-                    )
+            self.radiation_model = radiation_wrapper.createRadiationModel(context.getNativePtr())
+            if self.radiation_model is None:
+                raise RadiationModelError(
+                    "Failed to create RadiationModel instance. "
+                    "This may indicate a problem with the native library or GPU initialization."
+                )
             logger.info("RadiationModel created successfully")
 
             # Bands created with explicit wavelength bounds. Tracked so cameras

@@ -588,6 +588,74 @@ PYHELIOS_API void collisionClosestPointOnTriangle(const float* p, const float* a
 /** @brief Closest points between segment p-q and triangle a-b-c; returns the squared distance between them */
 PYHELIOS_API float collisionClosestPointsSegmentTriangle(const float* p, const float* q, const float* a, const float* b, const float* c, float* on_segment, float* on_triangle);
 
+//=============================================================================
+// helios-core 1.3.98: plant joint poses and articulation
+// joint = 5 uints [type, shootID, node_index, petiole_index, bud_index]
+// pose  = 6 floats [pitch_degrees, yaw_degrees, roll_degrees, length_scale, bend_degrees, bend_lateral_degrees] (bends since 1.3.99)
+// frame = 13 floats [pivot(3), parent_axis(3), organ_axis(3), pitch_axis(3), length]
+//=============================================================================
+
+/** @brief PlantArchitecture::getPlantJoints(); returns 5*count uints, valid until the next call on this thread */
+PYHELIOS_API unsigned int* getPlantJoints(PlantArchitecture* plantarch, unsigned int plantID, unsigned int* count);
+/** @brief PlantArchitecture::getPlantJointFrame() into frame_out[13] */
+PYHELIOS_API int getPlantJointFrame(PlantArchitecture* plantarch, unsigned int plantID, const unsigned int* joint, float* frame_out);
+/** @brief PlantArchitecture::setPlantJointPose() */
+PYHELIOS_API int setPlantJointPose(PlantArchitecture* plantarch, unsigned int plantID, const unsigned int* joint, const float* pose);
+/** @brief PlantArchitecture::setPlantJointPoses(); joints is 5*count uints, poses 6*count floats */
+PYHELIOS_API int setPlantJointPoses(PlantArchitecture* plantarch, unsigned int plantID, const unsigned int* joints, const float* poses, unsigned int count);
+/** @brief PlantArchitecture::setPlantJointLength() */
+PYHELIOS_API int setPlantJointLength(PlantArchitecture* plantarch, unsigned int plantID, const unsigned int* joint, float length);
+/** @brief PlantArchitecture::setShootNodePositions(); node_positions is 3*node_count floats */
+PYHELIOS_API int setShootNodePositions(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, const float* node_positions, unsigned int node_count);
+/** @brief PlantArchitecture::getPlantJointPose() into pose_out[6] */
+PYHELIOS_API int getPlantJointPose(PlantArchitecture* plantarch, unsigned int plantID, const unsigned int* joint, float* pose_out);
+/** @brief PlantArchitecture::isPlantPosed(); 1, 0, or -1 on error */
+PYHELIOS_API int isPlantPosed(PlantArchitecture* plantarch, unsigned int plantID);
+/** @brief PlantArchitecture::resetPlantPose() */
+PYHELIOS_API int resetPlantPose(PlantArchitecture* plantarch, unsigned int plantID);
+/** @brief PlantArchitecture::bakePlantPose() */
+PYHELIOS_API int bakePlantPose(PlantArchitecture* plantarch, unsigned int plantID);
+
+/** @brief PlantArchitecture::getPlantArticulation(); caches the result on this thread. params = 14 USDExportParameters floats (see the .cpp) */
+PYHELIOS_API int computePlantArticulation(PlantArchitecture* plantarch, unsigned int plantID, const float* params, unsigned int solver_position_iterations,
+                                          unsigned int* link_count, unsigned int* joint_count);
+/** @brief Copy cached links: link_ints[8*n], link_floats[14*n] */
+PYHELIOS_API int copyPlantArticulationLinks(int* link_ints, float* link_floats, unsigned int link_count);
+/** @brief Name of a cached link; returns its full length */
+PYHELIOS_API int getPlantArticulationLinkName(unsigned int link_index, char* buffer, int buffer_size);
+/** @brief Copy cached joints: joint_ints[2*n], joint_floats[9*n] */
+PYHELIOS_API int copyPlantArticulationJoints(int* joint_ints, float* joint_floats, unsigned int joint_count);
+/** @brief Release the cached articulation of this thread */
+PYHELIOS_API void clearPlantArticulationCache();
+
+//=============================================================================
+// helios-core 1.3.99: phenological spread, per-leaf droop, prescribed blade midribs, petiole tip positioning
+// Points and normals are flat arrays of 3*count floats.
+//=============================================================================
+
+/** @brief PlantArchitecture::setPlantPhenologicalSpread() */
+PYHELIOS_API int setPlantPhenologicalSpread(PlantArchitecture* plantarch, unsigned int plantID, float budbreak_duration, float flowering_duration, float fruit_maturity_duration);
+/** @brief PlantArchitecture::setLeafDroop(); droops is 0 or 1 */
+PYHELIOS_API int setLeafDroop(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int leaf_index, int droops);
+/** @brief PlantArchitecture::doesLeafDroop(); 1, 0, or -1 on error */
+PYHELIOS_API int doesLeafDroop(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int leaf_index);
+/** @brief PlantArchitecture::setLeafMidrib() with rolls (radians); roll_count is 0 or point_count */
+PYHELIOS_API int setLeafMidribWithRolls(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int leaf_index,
+                                        const float* midrib, unsigned int point_count, const float* rolls, unsigned int roll_count);
+/** @brief PlantArchitecture::setLeafMidrib() with upper-side normals */
+PYHELIOS_API int setLeafMidribWithNormals(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int leaf_index,
+                                          const float* midrib, unsigned int point_count, const float* normals, unsigned int normal_count);
+/** @brief PlantArchitecture::getLeafMidrib(); returns 7*count floats [position(3), normal(3), roll] per station, valid until the next call on this thread */
+PYHELIOS_API float* getLeafMidrib(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int leaf_index, unsigned int* count);
+/** @brief PlantArchitecture::clearLeafMidrib() */
+PYHELIOS_API int clearLeafMidrib(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int leaf_index);
+/** @brief PlantArchitecture::hasLeafMidrib(); 1, 0, or -1 on error */
+PYHELIOS_API int hasLeafMidrib(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int leaf_index);
+/** @brief PlantArchitecture::setGeometryUpdateScheduling(); force_update_on_collision is 0 or 1 */
+PYHELIOS_API int setGeometryUpdateScheduling(PlantArchitecture* plantarch, int update_frequency, int force_update_on_collision);
+/** @brief PlantArchitecture::setPetioleTipPosition(); tip_position is float[3] */
+PYHELIOS_API int setPetioleTipPosition(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, const float* tip_position);
+
 #ifdef __cplusplus
 }
 #endif

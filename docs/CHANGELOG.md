@@ -1,5 +1,88 @@
 # Changelog
 
+# [v0.1.43] 2026-11-26
+
+- Updated helios-core to v1.3.99
+
+## Context
+- Added `getPrimitiveDataRevision(label)`, a counter that advances only when primitive data with that label is set, changed or removed
+- Added `getSpectralTextureRevision()`, a counter that advances when a primitive's spectral texture or palette changes
+- Seeded random sequences now match on every platform, and differ once from earlier versions for the same seed
+- Fixed `writeXML()` losing precision on float and double values, and string data with spaces or XML markup not surviving a round trip
+- `setPrimitiveData*()` for a list of UUIDs now raises an error naming a UUID that does not exist, before any data is set
+
+## Global
+- PyHelios no longer changes the process working directory during PlantArchitecture, RadiationModel, SolarPosition, LeafOptics, Visualizer and WeberPennTree calls
+- Importing PyHelios now raises an error naming both libraries when it would load a second OpenMP runtime into the process, instead of the process later aborting with "OMP: Error #15" (GitHub issue #23)
+
+## Build
+- Source builds on macOS now link the OpenMP runtime of the active Python environment (e.g. conda's libomp) when it has one, instead of always using Homebrew's (GitHub issue #23)
+- The build now prints which OpenMP runtime the library was linked against
+
+## RadiationModel
+- Fixed radiation camera images on macOS showing zero radiance for every other primitive (e.g. two black quadrants of a 2x2-subdivided tile) (GitHub issue #23)
+- Fixed surfaces near the corners of an `"xy"` periodic domain receiving too little radiation on the Vulkan and OptiX 6 backends
+- Large radiation cameras are now rendered in smaller tiles on the Vulkan and OptiX 8 backends, so they no longer trip the display driver's watchdog
+
+## SolarPosition
+- Fixed the sun azimuth being mirrored east-west when the local solar time fell outside 0-24 h (e.g. UTC times far from the prime meridian)
+
+## StomatalConductance
+- Added the Buckley et al. (2026) model: `Buckley2026Coefficients` and `setBuckley2026Coefficients()`, for all primitives, a list of UUIDs or a material
+- Added the Buckley et al. (2026) species library: `setBuckley2026CoefficientsFromLibrary()` and `getBuckley2026CoefficientsFromLibrary()`
+- `run()` now raises an error when a primitive's assigned coefficients cannot be read, instead of silently using the defaults
+
+## Photosynthesis
+- Added the optional Farquhar outputs "electron_transport_rate" and "dark_respiration", also written automatically when the Buckley et al. (2026) stomatal model is selected
+- Fixed the empirical model returning NaN below 273 K, and 0 instead of the dark respiration rate for a dark leaf with closed stomata
+- `run()` now raises an error when a primitive's assigned coefficients cannot be read, instead of silently using the defaults
+
+## PlantHydraulics
+- Added `outputPlantConductancePrimitiveData()`, which writes the whole-plant conductance "plant_hydraulic_conductance" and the plant's "soil_water_potential"
+- Fixed time-stepped `run()` simulating a different length of time than `timespan`; `timestep` is now the first step of an adaptive run that ends exactly at `timespan`
+- `run()` now raises an error for a negative or NaN hydraulic conductance instead of computing with it
+
+## PlantArchitecture
+- Added re-posing of grown plants at their joints: `getPlantJoints()`, `getPlantJointFrame()`, `setPlantJointPose()`, `setPlantJointPoses()`, `getPlantJointPose()`, `isPlantPosed()`, `resetPlantPose()` and `bakePlantPose()`, with the `PlantJointType`, `PlantJointID`, `PlantJointPose` and `PlantJointFrame` types
+- Added `setPlantJointLength()`, which sets the length of a grown internode or petiole in meters
+- Added `setShootNodePositions()`, which re-poses a grown shoot so its nodes lie at given positions
+- Added `getPlantArticulation()`, which returns the links and joints written by `writePlantStructureUSD()` as Python objects
+- `setPetioleNodePositions()` now carries the petiole's leaves to the new centerline instead of leaving them detached
+- The "bougainvillea" and "cherrytomato" library models now branch far less, and the "olive" trunk thickens with age
+- Fixed lateral shoots widening after their first phytomer (GitHub issue #110)
+- Fixed a plant read with `readPlantStructureXML()` breaking dormancy again on its first `advanceTime()`
+- Added `setPlantPhenologicalSpread()`, which spreads budbreak, flowering and fruit maturity of a plant over windows of days
+- Added `setLeafDroop()` and `doesLeafDroop()`, which turn the self-weight droop of one leaf on or off
+- Added `setLeafMidrib()`, `getLeafMidrib()`, `clearLeafMidrib()` and `hasLeafMidrib()`, which lay a leaf blade along a prescribed midrib polyline, with the `LeafMidrib` type
+- Added the `PlantJointPose` fields `bend_degrees` and `bend_lateral_degrees`, which bend a petiole smoothly along its length
+- Added `setPetioleTipPosition()`, which bends and lengthens a petiole so its tip reaches a given point
+- Added `setGeometryUpdateScheduling()`, which sets how often the Context geometry is updated during growth with collision detection on
+- The calibrated tomato example now converts its fitted leaf curvature to the 1.3.99 meaning, so its blades keep the curl they were fitted with
+- `LeafPrototype.longitudinal_curvature` is now the angle in radians the blade bends through from base to tip; multiply older values by `longitudinal_curvature_exponent` + 1 to keep their look
+- A leaf prototype with a non-finite blade shape value now raises an error instead of building a blade of NaN vertices
+- The almond, apple and grapevine library models now spread their bloom or fruit set over 8 to 15 days instead of a single day
+- Fixed `ShootParameters.vegetative_bud_break_time` being counted from the age of the bud's node instead of from when the bud became active
+- `ShootParameters.vegetative_bud_break_time` now also delays a shoot tip's first new node after dormancy, so the walnut and redbud models leaf out later
+- Fixed `duplicatePlantInstance()` not copying the source plant's seasonal state, flowers, fruit and girth
+- Fixed the carbohydrate model slowing carbon-limited shoots as if every shoot type had a 3-day minimum phyllochron
+- Fixed peduncles drawing black in models that did not set a peduncle color, including almond, apple and walnut
+- Fixed the olive trunk bending over as it was built taller
+
+## EnergyBalance
+- `run()` now raises an error for an out-of-range air temperature, humidity or pressure instead of silently substituting defaults
+- Fixed the GPU solver printing one "did not converge" line per primitive, even with messages disabled
+
+## LiDAR
+- `syntheticScan()` with `scan_grid_only=True` and no grid now raises an error instead of scanning against an inverted bounding box
+- `syntheticScan()` now warns when a `RETURN_MODE_MULTI` scan has a `max_returns` other than 1, which that mode ignores
+
+## Visualizer
+- Fixed the background, colorbar, `displayImage()` and other window-space overlays being drawn too dark; they now appear in the colors of their source images
+- Fixed headless `printWindow()` producing skewed images, or crashing, when the window width was not a multiple of 4
+
+## SolarPosition
+- Fixed `calibrateTurbidityFromTimeseries()` overwriting the atmospheric conditions set with `setAtmosphericConditions()`
+
 # [v0.1.42] 2026-11-14
 
 - Updated helios-core to v1.3.97

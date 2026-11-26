@@ -854,7 +854,13 @@ class LiDARCloud:
         return lidar_wrapper.getLiDARScanMaxReturns(self._cloud_ptr, scanID)
 
     def setScanMaxReturns(self, scanID: int, max_returns: int):
-        """Set the maximum returns per pulse used in single/limited-return mode (must be >= 1)."""
+        """Set the maximum returns per pulse used in single/limited-return mode (must be >= 1).
+
+        The cap applies only in ``RETURN_MODE_SINGLE``; ``RETURN_MODE_MULTI`` reports every detected
+        return and ignores it (helios-core 1.3.99+ prints a warning at :meth:`syntheticScan` when it
+        is not 1 in that mode). To model an instrument that records up to N echoes per pulse, use
+        ``RETURN_MODE_SINGLE`` with ``max_returns=N`` and ``SINGLE_RETURN_FIRST``.
+        """
         if scanID < 0:
             raise ValueError("Scan ID must be non-negative")
         if max_returns < 1:
@@ -2104,7 +2110,8 @@ class LiDARCloud:
             context: Helios Context containing geometry to scan
             rays_per_pulse: Number of rays per pulse (None=discrete-return, typical: 100)
             pulse_distance_threshold: Distance threshold for aggregating hits (meters, required for waveform)
-            scan_grid_only: If True, only scan within defined grid cells
+            scan_grid_only: If True, only scan within defined grid cells (an error is raised if
+                the cloud has no grid cells)
             record_misses: If True, record miss/sky points where rays don't hit geometry
             append: If True, append to existing hits; if False, clear existing hits
             return_mode: Optional :class:`ReturnMode` (MULTI or SINGLE) for analytic-waveform scans.

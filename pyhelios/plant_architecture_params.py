@@ -214,6 +214,10 @@ class LeafPrototype:
     #: negative value (helios-core 1.3.97+) folds the halves down by as much (-1: folded shut
     #: downward).
     midrib_fold_fraction: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
+    #: Angle in radians through which the blade bends along its length, from base to tip
+    #: (+ up, - down); the midrib keeps the blade's length. As of helios-core 1.3.99 the same value
+    #: curls a blade about ``longitudinal_curvature_exponent + 1`` times less than before (it used to
+    #: stretch the blade); multiply older values by that factor to keep their look.
     longitudinal_curvature: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     lateral_curvature: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     petiole_roll: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
@@ -224,6 +228,8 @@ class LeafPrototype:
     roll_fraction: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     wave_period: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     wave_amplitude: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
+    #: How the longitudinal curvature is distributed along the blade: the midrib has turned through
+    #: ``longitudinal_curvature * x**exponent`` at a fraction ``x`` along it.
     longitudinal_curvature_exponent: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(4.0))
     flexibility: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     flexibility_taper: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(1.0))

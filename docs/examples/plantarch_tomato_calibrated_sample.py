@@ -26,7 +26,10 @@ leaflet counts) matches the C++ program; organ sizes agree in distribution acros
 Parameters are read from a whitespace-separated ``key value`` file (``#`` starts a comment),
 the format of the C++ program's ``theta_fitted.txt``. Its ``tortuosity`` is in the units it was
 fitted in, degrees per internode segment (helios-core 1.3.88 and earlier), and is converted to the
-current degrees per metre when the shoot types are defined, so the fitted shoot shape is kept. The leaf texture is the C++ program's
+current degrees per metre when the shoot types are defined, so the fitted shoot shape is kept.
+Its ``leaf_curvature`` (and the program's fixed blade curvature of -0.1) are longitudinal curvatures in
+the units of helios-core 1.3.98 and earlier, and are likewise converted to the 1.3.99 meaning (an angle
+in radians from blade base to tip) so the fitted blade shape is kept. The leaf texture is the C++ program's
 blade crop, ``TomatoLeaf_blade.png``.
 
 Run:
@@ -154,6 +157,21 @@ def tortuosity_from_per_segment(degrees_per_segment, shoot_parameters):
     return degrees_per_segment * segments / length_max
 
 
+def longitudinal_curvature_from_legacy(curvature, prototype):
+    """Convert a leaf longitudinal curvature set for helios-core 1.3.98 or earlier to the current meaning.
+
+    Up to 1.3.98 ``LeafPrototype.longitudinal_curvature`` stretched the blade toward its tip; since 1.3.99
+    it is the angle in radians the blade bends through from base to tip, and the same value curls a
+    blade about ``longitudinal_curvature_exponent + 1`` times less. Multiplying by that factor keeps the
+    look of the blade the value was fitted for (the library models were rescaled the same way).
+    """
+    exponent = prototype["longitudinal_curvature_exponent"]
+    if exponent["distribution"] != "constant":
+        raise ValueError("longitudinal_curvature_exponent must be constant to convert a legacy curvature, "
+                         f"got a {exponent['distribution']} distribution")
+    return curvature * (exponent["parameters"][0] + 1.0)
+
+
 def setup_tomato_species(context, plantarch, growth, texture_file):
     """Define the grown, cotyledon and build shoot types from the library tomato; mirrors setupTomatoSpecies()."""
     plantarch.loadPlantModelFromLibrary("tomato")
@@ -170,7 +188,7 @@ def setup_tomato_species(context, plantarch, growth, texture_file):
     build["phytomer_parameters"]["internode"]["length_segments"] = 1
     build["phytomer_parameters"]["internode"]["pitch"] = constant(0)
     prototype = build["phytomer_parameters"]["leaf"]["prototype"]
-    prototype["longitudinal_curvature"] = constant(-0.1)
+    prototype["longitudinal_curvature"] = constant(longitudinal_curvature_from_legacy(-0.1, prototype))
     prototype["lateral_curvature"] = constant(-0.1)
     prototype["leaf_texture_file"] = {"0": texture_file}
     prototype["leaf_aspect_ratio"] = constant(0.523)
@@ -296,8 +314,11 @@ def setup_tomato_species(context, plantarch, growth, texture_file):
         grown_prototype["leaf_aspect_ratio"] = normal(aspect_mean, aspect_sd) if aspect_sd > 0 else constant(aspect_mean)
     if curvature_mean < 1e8:
         shape = normal(curvature_mean, curvature_sd) if curvature_sd > 0 else constant(curvature_mean)
-        grown_prototype["longitudinal_curvature"] = copy.deepcopy(shape)
         grown_prototype["lateral_curvature"] = copy.deepcopy(shape)
+        factor = longitudinal_curvature_from_legacy(1.0, grown_prototype)
+        grown_prototype["longitudinal_curvature"] = (
+            normal(curvature_mean * factor, curvature_sd * factor) if curvature_sd > 0
+            else constant(curvature_mean * factor))
     for field, value in flexibility.items():
         if value >= 0:
             grown_prototype[field] = constant(value)

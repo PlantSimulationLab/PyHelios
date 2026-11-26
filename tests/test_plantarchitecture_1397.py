@@ -5,9 +5,7 @@ canReshapeLeafInPlace(), negative midrib_fold_fraction, the "cucumber" library m
 trunk_height build parameter and the revised apple / apple_fruitingwall trunk_height ranges.
 """
 
-import contextlib
 import math
-import sys
 from unittest.mock import patch
 
 import pytest
@@ -18,12 +16,6 @@ from pyhelios.wrappers import UPlantArchitectureWrapper as plantarch_wrapper
 from pyhelios.wrappers.DataTypes import AxisRotation
 
 from tests.test_plantarchitecture_phytomer import _require_plantarch
-
-
-# The pyhelios.PlantArchitecture module, not the class: pyhelios re-exports the class under the
-# module's name, so a patch("pyhelios.PlantArchitecture.<name>") string target resolves to the
-# class on Python 3.10, whose mock walks the path with getattr.
-_PLANTARCHITECTURE_MODULE = sys.modules[PlantArchitecture.__module__]
 
 
 def _require_1397():
@@ -57,8 +49,7 @@ class TestPlantArch1397Validation:
         """-1..1 is accepted since helios-core 1.3.97; the Python check used to reject negatives."""
         pa = _pa_without_native()
         pa._check_context_alive = lambda: None
-        with patch.object(plantarch_wrapper, "setPetioleLeafShape") as native, \
-                patch.object(_PLANTARCHITECTURE_MODULE, "_plantarchitecture_working_directory", contextlib.nullcontext):
+        with patch.object(plantarch_wrapper, "setPetioleLeafShape") as native:
             PlantArchitecture.setPetioleLeafShape(pa, 0, 0, 0, 0, 0.5, 0.0, 0.0, -0.5)
             PlantArchitecture.setPetioleLeafShape(pa, 0, 0, 0, 0, 0.5, 0.0, 0.0, -1.0)
         assert native.call_count == 2
@@ -174,6 +165,8 @@ class TestPlantArch1397Library:
         """apple with trunk_height above 0.8 m failed inside addBaseStemShoot() before 1.3.97."""
         _require_1397()
         with Context() as context, PlantArchitecture(context) as plantarch:
+            # Trunk height is stochastic: 0.5-3% of builds come in more than 15% short.
+            context.seedRandomGenerator(7)
             plantarch.disableMessages()
             plantarch.loadPlantModelFromLibrary("apple")
             plant_id = plantarch.buildPlantInstanceFromLibrary(vec3(0, 0, 0), 0.0,

@@ -40,11 +40,15 @@ THETA = {
 
 # (day, track, leaflets) the C++ program records through day 11. Tracks 0 and 1 are the two
 # cotyledons on shoot 0; tracks 100, 102, 104 are the first true leaves on the main stem (shoot 1).
+# The C++ program also recorded (11, 104, 9), on a helios-core whose longitudinal curvature stretched
+# the blade. Since 1.3.99 the blade keeps its length, so with the fitted curvature converted to keep
+# its curl, leaf 104's terminal leaflet measures 7.7 mm on day 11, just under the 7.8 mm detection
+# length, and is first recorded on day 12 (14.5 mm).
 EXPECTED_STRUCTURE = [
     (5, 0, 1), (5, 1, 1), (5, 100, 9),
     (7, 0, 1), (7, 1, 1), (7, 100, 9),
     (9, 0, 1), (9, 1, 1), (9, 100, 9), (9, 102, 9),
-    (11, 0, 1), (11, 1, 1), (11, 100, 9), (11, 102, 9), (11, 104, 9),
+    (11, 0, 1), (11, 1, 1), (11, 100, 9), (11, 102, 9),
 ]
 
 
@@ -96,6 +100,38 @@ class TestCalibratedTomatoExample:
             expected = THETA["tortuosity"] * segments / THETA["internode_length_max"]
             assert grown["tortuosity"]["distribution"] == "constant"
             assert grown["tortuosity"]["parameters"][0] == pytest.approx(expected, rel=1e-5)
+
+    def test_legacy_longitudinal_curvature_is_converted(self):
+        """theta_fitted.txt holds leaf_curvature in pre-1.3.99 units; 1.3.99 needs it times (exponent + 1)."""
+        if not get_plugin_registry().is_plugin_available('plantarchitecture'):
+            pytest.skip("PlantArchitecture plugin not available")
+        from pyhelios import Context, PlantArchitecture
+        example = _load_example()
+        growth = {k: v for k, v in THETA.items()
+                  if k not in ("hypocotyl_length", "emergence_offset_days", "emergence_offset_days_sd")}
+        with Context() as context, PlantArchitecture(context) as plantarch:
+            plantarch.disableMessages()
+            species = example.setup_tomato_species(context, plantarch, growth, "TomatoLeaf_centered.png")
+            prototype = plantarch.getCurrentShootParameters(
+                species["growth_type_label"])["phytomer_parameters"]["leaf"]["prototype"]
+            build_prototype = plantarch.getCurrentShootParameters(
+                species["build_type_label"])["phytomer_parameters"]["leaf"]["prototype"]
+        exponent = prototype["longitudinal_curvature_exponent"]["parameters"][0]
+        factor = exponent + 1.0
+        longitudinal = prototype["longitudinal_curvature"]
+        assert longitudinal["distribution"] == "normal"
+        assert longitudinal["parameters"] == pytest.approx(
+            [THETA["leaf_curvature"] * factor, THETA["leaf_curvature_sd"] * factor], rel=1e-5)
+        # The lateral curvature has no such change of meaning
+        assert prototype["lateral_curvature"]["parameters"] == pytest.approx(
+            [THETA["leaf_curvature"], THETA["leaf_curvature_sd"]], rel=1e-5)
+        assert build_prototype["longitudinal_curvature"]["parameters"][0] == pytest.approx(-0.1 * factor, rel=1e-5)
+
+    def test_legacy_curvature_conversion_requires_constant_exponent(self):
+        example = _load_example()
+        prototype = {"longitudinal_curvature_exponent": {"distribution": "uniform", "parameters": [2.0, 4.0]}}
+        with pytest.raises(ValueError, match="must be constant"):
+            example.longitudinal_curvature_from_legacy(-0.1, prototype)
 
     def test_rejects_plant_to_plant_variation(self):
         example = _load_example()

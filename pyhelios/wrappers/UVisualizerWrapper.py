@@ -474,14 +474,12 @@ def _suppress_glfw_cocoa_chdir():
 
     GLFW's ``GLFW_COCOA_CHDIR_RESOURCES`` init hint defaults to true, which makes glfwInit()
     chdir into the host application bundle's Contents/Resources. A framework-build Python
-    interpreter is such a bundle, so the working directory that
-    ``Visualizer._visualizer_working_directory()`` just set is moved out from under helios before
-    it loads its runtime assets, and construction fails resolving the relative path
-    ``plugins/visualizer/textures/gradient_background.jpg``.
+    interpreter is such a bundle, so creating a visualizer would move the host process's working
+    directory.
 
-    helios-core does not set this hint itself as of v1.3.81; it is reported upstream and expected
-    in v1.3.82, after which this call becomes a harmless no-op and can be removed. Setting the
-    hint is idempotent, only affects the next glfwInit(), and is ignored on non-Cocoa platforms.
+    helios-core sets this hint itself in VisualizerCore.cpp, so this call is redundant with current
+    builds. Setting the hint is idempotent, only affects the next glfwInit(), and is ignored on
+    non-Cocoa platforms.
     """
     if sys.platform != 'darwin':
         return

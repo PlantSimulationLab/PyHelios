@@ -74,6 +74,43 @@ exec(dependency_resolver_source, dependency_resolver_globals)
 PluginDependencyResolver = dependency_resolver_globals['PluginDependencyResolver']
 
 
+def environment_openmp_cmake_args(platform_name: str, prefixes: List[str],
+                                  user_cmake_args: List[str]) -> List[str]:
+    """CMake arguments that link the OpenMP runtime of the Python environment doing the build.
+
+    On macOS, Helios otherwise falls back to Homebrew's libomp. If the Python that will
+    import PyHelios (a conda environment, typically) already uses its own libomp, the
+    process ends up with two OpenMP runtimes and aborts with "OMP: Error #15". Linking
+    the environment's copy keeps a single runtime. Returns an empty list when no prefix
+    holds both lib/libomp.dylib and include/omp.h, off macOS, or when the user passed
+    any OpenMP-related CMake argument themselves.
+    """
+    if platform_name != 'Darwin':
+        return []
+    if any('openmp' in arg.lower() for arg in user_cmake_args):
+        return []
+    for prefix in prefixes:
+        library = Path(prefix) / 'lib' / 'libomp.dylib'
+        include_dir = Path(prefix) / 'include'
+        if library.is_file() and (include_dir / 'omp.h').is_file():
+            return [
+                '-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp',
+                '-DOpenMP_CXX_LIB_NAMES=omp',
+                f'-DOpenMP_omp_LIBRARY={library}',
+                f'-DOpenMP_CXX_INCLUDE_DIR={include_dir}',
+            ]
+    return []
+
+
+def python_environment_prefixes() -> List[str]:
+    """Prefixes of the Python environment the built library will be imported into."""
+    prefixes = [sys.prefix]
+    conda_prefix = os.environ.get('CONDA_PREFIX')
+    if conda_prefix and conda_prefix not in prefixes:
+        prefixes.append(conda_prefix)
+    return prefixes
+
+
 class HeliosBuildError(Exception):
     """Raised when Helios build fails."""
     pass
@@ -1692,6 +1729,29 @@ class HeliosBuilder:
             print(f"Copied {len(optixir_files)} OptiXIR files to: {shader_dest_dir}")
         print("RadiationModel will copy these to working directory as needed")
     
+    def report_linked_openmp(self, library_path: Path) -> None:
+        """Print which OpenMP runtime the built library links, so it is visible after the build."""
+        if self.platform_name == 'Darwin':
+            command = ['otool', '-L', str(library_path)]
+        elif self.platform_name == 'Linux':
+            command = ['ldd', str(library_path)]
+        else:
+            return
+        try:
+            output = subprocess.run(command, capture_output=True, text=True, timeout=60).stdout
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"[OpenMP] Could not inspect {library_path.name} with {command[0]}: {e}")
+            return
+        runtimes = []
+        for line in output.splitlines()[1:]:
+            entry = line.strip()
+            if re.search(r'lib(i?omp5?|gomp)[-.\w]*\.(dylib|so)', entry):
+                runtimes.append(entry.split(' (')[0])
+        if runtimes:
+            print(f"[OpenMP] Linked runtime: {', '.join(runtimes)}")
+        else:
+            print("[OpenMP] Built without OpenMP (no OpenMP runtime linked)")
+
     def build(self, cmake_args: Optional[List[str]] = None) -> Path:
         """
         Build Helios library for current platform.
@@ -1727,11 +1787,19 @@ class HeliosBuilder:
         # Use absolute path for plugin config file to avoid path resolution issues
         plugin_config_absolute = str(plugin_config_file.absolute())
         cmake_args.append(f"-DPYHELIOS_PLUGIN_CONFIG={plugin_config_absolute}")
-        
+
+        openmp_args = environment_openmp_cmake_args(
+            self.platform_name, python_environment_prefixes(), cmake_args)
+        if openmp_args:
+            print(f"[OpenMP] Linking the Python environment's OpenMP runtime: "
+                  f"{openmp_args[2].split('=', 1)[1]}")
+            cmake_args.extend(openmp_args)
+
         self.run_cmake_configure(cmake_args)
         self.run_cmake_build()
         
         library_path = self.find_built_library()
+        self.report_linked_openmp(library_path)
         output_library = self.copy_to_output(library_path)
         self.copy_radiation_shader_files()
         print(f"Build completed successfully: {output_library}")

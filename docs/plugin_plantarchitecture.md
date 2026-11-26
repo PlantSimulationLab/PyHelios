@@ -102,7 +102,7 @@ PlantArchitecture includes the following plant models (`getAvailablePlantModels(
 - `"asparagus"` - Asparagus perennial vegetable crop
 - `"butterlettuce"` - Lettuce with rosette growth form
 - `"capsicum"` - Bell pepper with bush growth habit
-- `"cherrytomato"` - Cherry tomato variant
+- `"cherrytomato"` - Cherry tomato variant: a single trained stem with occasional non-branching side shoots (shoot types `mainstem`, `lateral`)
 - `"cucumber"` - Long greenhouse cucumber trained on a string in the high-wire system (see Cucumber below)
 - `"strawberry"` - Strawberry with runner propagation
 - `"sugarbeet"` - Sugar beet root crop
@@ -961,7 +961,7 @@ its self-weight moment increases. Five `LeafPrototype` parameters control this.
 | `flexibility_taper` | 1.0 | How much more compliant the blade is at its tip than at its base. 1 is uniform stiffness; roughly 10-150 gives the straight-base/curved-tip shape of a grass blade. |
 | `flexibility_aging` | 0.0 | Timescale in days over which a mature blade keeps softening after it has stopped growing. 0 disables ageing, so droop follows from leaf size alone. |
 | `flexibility_aging_max` | 4.0 | Ceiling on the ageing multiplier, so an old leaf cannot hang straight down. |
-| `longitudinal_curvature_exponent` | 4.0 | How the longitudinal curvature is distributed along the blade. Around 2 gives a continuously arcing blade; the tip deflection itself is unchanged by this. |
+| `longitudinal_curvature_exponent` | 4.0 | How the longitudinal curvature is distributed along the blade: the midrib has turned through `longitudinal_curvature * x**exponent` at a fraction `x` along it. Around 2 gives a continuously arcing blade; the angle at the tip is unchanged by this, but a blade that bends late rises less. |
 
 ```python
 from pyhelios.plant_architecture_params import ShootParameters, RandomParameterFloat
@@ -971,6 +971,27 @@ leaf = sp.phytomer_parameters.leaf.prototype
 leaf.flexibility = RandomParameterFloat.uniform(1.2, 1.8)
 leaf.flexibility_taper = RandomParameterFloat.constant(40.0)
 plant.defineShootType("trunk_droopy", sp)
+```
+
+`longitudinal_curvature` is the angle in radians through which the blade bends along its length,
+from base to tip (+ up, - down), and the midrib keeps the blade's length. Before helios-core 1.3.99
+it stretched the blade instead of bending it; the same value now curls a blade about
+`longitudinal_curvature_exponent + 1` times less, so multiply values set in your own code or saved
+in a plant XML file by that factor to keep their look. The library models were rescaled this way.
+A non-finite blade shape value in a leaf prototype raises an error.
+
+A leaf placed with `setPetioleLeafGeometry()` or rebuilt by `setPetioleLeafCount()` keeps its
+prototype's rest shape and does not droop. `setLeafDroop(plant_id, shoot_id, node_index,
+petiole_index, leaf_index, True)` (helios-core 1.3.99+) turns the droop on for one such leaf, giving
+it exactly the bend a grown leaf of the same size and orientation has, and it keeps bending as its
+orientation changes and its phytomer ages. `False` gives any leaf, grown or placed, its rest shape,
+and `doesLeafDroop()` reads the setting back. The leaf keeps its object and primitives, and the
+setting is saved by `writePlantStructureXML()`. Turning droop on for a species whose `flexibility`
+is zero, or for a blade following a prescribed midrib, raises an error.
+
+```python
+plant.setPetioleLeafGeometry(plant_id, shoot_id, node, 0, [leaf_base], [leaf_angles], [leaf_size])
+plant.setLeafDroop(plant_id, shoot_id, node, 0, 0, True)   # bend the placed blade under its own weight
 ```
 
 The blade shape terms are composed in a fixed order. The midrib fold (`midrib_fold_fraction`), the
@@ -1089,6 +1110,57 @@ reshaped to its own shape now stays where it is.
 `setPetioleLeafShape()` (see Reconstruction from Measured Geometry below) also reshapes leaves in
 place as of helios-core 1.3.96, and the shape a leaf was given by any of these methods is saved to
 and restored from the plant structure XML.
+
+### Laying a blade along a measured midrib
+
+A blade's own shape terms and its droop describe a blade that bends in one plane with a curvature
+that varies smoothly from base to tip. A measured blade often does not: a long maize or sorghum
+blade rises, arches over and hangs, its curvature changes along it, and it twists.
+`setLeafMidrib()` (helios-core 1.3.99+) lays an existing blade along a midrib traced from a scan:
+
+```python
+from pyhelios.types import vec3
+
+# Midrib from the base of the blade to its tip, in world coordinates, as many points as the scan resolves
+midrib = [vec3(0.0, 0.0, 0.30), vec3(0.05, 0.0, 0.38), vec3(0.12, 0.0, 0.41), vec3(0.18, 0.0, 0.37)]
+
+# Either the blade's twist at each point, as a roll about the midrib in radians...
+plant.setLeafMidrib(plant_id, shoot_id, node, 0, 0, midrib, rolls=[0.0, 0.1, 0.2, 0.3])
+
+# ...or the normal of its upper surface at each point, as a point cloud gives it
+plant.setLeafMidrib(plant_id, shoot_id, node, 0, 0, midrib, normals=[vec3(0, 0, 1)] * 4)
+
+# Read the blade's midrib back (positions, normals, rolls), for any leaf built by the generic prototype
+current = plant.getLeafMidrib(plant_id, shoot_id, node, 0, 0)
+
+plant.hasLeafMidrib(plant_id, shoot_id, node, 0, 0)    # True
+plant.clearLeafMidrib(plant_id, shoot_id, node, 0, 0)  # back to the blade's own shape
+```
+
+Each row of the blade's lattice across its width is carried rigidly with its station on the
+midrib, so the blade keeps its outline (its texture) and cross-section and is bent without being
+stretched. The blade takes the midrib's length: a longer or shorter midrib scales the blade, its
+width with it.
+
+- **The midrib starts at the base of the blade** (the end of its stalk, for a leaflet that has
+  one). The first point is moved onto it, and the rest of the midrib with it; an error is raised if
+  it is further than 1 mm or 2% of the midrib's length, whichever is larger.
+- **Rolls and normals.** Give at most one. A roll is the twist about the midrib, right-handed about
+  the direction from base to tip, measured from the untwisted blade; a normal is the direction of
+  the blade's upper surface, ignoring its fold and lateral curvature, and must not be parallel to
+  the midrib. Either is interpolated between points. With neither, the blade is untwisted.
+- **Exact by any path.** `getLeafMidrib()` returns the midrib, normals and rolls that put the blade
+  back as it is; a grown or drooped blade reads rolls of zero.
+- **The midrib replaces the droop and the longitudinal curvature.** Droop is turned off while a
+  midrib is prescribed, and `clearLeafMidrib()` restores the blade's rest shape, at the size it had
+  before, drooping again if it drooped then. `reshapeLeaf()` lays a new cross-section along the
+  prescribed midrib.
+- **The midrib moves with the leaf.** A joint pose or `setPlantBasePosition()` carries the laid
+  blade rigidly, and the petiole's growth is pinned so that `advanceTime()` does not rescale it.
+- **Identity and persistence.** The leaf keeps its object and primitives.
+  `setPetioleLeafGeometry()` and `setPetioleLeafCount()` rebuild the leaf and discard its midrib.
+  The midrib is saved by `writePlantStructureXML()`.
+- **Generic blades only.** An OBJ-loaded or custom-built leaf raises an error.
 
 ### Petiole droop
 
@@ -1216,6 +1288,37 @@ plant.disablePlantPhenology(plant_id)
 Avoid calling it on a plant that already has fruiting buds: a later time step can compute a negative
 fruit scale factor. A plant that never had thresholds set is already in the no-phenology state and
 does not need this call.
+
+### Spreading phenological events within a plant
+
+By default every shoot of a plant breaks dormancy on the same day and every floral bud reaches each
+stage on the same day, so an almond or apple tree blooms in a single day.
+`setPlantPhenologicalSpread(plant_id, budbreak_duration, flowering_duration,
+fruit_maturity_duration)` (helios-core 1.3.99+) spreads each event over a window of days. Each shoot
+or bud draws its own delay from a normal distribution truncated to `[0, duration]` (mean
+`duration/2`, standard deviation `duration/4`), and the thresholds then mark when the first shoot or
+bud reaches the event. A duration of 0 restores the default.
+
+| Duration | What is spread |
+| -------- | -------------- |
+| `budbreak_duration` | The day each shoot breaks vegetative dormancy. Floral buds still wake at the plant's dormancy break, so flowers can open before the leaves. Must be less than `time_to_dormancy`. |
+| `flowering_duration` | The day each floral bud makes its first reproductive transition after it becomes active (flower initiation, opening or fruit set, whichever the thresholds enable first); the later stages follow at their usual intervals. |
+| `fruit_maturity_duration` | How much longer than `time_to_fruit_maturity` each fruit may take to reach full size. |
+
+```python
+# Leaf-out over 10 days, flowers opening over 12, fruit taking up to 5 days longer to size
+plant.setPlantPhenologicalSpread(plant_id, 10, 12, 5)
+```
+
+A delay is drawn when the shoot or bud reaches the point it applies to, so a spread affects only
+events still to come. The library sets a flowering duration of 8 days for the almond models, 15 for
+`"apple"` and `"apple_fruitingwall"`, and 8 for the grapevine models (which have no flower stage, so
+the spread falls on fruit set); their mean bloom date is a few days later than before 1.3.99.
+
+As of helios-core 1.3.99, `ShootParameters.vegetative_bud_break_time` is counted from when the bud
+became active (created or woken by dormancy break) rather than from the age of its node, is drawn
+separately for each bud when it is a distribution, and after a dormancy also delays the first new
+node at a shoot's tip, so it sets the delay from the end of dormancy to leaf-out.
 
 Phenological thresholds are written to and read back from plant structure XML by
 `writePlantStructureXML()` and `readPlantStructureXML()`, so a restored plant keeps the timing it
@@ -1790,6 +1893,10 @@ segmented point cloud.
 | `setPetioleLeafletAngles(plant_id, shoot_id, node_index, petiole_index, pitch_degrees, yaw_degrees, roll_degrees)` | Rebuild one petiole's leaflets turned by their own pitch, yaw and roll (1.3.95+) |
 | `setPetioleLeafletAngleOffsets(plant_id, shoot_id, node_index, petiole_index, pitch_offsets_degrees, yaw_offsets_degrees, roll_offsets_degrees)` | Turn each leaflet of one petiole by its own offset, so the members of a pair need not mirror each other (1.3.95+); the terminal leaflet's yaw offset is honored and the offsets are saved to the plant structure XML as of 1.3.97 |
 | `setPetioleLeafShape(plant_id, shoot_id, node_index, petiole_index, aspect_ratio, longitudinal_curvature, lateral_curvature, midrib_fold_fraction)` | Reshape one petiole's leaflets in place with their own blade aspect ratio, curvatures and midrib fold (1.3.95+); `midrib_fold_fraction` runs from -1 (halves folded down) to 1 (halves folded up), negative values as of 1.3.97 |
+| `setLeafDroop(plant_id, shoot_id, node_index, petiole_index, leaf_index, droops)` / `doesLeafDroop(...)` | Turn the self-weight droop of one leaf on or off, so a placed leaf can droop as a grown one does (1.3.99+) |
+| `setLeafMidrib(plant_id, shoot_id, node_index, petiole_index, leaf_index, midrib, rolls=None, normals=None)` | Lay one blade along a measured midrib polyline, twisted by rolls or normals (1.3.99+); see [Laying a blade along a measured midrib](#laying-a-blade-along-a-measured-midrib) |
+| `getLeafMidrib(...)` / `clearLeafMidrib(...)` / `hasLeafMidrib(...)` | Read a blade's midrib back as a `LeafMidrib`, return it to its own shape, or ask whether it follows a prescribed midrib (1.3.99+) |
+| `setPetioleTipPosition(plant_id, shoot_id, node_index, petiole_index, tip_position)` | Bend and lengthen a petiole of a grown plant so its tip reaches a point, keeping its joint angles (1.3.99+) |
 | `setShootInternodeLengthMax(plant_id, shoot_id, internode_length_max)` | Target length of internodes grown at the apex of an existing shoot |
 | `isShootGeometryPrescribed(plant_id, shoot_id)` | Whether a shoot was built from prescribed node positions |
 
@@ -2375,6 +2482,110 @@ Pruning also happens on its own during `advanceTime()` when it is configured:
 - `enableSolidObstacleAvoidance(uuids, ..., enable_obstacle_pruning=True)` removes organs that penetrate solid obstacles
 - The carbohydrate model aborts flowers and fruit, and eventually prunes whole shoots, under prolonged carbon stress
 
+## Re-posing a Grown Plant {#PlantArchPose}
+
+A grown plant can be moved at its joints without being rebuilt (helios-core 1.3.98): a whole plant turned about its base, a branch turned where it is attached, a stem bent at a node, a petiole or a peduncle swung about the node it grows from, an internode or a petiole made longer or shorter. This is what fitting a plant to a photograph or a scan needs, and it is also how a shoot is tied to a trellis wire part-way through a simulation and then left to grow on from there.
+
+Do not rotate a plant's objects in the Context instead. The model keeps its own record of where every node, petiole, leaf base and bud is, and every later call -- and all later growth -- works from that record, so a plant turned only in the Context is, as far as the model is concerned, still where it grew.
+
+### The Skeleton
+
+`getPlantJoints(plant_id)` lists a plant's joints from the base outward, each named by a `PlantJointID` holding the joint type and the shoot, node, petiole and floral bud indices used throughout the rest of the interface (indices a type does not use are 0):
+
+| `PlantJointType` | Where it is | What it carries |
+| ---------------- | ----------- | --------------- |
+| `ROOT` | The base of the plant | The whole plant |
+| `SHOOT` | Where a shoot is attached to its parent shoot | The shoot and everything on it |
+| `INTERNODE` | The base of one phytomer's internode | That internode, the organs at its node, and everything further out along the shoot |
+| `PETIOLE` | The base of a petiole | The petiole and its leaves |
+| `PEDUNCLE` | The base of a floral bud's peduncle | The peduncle and its flowers or fruit |
+
+The base shoot has no `SHOOT` joint, because `ROOT` already turns it. A sessile leaf has no petiole joint, and only a bud that is flowering or fruiting has a peduncle joint. `getPlantJointFrame(plant_id, joint)` returns a `PlantJointFrame` with the joint's pivot point, its three axes (`parent_axis`, `organ_axis`, `pitch_axis`) and the organ's length, as the plant currently stands.
+
+### Setting a Pose
+
+A pose is a `PlantJointPose` of three angles in degrees, a length scale and two petiole bends:
+
+- **`pitch_degrees`** tilts the organ away from what it grows from (negative values tilt it toward its parent),
+- **`yaw_degrees`** carries it around what it grows from,
+- **`roll_degrees`** twists it about its own axis,
+- **`length_scale`** makes an internode or a petiole a multiple of the length it grew to. `setPlantJointLength(plant_id, joint, length)` sets the same thing as a length in meters, keeping the angles the joint already has.
+- **`bend_degrees`** and **`bend_lateral_degrees`** (helios-core 1.3.99+, petiole joints only) bend a petiole smoothly along its length; see [Bending a Petiole](#bending-a-petiole).
+
+```python
+from pyhelios import Context, PlantArchitecture
+from pyhelios.PlantArchitecture import PlantJointID, PlantJointPose, PlantJointType
+from pyhelios.types import vec3
+
+with Context() as context, PlantArchitecture(context) as plantarch:
+    plantarch.loadPlantModelFromLibrary("bean")
+    plant_id = plantarch.buildPlantInstanceFromLibrary(vec3(0, 0, 0), 25.0)
+
+    joints = plantarch.getPlantJoints(plant_id)
+    petiole = next(j for j in joints if j.type == PlantJointType.PETIOLE)
+
+    # 20 degrees further from the stem than it grew, and 35 degrees around it
+    plantarch.setPlantJointPose(plant_id, petiole, PlantJointPose(pitch_degrees=20, yaw_degrees=-35))
+    assert plantarch.isPlantPosed(plant_id)
+
+    plantarch.resetPlantPose(plant_id)   # back exactly to the grown plant
+```
+
+Everything the joint carries moves as one rigid body about the joint, and nothing else moves. No organ is rebuilt, so object IDs and primitive UUIDs are unchanged.
+
+**A pose is an offset from the plant as it grew, not a step from where the plant is now.** Setting a joint to 20 degrees twice leaves it at 20 degrees, not 40. The same set of poses gives exactly the same plant whatever order they were set in, and setting every joint back to zero -- or calling `resetPlantPose()` -- restores the grown plant exactly. `getPlantJointPose()` reads a joint's pose back.
+
+When many joints are to be set, as in a search over poses, pass them together to `setPlantJointPoses(plant_id, {joint: pose, ...})` (a dict or a list of `(joint, pose)` pairs). The plant is then moved once for the whole set rather than once per joint.
+
+Points worth knowing:
+
+- **The axes are those of the plant as it grew.** A joint's pitch is always about the pitch axis it had before any pose was applied, so a pose does not depend on the poses of other joints.
+- **Leaves that bend under their own weight settle again.** A flexible petiole or blade (see [Leaf droop](#leaf-droop-and-blade-shape) and [Petiole droop](#petiole-droop)) is bent afresh in its new orientation, so it is not carried perfectly rigidly.
+- **Other changes to a posed plant are kept.** Reshaping a leaf, or moving the plant with `setPlantBasePosition()`, while the plant is posed changes what the pose is measured from. A change of structure -- adding or removing an organ, or giving a petiole a different number of nodes with `setPetioleNodePositions()` -- makes the pose permanent the next time a pose is set, after which `resetPlantPose()` raises an error.
+- **A pose that cannot be applied changes nothing.** If an internode has no length to turn about, a `PlantArchitectureError` is raised and the plant keeps the poses it had.
+- **A posed peduncle lasts until its bud next changes state.** Flowers and fruit are rebuilt when the bud goes from flower to fruit.
+- **A petiole or stem almost in line with its parent has a nearly arbitrary pitch axis.** Read the axis from `getPlantJointFrame()` rather than assuming which way a pitch tilts the organ.
+
+### Bending a Petiole
+
+The angles of a petiole joint turn the petiole rigidly about its base. To push or pull a petiole into a new shape without a kink, a `PETIOLE` joint can also be bent along its length (helios-core 1.3.99+): `bend_degrees` bends it in the plane of its pitch (positive curls it further from the stem, as a positive pitch tilts it), and `bend_lateral_degrees` bends it sideways (positive turns it the way a positive yaw does). A bend is the change, from the way the petiole grew, in the angle between its direction at its base and at its tip: the first segment keeps its direction and the turn grows evenly along it. The two bends together are one bend of the size of their vector sum. Leaves are carried with the centerline. A bend is part of an ordinary pose -- an offset, read back with `getPlantJointPose()` and undone with `resetPlantPose()` -- and setting a bend on any other joint type, or on a petiole whose centerline has a single segment, raises an error.
+
+When what is known is where the petiole's tip should be, `setPetioleTipPosition(plant_id, shoot_id, node_index, petiole_index, tip_position)` works out the bend and `length_scale` that put the tip of its centerline there, keeping the pitch, yaw and roll already set for the joint:
+
+```python
+plantarch.setPlantJointPose(plant_id, petiole, PlantJointPose(pitch_degrees=8, yaw_degrees=-12))
+plantarch.setPetioleTipPosition(plant_id, petiole.shootID, petiole.node_index, petiole.petiole_index,
+                                vec3(0.05, 0.02, 0.10))
+pose = plantarch.getPlantJointPose(plant_id, petiole)   # pitch and yaw kept, bends filled in
+```
+
+A target is out of reach, and a `PlantArchitectureError` is raised with the plant left as it was, when no bend brings the tip to it, when it would bend the petiole more than 180 degrees, or when it would scale the petiole's length below 0.25 or above 4. A target behind the petiole's base is usually the first of these; turning the joint toward it first brings it within reach.
+
+### Growing On from a Pose
+
+A pose lasts until the plant next grows. `advanceTime()` first makes the pose a permanent part of the plant, as `bakePlantPose()` does, and then grows the plant from where it stands. An internode or petiole whose length was posed keeps it, and the length it is growing toward is scaled by the same factor. After that every joint reads zero and later poses are measured from the posed plant.
+
+```python
+# Lay a cane down toward a trellis wire, then let the vine grow on from there
+cane = PlantJointID(PlantJointType.SHOOT, shootID=cane_id)
+plantarch.setPlantJointPose(plant_id, cane, PlantJointPose(pitch_degrees=60))
+plantarch.advanceTime(30, plant_id=plant_id)
+```
+
+### Posing a Shoot by the Positions of its Nodes
+
+When what is known is where a shoot should run -- along a wire, or along a centerline measured from a scan -- `setShootNodePositions(plant_id, shoot_id, positions)` works the joint poses out. It takes the position of the shoot's base followed by the tip of each of its internodes, so a shoot with N nodes takes N+1 positions:
+
+```python
+# Run a four-node cane out along a wire at a height of 1 m
+along_wire = [cane_base, vec3(0.1, 0, 1), vec3(0.2, 0, 1), vec3(0.3, 0, 1), vec3(0.4, 0, 1)]
+plantarch.setShootNodePositions(plant_id, cane_id, along_wire)
+```
+
+The shoot stays attached where it is, so the first position must be its base. Each internode keeps its own shape and is turned and scaled about its base until its tip is at its position, carrying its leaves, fruit and child shoots with it. The result is an ordinary pose: it can be read back with `getPlantJointPose()` and undone with `resetPlantPose()`. Positions say where each internode points but not how it is twisted about its own length.
+
+**Note:** A plant that is posed, or whose pose has been made permanent, cannot yet be written with `writePlantStructureXML()` or copied with `duplicatePlantInstance()`, which raise an error rather than write a plant that would be read back in a different shape.
+
 ## Collision Detection
 
 > **Build the plant first, then enable collision.** Collision hooks run while each
@@ -2660,6 +2871,24 @@ plantarch.enableSoftCollisionAvoidance()
 - For dense canopies: leaves + internodes + petioles
 - Always benchmark performance impact when adding organ types
 
+#### Geometry Update Scheduling
+
+While collision detection is on, `advanceTime()` pushes the plant geometry to the Context only every few growth
+steps, so collision queries run against geometry up to that many steps old. `setGeometryUpdateScheduling()` sets the
+interval (default 3) and whether a step in which collision avoidance redirected growth also updates the Context:
+
+```python
+plantarch.enableSoftCollisionAvoidance()
+plantarch.setGeometryUpdateScheduling(update_frequency=1, force_update_on_collision=True)   # most accurate
+plantarch.setGeometryUpdateScheduling(update_frequency=10, force_update_on_collision=False) # fastest
+```
+
+The setting changes how plants grow around each other, not only how fast. With collision detection on, the Context is
+not refreshed at the end of `advanceTime()`, so it can lag the plant by up to `update_frequency` steps; use 1 when the
+Context must be current after every call. With collision detection off the setting has no effect, since the geometry
+is updated once at the end of every `advanceTime()`. Before helios-core 1.3.99 `force_update_on_collision` was
+ignored and the Context was always updated when collision avoidance acted.
+
 ### Querying Collision-Relevant Geometry
 
 Retrieve which objects are participating in collision detection for visualization or debugging:
@@ -2916,7 +3145,8 @@ The following file I/O methods are available:
 3. **`writePlantMeshVertices()`**: Export all mesh vertices for external processing
 4. **`writeQSMCylinderFile()`**: Export to TreeQSM format for biomechanical analysis
 5. **`writePlantStructureUSD()`**: Export plant structure as a USD articulated rigid body for NVIDIA IsaacSim physics simulation
-6. **`registerGrowthFrame()`** / **`writePlantGrowthUSD()`** / **`clearGrowthFrames()`** / **`getGrowthFrameCount()`**: Capture and export per-step growth snapshots as a time-sampled USD animation file (importable into Blender)
+6. **`getPlantArticulation()`**: Return the same links and joints as `writePlantStructureUSD()` as Python objects, without writing a file (helios-core 1.3.98)
+7. **`registerGrowthFrame()`** / **`writePlantGrowthUSD()`** / **`clearGrowthFrames()`** / **`getGrowthFrameCount()`**: Capture and export per-step growth snapshots as a time-sampled USD animation file (importable into Blender)
 
 All methods work with both string paths and `pathlib.Path` objects, and correctly handle relative/absolute paths.
 
@@ -3101,6 +3331,15 @@ with Context() as context:
             leaf_mass_per_area=0.04,     # kg/m^2
             fruit_mass=0.005,            # kg
         )
+```
+
+### Articulation Without a File
+
+`getPlantArticulation(plant_id, ...)` (helios-core 1.3.98) builds the same links and joints that `writePlantStructureUSD()` exports and returns them as a `PlantArticulation`, so a physics engine can be driven directly from Python. It takes the same physical parameters as `writePlantStructureUSD()`. Each `PlantArticulationLink` has a name, type (internode, petiole, peduncle, leaf, fruit or flower), parent link index (every parent precedes its children), center-of-mass position, orientation quaternion `(qw, qx, qy, qz)`, capsule radius and half length, mass, principal inertia, source object ID, and the `PlantJointID` of the skeleton joint that carries it (see [Re-posing a Grown Plant](#PlantArchPose)). Each `PlantArticulationJoint` gives the parent and child link indices, the anchor in each link's frame, and the stiffness, damping and armature.
+
+```python
+articulation = plantarch.getPlantArticulation(plant_id, wood_density=700.0)
+total_mass = sum(link.mass for link in articulation.links)
 ```
 
 ### Growth Animation Export (USD for Blender)

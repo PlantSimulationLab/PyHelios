@@ -84,6 +84,19 @@ pip install -e .
 - **GPU Acceleration**: Radiation runs on the Vulkan backend; CUDA and OptiX are not used
 - **Homebrew**: May be used for dependencies
 
+**OpenMP runtime:** a source build links the active Python environment's libomp when it has one (e.g. a conda environment with `llvm-openmp`), and Homebrew's `libomp` otherwise. The build prints which one it used. Only one OpenMP runtime can be used in a Python process. If PyHelios would load a second one, `import pyhelios` raises an error naming both libraries, and you can rebuild against a specific runtime:
+```bash
+build_scripts/build_helios --clean \
+  "--cmake-args=-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp" \
+  --cmake-args=-DOpenMP_CXX_LIB_NAMES=omp \
+  --cmake-args=-DOpenMP_omp_LIBRARY=/path/to/lib/libomp.dylib \
+  --cmake-args=-DOpenMP_CXX_INCLUDE_DIR=/path/to/include
+
+# Or build without OpenMP (Helios runs single-threaded):
+build_scripts/build_helios --clean --cmake-args=-DENABLE_OPENMP=OFF
+```
+Use the `=` form (`--cmake-args=-D...`): a separate `-D...` argument is rejected.
+
 **Common Issues:**
 ```bash
 # If you get permission errors:

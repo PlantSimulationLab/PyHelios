@@ -7,7 +7,6 @@
 
 import ctypes
 import math
-from contextlib import contextmanager
 from dataclasses import dataclass, field, fields as dataclass_fields
 from enum import Enum
 from pathlib import Path
@@ -20,7 +19,6 @@ from .validation.plugins import validate_wpt_parameters
 from .validation.datatypes import validate_vec3
 from .validation.core import validate_positive_value
 from .assets import get_asset_manager
-from .assets.working_directory import build_working_directory
 from .validation.plugin_decorators import (
     validate_tree_uuid_params, validate_recursion_params, validate_trunk_segment_params,
     validate_branch_segment_params, validate_leaf_subdivisions_params, validate_xml_file_params
@@ -49,65 +47,6 @@ def is_weberpenntree_available():
         return False
 
 from .Context import Context, check_context_alive
-
-@contextmanager
-def _weberpenntree_working_directory():
-    """
-    Context manager that temporarily changes working directory to where WeberPennTree assets are located.
-    
-    WeberPennTree C++ code uses hardcoded relative paths like "plugins/weberpenntree/xml/WeberPennTreeLibrary.xml"
-    expecting assets relative to working directory. This manager temporarily changes to the build directory
-    where assets are actually located.
-    
-    Raises:
-        RuntimeError: If build directory or WeberPennTree assets are not found, indicating a build system error.
-    """
-    # Find the build directory containing WeberPennTree assets
-    # Try asset manager first (works for both development and wheel installations)
-    asset_manager = get_asset_manager()
-    working_dir = asset_manager._get_helios_build_path()
-    
-    if working_dir and working_dir.exists():
-        weberpenntree_assets = working_dir / 'plugins' / 'weberpenntree'
-    else:
-        # For wheel installations, check packaged assets  
-        current_dir = Path(__file__).parent
-        packaged_build = current_dir / 'assets' / 'build'
-        
-        if packaged_build.exists():
-            working_dir = packaged_build
-            weberpenntree_assets = working_dir / 'plugins' / 'weberpenntree'
-        else:
-            # Fallback to development paths
-            repo_root = current_dir.parent
-            build_lib_dir = repo_root / 'pyhelios_build' / 'build' / 'lib'
-            working_dir = build_lib_dir.parent
-            weberpenntree_assets = working_dir / 'plugins' / 'weberpenntree'
-            
-            if not build_lib_dir.exists():
-                raise RuntimeError(
-                    f"PyHelios build directory not found: {build_lib_dir}. "
-                    f"WeberPennTree requires native libraries to be built. "
-                    f"Run: python build_scripts/build_helios.py --plugins weberpenntree"
-                )
-    
-    if not weberpenntree_assets.exists():
-        raise RuntimeError(
-            f"WeberPennTree assets not found: {weberpenntree_assets}. "
-            f"Build system failed to copy WeberPennTree assets. "
-            f"Run: python build_scripts/build_helios.py --clean --plugins weberpenntree"
-        )
-    
-    xml_file = weberpenntree_assets / 'xml' / 'WeberPennTreeLibrary.xml'
-    if not xml_file.exists():
-        raise RuntimeError(
-            f"WeberPennTree XML library not found: {xml_file}. "
-            f"Critical WeberPennTree asset missing from build. "
-            f"Run: python build_scripts/build_helios.py --clean --plugins weberpenntree"
-        )
-    
-    with build_working_directory(working_dir):
-        yield
 
 class WPTType(Enum):
     ALMOND = 'Almond'
@@ -321,12 +260,9 @@ class WeberPennTree:
                         f"Run: python build_scripts/build_helios.py --plugins weberpenntree"
                     )
         
-        # Use the same build_dir for working directory as we use for C++ interface
-        # This ensures consistency between Python working directory and C++ asset paths
-        with build_working_directory(build_dir):
-            self.wpt = wpt_wrapper.createWeberPennTreeWithBuildPluginRootDirectory(
-                context.getNativePtr(), str(build_dir)
-            )
+        self.wpt = wpt_wrapper.createWeberPennTreeWithBuildPluginRootDirectory(
+            context.getNativePtr(), str(build_dir)
+        )
     
     def _check_context_alive(self):
         """Raise if the owning Context has been destroyed (see Context.check_context_alive)."""
@@ -387,15 +323,13 @@ class WeberPennTree:
         else:
             raise TypeError(f"wpt_type must be WPTType enum or string, got {type(wpt_type).__name__}")
 
-        # Use working directory context manager during tree building to access assets
-        with _weberpenntree_working_directory():
-            # Use scale-aware function if scale is not 1.0, otherwise use regular function
-            if scale != 1.0:
-                self._check_context_alive()
-                return wpt_wrapper.buildTreeWithScale(self.wpt, tree_name, origin.to_list(), scale)
-            else:
-                self._check_context_alive()
-                return wpt_wrapper.buildTree(self.wpt, tree_name, origin.to_list())
+        # Use scale-aware function if scale is not 1.0, otherwise use regular function
+        if scale != 1.0:
+            self._check_context_alive()
+            return wpt_wrapper.buildTreeWithScale(self.wpt, tree_name, origin.to_list(), scale)
+        else:
+            self._check_context_alive()
+            return wpt_wrapper.buildTree(self.wpt, tree_name, origin.to_list())
     
     @validate_tree_uuid_params
     def getTrunkUUIDs(self, tree_id:int) -> List[int]:
@@ -484,15 +418,13 @@ class WeberPennTree:
         if not self.wpt or not isinstance(self.wpt, ctypes._Pointer):
             raise RuntimeError("WeberPennTree is not properly initialized. Check plugin availability.")
 
-        # Convert relative path to absolute BEFORE changing working directory
+        # Resolve a relative path against the caller's working directory, so the native lookup cannot fall back to HELIOS_BUILD
         xml_path = Path(filename)
         if not xml_path.is_absolute():
             xml_path = xml_path.resolve()
 
-        # Use working directory context manager for C++ asset access
-        with _weberpenntree_working_directory():
-            self._check_context_alive()
-            wpt_wrapper.loadXML(self.wpt, str(xml_path), silent)
+        self._check_context_alive()
+        wpt_wrapper.loadXML(self.wpt, str(xml_path), silent)
 
     @staticmethod
     def _tree_name(tree_name: Union[WPTType, str], method: str) -> str:

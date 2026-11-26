@@ -7,17 +7,13 @@ for computing spectral reflectance and transmittance of plant leaves.
 
 import logging
 import numbers
-from contextlib import contextmanager
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import List, Optional, Tuple, Union
 
 from .plugins.registry import get_plugin_registry
 from .wrappers import ULeafOpticsWrapper as leafoptics_wrapper
 from .Context import Context, check_context_alive
 from .exceptions import HeliosError
-from .assets import get_asset_manager
-from .assets.working_directory import build_working_directory
 
 logger = logging.getLogger(__name__)
 
@@ -229,57 +225,6 @@ class LeafOpticsProperties_Nauto:
         return [float(getattr(self, name)) for name in self._FLOAT_FIELDS]
 
 
-@contextmanager
-def _leafoptics_working_directory():
-    """
-    Context manager that temporarily changes working directory to where LeafOptics assets are located.
-
-    LeafOptics C++ code uses relative paths like "plugins/leafoptics/spectral_data/"
-    expecting assets relative to working directory. This manager temporarily changes to the build
-    directory where assets are actually located.
-    """
-    # Find the build directory containing LeafOptics assets
-    asset_manager = get_asset_manager()
-    working_dir = asset_manager._get_helios_build_path()
-
-    if working_dir and working_dir.exists():
-        leafoptics_assets = working_dir / 'plugins' / 'leafoptics' / 'spectral_data'
-    else:
-        # Fallback to development paths
-        current_dir = Path(__file__).parent
-        repo_root = current_dir.parent
-        build_lib_dir = repo_root / 'pyhelios_build' / 'build' / 'lib'
-        working_dir = build_lib_dir.parent
-        leafoptics_assets = working_dir / 'plugins' / 'leafoptics' / 'spectral_data'
-
-        if not build_lib_dir.exists():
-            raise LeafOpticsError(
-                f"PyHelios build directory not found at {build_lib_dir}. "
-                f"LeafOptics requires native libraries to be built. "
-                f"Run: build_scripts/build_helios --plugins leafoptics"
-            )
-
-    # Validate spectral data file exists
-    spectral_file = leafoptics_assets / 'prospect_spectral_library.xml'
-    if not spectral_file.exists():
-        raise LeafOpticsError(
-            f"LeafOptics spectral data not found at {spectral_file}. "
-            f"Build system failed to copy LeafOptics assets. "
-            f"Run: build_scripts/build_helios --clean --plugins leafoptics"
-        )
-
-    # Validate file size (should be ~475KB)
-    file_size = spectral_file.stat().st_size
-    if file_size < 400000:  # Less than 400KB indicates corruption
-        raise LeafOpticsError(
-            f"LeafOptics spectral data file appears corrupted (size: {file_size} bytes, expected ~475KB). "
-            f"Run: build_scripts/build_helios --clean --plugins leafoptics"
-        )
-
-    with build_working_directory(working_dir):
-        yield working_dir
-
-
 class LeafOptics:
     """
     High-level interface for PROSPECT leaf optical model.
@@ -363,15 +308,13 @@ class LeafOptics:
 
             raise LeafOpticsError(error_msg)
 
-        # Plugin is available - create LeafOptics with asset-aware working directory
         try:
-            with _leafoptics_working_directory():
-                self._leafoptics_ptr = leafoptics_wrapper.createLeafOptics(context.getNativePtr())
-                if self._leafoptics_ptr is None:
-                    raise LeafOpticsError(
-                        "Failed to create LeafOptics instance. "
-                        "This may indicate a problem with the spectral data files."
-                    )
+            self._leafoptics_ptr = leafoptics_wrapper.createLeafOptics(context.getNativePtr())
+            if self._leafoptics_ptr is None:
+                raise LeafOpticsError(
+                    "Failed to create LeafOptics instance. "
+                    "This may indicate a problem with the spectral data files."
+                )
             logger.info("LeafOptics created successfully")
 
         except LeafOpticsError:
