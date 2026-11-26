@@ -56,6 +56,8 @@ class CPhysicsEngineParameters(ctypes.Structure):
         ("memory_arena_megabytes", ctypes.c_float),
         ("ground_friction", ctypes.c_float),
         ("ground_rolling_friction", ctypes.c_float),
+        ("rupture_persistence_steps", ctypes.c_int),
+        ("broken_joint_damping_fraction", ctypes.c_float),
     ]
 
 
@@ -81,6 +83,7 @@ class CPhysicsArticulation(ctypes.Structure):
         ("dampings", _FP),
         ("armatures", _FP),
         ("max_rotations", _FP),
+        ("rupture_moments", _FP),
         ("shape_count", ctypes.c_uint),
         ("shape_links", _UP),
         ("shape_types", _IP),
@@ -131,6 +134,7 @@ class CPlantPhysicsParameters(ctypes.Structure):
         ("stiffness_scaled_links", _UP),
         ("stiffness_scales", _FP),
         ("stiffness_scaled_link_count", ctypes.c_uint),
+        ("modulus_of_rupture", ctypes.c_float),
     ]
 
 
@@ -197,6 +201,11 @@ _PROTOTYPES = {
     "physicsEngineGetLinkPosition": ([_E, _U, _U, _U, _FP], None),
     "physicsEngineGetLinkPositions": ([_E, _U, _UP, _U, _U, _FP], None),
     "physicsEngineGetLinkPointPosition": ([_E, _U, _U, _FP, _U, _FP], None),
+    "physicsEngineIsLinkBroken": ([_E, _U, _U, _U], _I),
+    "physicsEngineGetBrokenLinkCount": ([_E, _U], _U),
+    "physicsEngineGetLinkRuptureMoment": ([_E, _U, _U], _F),
+    "physicsEngineSetBreakageEnabled": ([_E, _I], None),
+    "physicsEngineIsBreakageEnabled": ([_E], _I),
     "physicsEngineGetExternalContactForce": ([_E, _U, _U, _FP], None),
     "physicsEngineGetContactCount": ([_E, _U], _U),
     "physicsEngineGetMaxLinkDisplacement": ([_E, _U], _F),

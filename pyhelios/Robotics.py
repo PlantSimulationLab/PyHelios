@@ -756,6 +756,12 @@ class ParallelRobotSimulations(_NativeObject):
         n = self.getCopyCount()
         return pe.uint_array(np.broadcast_to(np.asarray(articulationIDs), (n,)).copy(), "articulationIDs", n), pe.uint_array(np.asarray(link_indices).reshape(-1), "link_indices", n)
 
+    def getBrokenLinkCountAll(self) -> np.ndarray:
+        """Joints broken in each copy since it was last reset (PhysicsEngine.getBrokenLinkCount() of every copy)"""
+        out = np.empty(self.getCopyCount(), np.uint32)
+        self._call("getBrokenLinkCountAll()", lambda p: rw.lib.physicsEngineGetBrokenLinkCountAll(p, pe.uptr(out)))
+        return out.astype(np.int64)
+
     def nearestPlantOrganFindLiveAll(self, finders: Sequence[NearestPlantOrgan], articulationIDs, points) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         For each copy, the organ nearest its point with the plant where it is now in that copy (NearestPlantOrgan.find_live() in every

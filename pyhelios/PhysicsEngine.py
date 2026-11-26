@@ -149,6 +149,10 @@ class PhysicsEngineParameters:
     #: Rolling friction of ground contacts in meters, used when ground_friction is positive; a few millimeters stops a fallen fruit
     #: from rolling on indefinitely
     ground_rolling_friction: float = 0.0
+    #: Physics steps in a row a joint's elastic moment must exceed its PhysicsLink.rupture_moment before it breaks
+    rupture_persistence_steps: int = 3
+    #: Share of its damping a joint keeps once it has broken
+    broken_joint_damping_fraction: float = 0.05
 
     def _to_c(self) -> pe.CPhysicsEngineParameters:
         owner = "PhysicsEngineParameters"
@@ -156,6 +160,10 @@ class PhysicsEngineParameters:
             _number(owner, name, getattr(self, name))
         for name in ("ground_friction", "ground_rolling_friction"):
             _number(owner, name, getattr(self, name), minimum=0.0)
+        _number(owner, "rupture_persistence_steps", self.rupture_persistence_steps, minimum=1, integer=True)
+        _number(owner, "broken_joint_damping_fraction", self.broken_joint_damping_fraction, minimum=0.0)
+        if self.broken_joint_damping_fraction > 1.0:
+            raise ValueError(f"{owner}.broken_joint_damping_fraction must be at most 1, got {self.broken_joint_damping_fraction}")
         for name in ("articulation_collisions", "keep_initial_link_overlaps", "ground_collisions", "gravity", "merge_welded_links"):
             _bool_field(owner, name, getattr(self, name))
         for name in ("integrator", "solver"):
@@ -165,7 +173,8 @@ class PhysicsEngineParameters:
         c = pe.CPhysicsEngineParameters()
         for f in fields(self):
             value = getattr(self, f.name)
-            setattr(c, f.name, value.encode('utf-8') if isinstance(value, str) else (int(value) if isinstance(value, (bool, np.bool_)) else float(value)))
+            integer = f.type in (int, 'int')
+            setattr(c, f.name, value.encode('utf-8') if isinstance(value, str) else (int(value) if isinstance(value, (bool, np.bool_)) or integer else float(value)))
         return c
 
     @classmethod
@@ -177,6 +186,8 @@ class PhysicsEngineParameters:
                 values[f.name] = raw.decode('utf-8')
             elif f.type in (bool, 'bool'):
                 values[f.name] = bool(raw)
+            elif f.type in (int, 'int'):
+                values[f.name] = int(raw)
             else:
                 values[f.name] = float(raw)
         return cls(**values)
@@ -260,12 +271,16 @@ class PlantPhysicsParameters:
     stiffness_scaled_links: List[int] = field(default_factory=list)
     #: Positive factor for each link in stiffness_scaled_links
     stiffness_scales: List[float] = field(default_factory=list)
+    #: Modulus of rupture of the wood in Pa: each internode with a joint breaks past modulus_of_rupture * pi * r^3 / 4 (green apple wood
+    #: is about 45-60 MPa). Zero, the default, makes wood that does not break.
+    modulus_of_rupture: float = 0.0
 
     def _to_c(self) -> Tuple[pe.CPlantPhysicsParameters, list]:
         owner = "PlantPhysicsParameters"
         for name in ("apply_joint_armature", "leaf_collisions", "rigid_internodes", "rigid_leaves"):
             _bool_field(owner, name, getattr(self, name))
         _number(owner, "max_joint_bend_degrees", self.max_joint_bend_degrees)
+        _number(owner, "modulus_of_rupture", self.modulus_of_rupture, minimum=0.0)
         _number(owner, "leaf_collision_thickness", self.leaf_collision_thickness)
         if not isinstance(self.leaf_collision_shape, str) or len(self.leaf_collision_shape.encode('utf-8')) >= pe.NAME_CAPACITY:
             raise ValueError(f"{owner}.leaf_collision_shape must be a str shorter than {pe.NAME_CAPACITY} bytes")
@@ -292,6 +307,7 @@ class PlantPhysicsParameters:
         c.stiffness_scaled_links = pe.uptr(scaled)
         c.stiffness_scales = pe.fptr(scales)
         c.stiffness_scaled_link_count = scaled.size
+        c.modulus_of_rupture = float(self.modulus_of_rupture)
         # The arrays must outlive the native call
         return c, [flexible, detachable, scaled, scales]
 
@@ -328,6 +344,9 @@ class PhysicsLink:
     damping: float = 0.0
     armature: float = 0.0
     max_rotation: float = 0.0
+    #: Elastic moment in N m (stiffness times bend from the rest pose) past which a ball joint breaks; zero never breaks. A broken joint
+    #: loses its spring and is no longer limited, separately in each instance, until resetInstance().
+    rupture_moment: float = 0.0
     shapes: List[PhysicsCollisionShape] = field(default_factory=list)
 
 
@@ -352,6 +371,7 @@ class PhysicsArticulation:
             _require_quaternion(link.orientation, f"links[{i}].orientation")
             for field_name in ("mass", "stiffness", "damping", "armature", "max_rotation"):
                 _number(f"links[{i}]", field_name, getattr(link, field_name))
+            _number(f"links[{i}]", "rupture_moment", link.rupture_moment, minimum=0.0)
             if isinstance(link.parent_index, bool) or not isinstance(link.parent_index, numbers.Integral) or not -1 <= link.parent_index < n or link.parent_index == i:
                 raise ValueError(f"links[{i}].parent_index must be -1 or the index of another link (0 to {n - 1}), got {link.parent_index!r}")
             _require_enum(PhysicsJointType, link.joint_type, f"links[{i}].joint_type")
@@ -384,6 +404,7 @@ class PhysicsArticulation:
             "dampings": np.array([l.damping for l in links] or [0], np.float32),
             "armatures": np.array([l.armature for l in links] or [0], np.float32),
             "max_rotations": np.array([l.max_rotation for l in links] or [0], np.float32),
+            "rupture_moments": np.array([l.rupture_moment for l in links] or [0], np.float32),
             "shape_links": np.array([i for i, _ in shapes] or [0], np.uint32),
             "shape_types": np.array([int(s.type) for _, s in shapes] or [0], np.int32),
             "shape_sizes": np.array([[s.size.x, s.size.y, s.size.z] for _, s in shapes] or [[0, 0, 0]], np.float32),
@@ -411,6 +432,7 @@ class PhysicsArticulation:
         c.dampings = pe.fptr(keep["dampings"])
         c.armatures = pe.fptr(keep["armatures"])
         c.max_rotations = pe.fptr(keep["max_rotations"])
+        c.rupture_moments = pe.fptr(keep["rupture_moments"])
         c.shape_count = len(shapes)
         c.shape_links = pe.uptr(keep["shape_links"])
         c.shape_types = pe.iptr(keep["shape_types"])
@@ -698,6 +720,27 @@ class PhysicsEngine:
         out = pe.vec3_buffer()
         self._call("getLinkPosition()", pe.lib.physicsEngineGetLinkPosition, _require_index(articulationID, "articulationID"), _require_index(link_index, "link_index"), _require_index(instance, "instance"), out)
         return _to_vec3(out)
+
+    def isLinkBroken(self, articulationID: int, link_index: int, instance: int = 0) -> bool:
+        """Whether a link's joint has broken (PhysicsLink.rupture_moment) in an instance since it was last reset"""
+        return bool(self._call("isLinkBroken()", pe.lib.physicsEngineIsLinkBroken, _require_index(articulationID, "articulationID"), _require_index(link_index, "link_index"), _require_index(instance, "instance")))
+
+    def getBrokenLinkCount(self, instance: int = 0) -> int:
+        """Joints broken in an instance since it was created or last reset"""
+        return int(self._call("getBrokenLinkCount()", pe.lib.physicsEngineGetBrokenLinkCount, _require_index(instance, "instance")))
+
+    def getLinkRuptureMoment(self, articulationID: int, link_index: int) -> float:
+        """Rupture moment of a link's joint in N m; zero if it never breaks"""
+        return float(self._call("getLinkRuptureMoment()", pe.lib.physicsEngineGetLinkRuptureMoment, _require_index(articulationID, "articulationID"), _require_index(link_index, "link_index")))
+
+    def setBreakageEnabled(self, enabled: bool) -> None:
+        """Turn breaking of joints on or off for every instance (on by default), for example off while a plant settles"""
+        if not isinstance(enabled, bool):
+            raise ValueError(f"enabled must be a bool, got {type(enabled).__name__}")
+        self._call("setBreakageEnabled()", pe.lib.physicsEngineSetBreakageEnabled, int(enabled))
+
+    def isBreakageEnabled(self) -> bool:
+        return bool(self._call("isBreakageEnabled()", pe.lib.physicsEngineIsBreakageEnabled))
 
     def getLinkPointPosition(self, articulationID: int, link_index: int, rest_point: vec3, instance: int = 0) -> vec3:
         """Where a point fixed to a link is now, given where it is when the link is in its rest pose"""

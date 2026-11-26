@@ -37,11 +37,13 @@ typedef struct {
     float memory_arena_megabytes;
     float ground_friction;
     float ground_rolling_friction;
+    int rupture_persistence_steps;
+    float broken_joint_damping_fraction;
 } PyHeliosPhysicsEngineParameters;
 
 // A PhysicsArticulation (PhysicsEngine.h) as flat arrays. Per link (link_count): NUL-separated names and labels,
 // parent_indices, positions (3), orientations (qw, qx, qy, qz), masses, inertia_diagonals (3), joint_types
-// (PhysicsJointType), anchors_in_parent (3), stiffnesses, dampings, armatures, max_rotations. Per shape
+// (PhysicsJointType), anchors_in_parent (3), stiffnesses, dampings, armatures, max_rotations, rupture_moments. Per shape
 // (shape_count): shape_links (the link it belongs to), shape_types (PhysicsShapeType), shape_sizes (3),
 // shape_positions (3), shape_orientations (4), shape_colors (3), and shape_vertex_counts, the number of convex mesh
 // vertices of each shape, whose positions follow one another in mesh_vertices (3 each). contact_exclusions holds
@@ -62,6 +64,7 @@ typedef struct {
     const float *dampings;
     const float *armatures;
     const float *max_rotations;
+    const float *rupture_moments;
     unsigned int shape_count;
     const unsigned int *shape_links;
     const int *shape_types;
@@ -112,6 +115,7 @@ typedef struct {
     const unsigned int *stiffness_scaled_links;
     const float *stiffness_scales;
     unsigned int stiffness_scaled_link_count;
+    float modulus_of_rupture;
 } PyHeliosPlantPhysicsParameters;
 
 #endif // PLANTARCHITECTURE_PLUGIN_AVAILABLE
@@ -177,6 +181,12 @@ PYHELIOS_API int physicsEngineGetLinkBodyID(PhysicsEngine *engine, unsigned int 
 PYHELIOS_API int physicsEngineHasOwnBody(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index);
 PYHELIOS_API void physicsEngineGetLinkPosition(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index, unsigned int instance, float *position);
 PYHELIOS_API void physicsEngineGetLinkPositions(PhysicsEngine *engine, unsigned int articulationID, const unsigned int *link_indices, unsigned int count, unsigned int instance, float *positions);
+// Joint breakage (PhysicsLink::rupture_moment)
+PYHELIOS_API int physicsEngineIsLinkBroken(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index, unsigned int instance);
+PYHELIOS_API unsigned int physicsEngineGetBrokenLinkCount(PhysicsEngine *engine, unsigned int instance);
+PYHELIOS_API float physicsEngineGetLinkRuptureMoment(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index);
+PYHELIOS_API void physicsEngineSetBreakageEnabled(PhysicsEngine *engine, int enabled);
+PYHELIOS_API int physicsEngineIsBreakageEnabled(PhysicsEngine *engine);
 // Current position of a point fixed to a link, given where the point is when the link is in its rest pose
 PYHELIOS_API void physicsEngineGetLinkPointPosition(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index, const float *rest_point, unsigned int instance, float *position);
 PYHELIOS_API void physicsEngineGetExternalContactForce(PhysicsEngine *engine, unsigned int articulationID, unsigned int instance, float *force);

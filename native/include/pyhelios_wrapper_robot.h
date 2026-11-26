@@ -184,6 +184,8 @@ PYHELIOS_API void protectiveStopIsStoppedAll(ParallelRobotSimulations *simulatio
 PYHELIOS_API void toolVelocityActionGetTargetAll(ParallelRobotSimulations *simulations, ToolVelocityAction *const *per_variant, float *targets);
 // One articulation and link per copy, in each copy's own physics engine
 PYHELIOS_API void physicsEngineGetLinkPositionAll(ParallelRobotSimulations *simulations, const unsigned int *articulationIDs, const unsigned int *link_indices, float *positions);
+// Joints broken in each copy since it was last reset (PhysicsEngine::getBrokenLinkCount)
+PYHELIOS_API void physicsEngineGetBrokenLinkCountAll(ParallelRobotSimulations *simulations, unsigned int *counts);
 #ifdef PLANTARCHITECTURE_PLUGIN_AVAILABLE
 // For each copy, the organ nearest its point with the plant where it is now in that copy: finders, articulation IDs and points are one per copy
 PYHELIOS_API void nearestPlantOrganFindLiveAll(ParallelRobotSimulations *simulations, NearestPlantOrgan *const *finders, const unsigned int *articulationIDs, const float *points, unsigned int *link_indices, float *axis_offsets,

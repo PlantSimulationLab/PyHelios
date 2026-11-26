@@ -137,6 +137,9 @@ class TestPhysicsEngineStructs:
         PhysicsEngineParameters(integrator="x" * 40),
         PhysicsEngineParameters(ground_friction=-0.5),
         PhysicsEngineParameters(ground_rolling_friction=float("nan")),
+        PhysicsEngineParameters(rupture_persistence_steps=0),
+        PhysicsEngineParameters(rupture_persistence_steps=2.5),
+        PhysicsEngineParameters(broken_joint_damping_fraction=1.5),
     ])
     def test_engine_parameters_reject_wrong_types(self, parameters):
         with pytest.raises(ValueError):
@@ -145,6 +148,14 @@ class TestPhysicsEngineStructs:
     def test_plant_physics_parameters_reject_negative_links(self):
         with pytest.raises(ValueError):
             PlantPhysicsParameters(detachable_links=[-1])._to_c()
+
+    def test_rupture_settings_are_checked(self):
+        branch = make_branch(vec3(0, 0, 0), 0.6, 2.0)
+        branch.links[1].rupture_moment = -0.1
+        with pytest.raises(ValueError):
+            branch._to_c()
+        with pytest.raises(ValueError):
+            PlantPhysicsParameters(modulus_of_rupture=-1.0)._to_c()
 
     @pytest.mark.parametrize("links, scales", [([3], []), ([3, 4], [0.5]), ([3], [0.0]), ([3], [-1.0]), ([3], [float("inf")]), ([-3], [0.5])])
     def test_plant_physics_parameters_reject_bad_stiffness_scales(self, links, scales):
@@ -234,6 +245,29 @@ class TestPhysicsEngineNative:
             engine.step(1)
         assert engine.getLinkPosition(branch, 1).x > 0.005
         assert engine.getExternalContactForce(branch).magnitude() > 0 if hasattr(vec3, "magnitude") else True
+
+    def test_joint_breaks_in_one_instance_and_a_reset_restores_it(self, engine):
+        """A box pushes the branch past its rupture moment in instance 0 only: it breaks there and not in instance 1; a reset restores it"""
+        articulation = make_branch(vec3(0, 0, 0), 0.6, 2.0)
+        articulation.links[1].rupture_moment = 0.05
+        branch = engine.addArticulation(articulation)
+        box = engine.addKinematicBox(vec3(-0.2, 0, 0.4), vec3(0.1, 0.1, 0.1))
+        engine.initialize()
+        engine.createInstance()
+        assert engine.getLinkRuptureMoment(branch, 1) == pytest.approx(0.05) and engine.getLinkRuptureMoment(branch, 0) == 0.0
+        for k in range(150):
+            engine.setKinematicBoxPosition(box, vec3(-0.2 + 0.002 * k, 0, 0.4), vec3(1.0, 0, 0), 0)
+            engine.step(1, 0)
+        engine.step(150, 1)
+        assert engine.isLinkBroken(branch, 1, 0) and not engine.isLinkBroken(branch, 1, 1)
+        assert engine.getBrokenLinkCount(0) == 1 and engine.getBrokenLinkCount(1) == 0
+        engine.resetInstance(0)
+        assert not engine.isLinkBroken(branch, 1, 0) and engine.getBrokenLinkCount(0) == 0
+        assert engine.isBreakageEnabled()
+        engine.setBreakageEnabled(False)
+        assert not engine.isBreakageEnabled()
+        with pytest.raises(ValueError):
+            engine.setBreakageEnabled(1)
 
     def test_detachable_link_breaks_at_its_force(self, engine):
         fruit = engine.addArticulation(make_fruit(vec3(0, 0, 1), 0.03))
@@ -371,6 +405,19 @@ class TestPlantPhysicsNative:
         engine.updateContextGeometry()
         assert not engine.isLinkDetached(plant_id, fruit[0])
         assert engine.getDetachableLinkLoad(plant_id, fruit[0]) > 0
+        engine.destroy()
+
+    def test_modulus_of_rupture_sets_each_flexible_internodes_rupture_moment(self, context, tomato):
+        plants, plant = tomato
+        articulation = PlantArticulation(plants, plant)
+        types, parents, radii = articulation.getLinkTypes(), articulation.getLinkParents(), articulation.getLinkRadii()
+        flexible = max(i for i in range(len(types)) if types[i] == PlantArticulationLinkType.INTERNODE and parents[i] >= 0)
+        engine = PhysicsEngine(context)
+        engine.disableMessages()
+        plant_id = engine.addPlant(plants, plant, USDExportParameters(), PlantPhysicsParameters(rigid_internodes=True, leaf_collisions=False, flexible_links=[flexible], modulus_of_rupture=50e6))
+        assert engine.getLinkRuptureMoment(plant_id, flexible) == pytest.approx(50e6 * np.pi * radii[flexible] ** 3 / 4, rel=1e-4)
+        rigid = next(i for i in range(len(types)) if types[i] == PlantArticulationLinkType.INTERNODE and parents[i] >= 0 and i != flexible)
+        assert engine.getLinkRuptureMoment(plant_id, rigid) == 0.0
         engine.destroy()
 
     def test_scaled_joint_stiffness_reaches_the_model(self, context, tomato, tmp_path):

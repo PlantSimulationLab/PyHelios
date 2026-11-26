@@ -756,6 +756,18 @@ extern "C" {
     }
 #endif
 
+    PYHELIOS_API void physicsEngineGetBrokenLinkCountAll(ParallelRobotSimulations *simulations, unsigned int *counts) {
+        guardedVoid("physicsEngineGetBrokenLinkCountAll", [&]() {
+            const uint copies = requireSimulations(simulations)->getCopyCount();
+            if (copies > 0) {
+                requirePointer(counts, "counts");
+            }
+            for (uint copy = 0; copy < copies; copy++) {
+                counts[copy] = simulations->getPhysicsEngine(simulations->getVariant(copy))->getBrokenLinkCount(simulations->getInstance(copy));
+            }
+        });
+    }
+
     PYHELIOS_API void physicsEngineIsLinkDetachedAll(ParallelRobotSimulations *simulations, const unsigned int *articulationIDs, const unsigned int *link_indices, int *detached) {
         guardedVoid("physicsEngineIsLinkDetachedAll", [&]() {
             const uint copies = requireSimulations(simulations)->getCopyCount();

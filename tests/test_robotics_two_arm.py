@@ -258,7 +258,8 @@ class TestGantryModel:
         with pytest.raises(ValueError):
             TwoArmAppleHarvest({"max_slips_per_fruit": 0})
         for bad in ({"flexible_joint_spacing": 0}, {"episode_seconds": 0}, {"flexible_wood_length": -0.1}, {"deliver_extension": -0.01},
-                    {"detach_force_sd": -1.0}, {"detach_force_mean": 50.0}, {"stem_stiffness": -0.01}, {"critical_bend_sd": -1.0}):
+                    {"detach_force_sd": -1.0}, {"detach_force_mean": 50.0}, {"stem_stiffness": -0.01}, {"critical_bend_sd": -1.0},
+                    {"modulus_of_rupture": -1.0}, {"snap_penalty": -1.0}):
             with pytest.raises(ValueError):
                 TwoArmAppleHarvest(bad)
 
@@ -423,7 +424,8 @@ def test_scripted_controller_picks_fruit(env):
     rates, total = evaluate(env, scripted_actions, 1, records)
     info = records[0][1]
     assert total == 1 and info["outcome"] in ("timeout", "collision")
-    assert set(info) >= {"picks", "picks_left", "picks_right", "detached", "dropped", "knocked_off", "slips", "let_go", "skipped", "candidates", "branch_drag_mm", "peak_pull_n"}
+    assert set(info) >= {"picks", "picks_left", "picks_right", "detached", "dropped", "knocked_off", "slips", "let_go", "skipped", "candidates", "branch_drag_mm", "peak_pull_n", "branches_snapped"}
+    assert info["branches_snapped"] == 0  # the wood does not break by default
     assert info["branch_drag_mm"] >= 0 and info["peak_pull_n"] > 0
     # A fruit is skipped after max_slips_per_fruit slips, or when the arm lets go of it
     assert info["skipped"] <= info["slips"] // env.task.max_slips_per_fruit + info["let_go"]

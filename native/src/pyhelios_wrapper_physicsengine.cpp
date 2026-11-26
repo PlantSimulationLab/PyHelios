@@ -107,6 +107,8 @@ namespace {
         params.memory_arena_megabytes = p->memory_arena_megabytes;
         params.ground_friction = p->ground_friction;
         params.ground_rolling_friction = p->ground_rolling_friction;
+        params.rupture_persistence_steps = p->rupture_persistence_steps;
+        params.broken_joint_damping_fraction = p->broken_joint_damping_fraction;
         return params;
     }
 
@@ -127,6 +129,8 @@ namespace {
         p->memory_arena_megabytes = params.memory_arena_megabytes;
         p->ground_friction = params.ground_friction;
         p->ground_rolling_friction = params.ground_rolling_friction;
+        p->rupture_persistence_steps = params.rupture_persistence_steps;
+        p->broken_joint_damping_fraction = params.broken_joint_damping_fraction;
     }
 
     PhysicsArticulation fromC(const PyHeliosPhysicsArticulation *a) {
@@ -140,7 +144,7 @@ namespace {
             for (const void *p: {static_cast<const void *>(a->parent_indices), static_cast<const void *>(a->positions), static_cast<const void *>(a->orientations), static_cast<const void *>(a->masses),
                                  static_cast<const void *>(a->inertia_diagonals), static_cast<const void *>(a->joint_types), static_cast<const void *>(a->anchors_in_parent),
                                  static_cast<const void *>(a->stiffnesses), static_cast<const void *>(a->dampings), static_cast<const void *>(a->armatures),
-                                 static_cast<const void *>(a->max_rotations)}) {
+                                 static_cast<const void *>(a->max_rotations), static_cast<const void *>(a->rupture_moments)}) {
                 requirePointer(p, "link array");
             }
         }
@@ -167,6 +171,7 @@ namespace {
             link.damping = a->dampings[i];
             link.armature = a->armatures[i];
             link.max_rotation = a->max_rotations[i];
+            link.rupture_moment = a->rupture_moments[i];
         }
         if (a->shape_count > 0) {
             for (const void *p: {static_cast<const void *>(a->shape_links), static_cast<const void *>(a->shape_types), static_cast<const void *>(a->shape_sizes), static_cast<const void *>(a->shape_positions),
@@ -440,6 +445,26 @@ extern "C" {
         });
     }
 
+    PYHELIOS_API int physicsEngineIsLinkBroken(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index, unsigned int instance) {
+        return guarded<int>("physicsEngineIsLinkBroken", 0, [&]() { return requireEngine(engine)->isLinkBroken(articulationID, link_index, instance) ? 1 : 0; });
+    }
+
+    PYHELIOS_API unsigned int physicsEngineGetBrokenLinkCount(PhysicsEngine *engine, unsigned int instance) {
+        return guarded<unsigned int>("physicsEngineGetBrokenLinkCount", 0u, [&]() { return requireEngine(engine)->getBrokenLinkCount(instance); });
+    }
+
+    PYHELIOS_API float physicsEngineGetLinkRuptureMoment(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index) {
+        return guarded<float>("physicsEngineGetLinkRuptureMoment", 0.f, [&]() { return requireEngine(engine)->getLinkRuptureMoment(articulationID, link_index); });
+    }
+
+    PYHELIOS_API void physicsEngineSetBreakageEnabled(PhysicsEngine *engine, int enabled) {
+        guardedVoid("physicsEngineSetBreakageEnabled", [&]() { requireEngine(engine)->setBreakageEnabled(enabled != 0); });
+    }
+
+    PYHELIOS_API int physicsEngineIsBreakageEnabled(PhysicsEngine *engine) {
+        return guarded<int>("physicsEngineIsBreakageEnabled", 0, [&]() { return requireEngine(engine)->isBreakageEnabled() ? 1 : 0; });
+    }
+
     PYHELIOS_API void physicsEngineGetLinkPointPosition(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index, const float *rest_point, unsigned int instance, float *position) {
         guardedVoid("physicsEngineGetLinkPointPosition", [&]() {
             fromVec3(requireEngine(engine)->getLinkPointPosition(articulationID, link_index, toVec3(rest_point, "rest_point"), instance), position, "position");
@@ -600,6 +625,7 @@ namespace {
             params.stiffness_scaled_links.assign(p->stiffness_scaled_links, p->stiffness_scaled_links + p->stiffness_scaled_link_count);
             params.stiffness_scales.assign(p->stiffness_scales, p->stiffness_scales + p->stiffness_scaled_link_count);
         }
+        params.modulus_of_rupture = p->modulus_of_rupture;
         return params;
     }
 
@@ -667,6 +693,7 @@ extern "C" {
             copyString(params.leaf_collision_shape, parameters->leaf_collision_shape, PYHELIOS_PHYSICS_NAME_CAPACITY, "leaf_collision_shape");
             parameters->rigid_internodes = params.rigid_internodes ? 1 : 0;
             parameters->rigid_leaves = params.rigid_leaves ? 1 : 0;
+            parameters->modulus_of_rupture = params.modulus_of_rupture;
         });
     }
 

@@ -456,6 +456,9 @@ class TwoArmAppleHarvest(RobotTask):
       - stem_stiffness (0.05 N m/rad: the bending stiffness of each fruit stem at its spur; 0 keeps the plant model's)
       - branch_drag_penalty (5 per meter): the reward lost as the wood a held fruit hangs from is dragged from where it was when the
         cup took hold, which a picker avoids since it damages the spur and branch
+      - modulus_of_rupture (0 Pa: wood that does not break; green apple wood is about 45-60 MPa): flexible wood breaks when its bending
+        moment passes modulus_of_rupture * pi * r^3 / 4, and snap_penalty (5) is the reward lost for each branch broken. Breaking is off
+        while the trees settle.
       - deliver_extension (0.05 m: how far out an arm may still be when it delivers a fruit), knock_off_penalty (8), drop_penalty (5)
       - max_slips_per_fruit (2: slips after which an arm gives up on a fruit and moves to the next)
       - for showing: show (False: give the harvester and the ground geometry for the Visualizer, which changes nothing simulated) and
@@ -495,6 +498,8 @@ class TwoArmAppleHarvest(RobotTask):
         self.critical_bend_mean, self.critical_bend_sd = float(c.get("critical_bend_mean", 47.4)), float(c.get("critical_bend_sd", 8.5))
         self.stem_stiffness = float(c.get("stem_stiffness", 0.05))
         self.branch_drag_penalty = float(c.get("branch_drag_penalty", 5.0))
+        self.modulus_of_rupture = float(c.get("modulus_of_rupture", 0.0))
+        self.snap_penalty = float(c.get("snap_penalty", 5.0))
         self.deliver_extension = float(c.get("deliver_extension", 0.05))
         self.knock_off_penalty = float(c.get("knock_off_penalty", 8.0))
         self.drop_penalty = float(c.get("drop_penalty", 5.0))
@@ -515,7 +520,8 @@ class TwoArmAppleHarvest(RobotTask):
             raise ValueError(f"detach forces must satisfy 0 < min <= mean <= max, got {self.min_detach}, {self.detach_mean} and {self.max_detach}")
         if not self.detach_sd >= 0:
             raise ValueError(f"config['detach_force_sd'] must not be negative, got {self.detach_sd}")
-        for name, value in (("stem_stiffness", self.stem_stiffness), ("critical_bend_sd", self.critical_bend_sd), ("branch_drag_penalty", self.branch_drag_penalty)):
+        for name, value in (("stem_stiffness", self.stem_stiffness), ("critical_bend_sd", self.critical_bend_sd), ("branch_drag_penalty", self.branch_drag_penalty),
+                            ("modulus_of_rupture", self.modulus_of_rupture), ("snap_penalty", self.snap_penalty)):
             if not value >= 0:
                 raise ValueError(f"config['{name}'] must not be negative, got {value}")
         directory = tempfile.mkdtemp(prefix="two_arm_gantry_")
@@ -555,7 +561,8 @@ class TwoArmAppleHarvest(RobotTask):
             # Joint armature: the discrete integrator is stable without it, but stiff joints on very light links (fruit stem tips welded to
             # their fruit) leave the constraint solver badly conditioned, so it needs two to three times the iterations
             settings = PlantPhysicsParameters(rigid_internodes=True, rigid_leaves=True, leaf_collisions=False, apply_joint_armature=self.joint_armature,
-                                              detachable_links=reachable, flexible_links=flexible, stiffness_scaled_links=list(scales), stiffness_scales=list(scales.values()))
+                                              detachable_links=reachable, flexible_links=flexible, stiffness_scaled_links=list(scales), stiffness_scales=list(scales.values()),
+                                              modulus_of_rupture=self.modulus_of_rupture)
             self.plant_physics_parameters.append(settings)
             return settings
 
@@ -586,8 +593,11 @@ class TwoArmAppleHarvest(RobotTask):
     def setup(self, env):
         # Let every tree settle under gravity, with the arms retracted, and start each episode from there
         for scene in env.scenes:
+            # Breaking is for what the robot does: a tree settling under its own weight from its unloaded rest shape does not break
+            scene.engine.setBreakageEnabled(False)
             scene.engine.step(self.settling_steps, 0)
             scene.engine.setResetPose(0)
+            scene.engine.setBreakageEnabled(True)
         n = env.num_envs
         self.target = {arm: np.full(n, -1, np.int64) for arm in ARMS}
         self.detached = [set() for _ in range(n)]
@@ -602,6 +612,7 @@ class TwoArmAppleHarvest(RobotTask):
         self.dropped = {arm: np.zeros(n, np.int64) for arm in ARMS}
         self.previous_extension = {arm: np.zeros(n) for arm in ARMS}
         self.knocked_off = np.zeros(n, np.int64)
+        self.previously_broken = np.zeros(n, np.int64)
         self.slips = {arm: np.zeros(n, np.int64) for arm in ARMS}
         self.seal_was_broken = {arm: np.zeros(n, bool) for arm in ARMS}
         self.was_holding = {arm: np.zeros(n, bool) for arm in ARMS}  # held its target, still on the tree, after the last step
@@ -692,6 +703,7 @@ class TwoArmAppleHarvest(RobotTask):
             self.detached_by_cup[arm][ids] = 0
             self.dropped[arm][ids] = 0
         self.knocked_off[ids] = 0
+        self.previously_broken[ids] = 0
         self.steps[ids] = 0
         self.detach_count[ids] = 0
         # A force to detach each candidate fruit, drawn for the episode
@@ -818,6 +830,10 @@ class TwoArmAppleHarvest(RobotTask):
             contact = np.minimum(self.contacts[arm].force_magnitude(excluded=["target", "fruit"]), self.stop_force)
             self.step_reward -= 0.02 * contact
         self._update_held_stems()
+        if self.modulus_of_rupture > 0:
+            broken = self.env.simulations.getBrokenLinkCountAll()
+            self.step_reward -= self.snap_penalty * (broken - self.previously_broken)
+            self.previously_broken = broken
 
     def _update_held_stems(self):
         """
@@ -896,6 +912,7 @@ class TwoArmAppleHarvest(RobotTask):
                  "knocked_off": int(self.knocked_off[c]), "slips": int(self.slips["left"][c] + self.slips["right"][c]), "skipped": len(self.skipped[c]), "let_go": int(self.let_go["left"][c] + self.let_go["right"][c]),
                  "branch_drag_mm": 1000.0 * float(np.mean(list(self.peak_drag[c].values()))) if self.peak_drag[c] else 0.0,
                  "peak_pull_n": float(np.mean(list(self.peak_pull[c].values()))) if self.peak_pull[c] else 0.0,
+                 "branches_snapped": int(self.previously_broken[c]),
                  "candidates": len(self.all_candidates[int(self.env.copy_variants[c])])} for c in ids]
 
 
