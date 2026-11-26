@@ -12,7 +12,8 @@ import pytest
 
 from pyhelios import VacuumCupParameters, PlantArticulationLinkType
 from pyhelios.robotlearning.tasks.two_arm_harvest import (ARMS, ARM_INDEX, ARM_OBSERVATION_SIZE, TwoArmAppleHarvest, TwoArmGantry, candidate_fruit, flexible_wood,
-                                                          gantry_urdf, scripted_actions, series_stiffness_scales, draw_detach_forces)
+                                                          gantry_urdf, scripted_actions, series_stiffness_scales, draw_detach_forces,
+                                                          bend_detach_factor, stem_bend_angle, stem_stiffness_scales)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -197,6 +198,47 @@ class TestGantryModel:
         assert np.all(draw_detach_forces(rng, 10, mean=20.0, sd=0.0, low=7.0, high=38.0) == 20.0)
         assert draw_detach_forces(rng, 0, mean=18.0, sd=7.0, low=7.0, high=38.0).shape == (0,)
 
+    def test_bent_stems_detach_with_less_force(self):
+        """Li et al. (2016): bend-and-pull detachment force falls from 26 N at 0 degrees to about 5 N at 30 degrees of stem bend"""
+        angles = np.array([0.0, 10.0, 20.0, 30.0, 35.0, 60.0, 120.0])
+        factors = bend_detach_factor(angles)
+        assert factors[0] == pytest.approx(1.0)
+        assert factors[1] == pytest.approx(16.04 / 26.09, rel=1e-3)
+        assert factors[3] == pytest.approx(4.94 / 26.09, rel=1e-3)
+        assert np.all(np.diff(factors) <= 1e-12) and factors[-1] == pytest.approx(factors[4]) and factors[-1] > 0.1
+        assert bend_detach_factor(-5.0) == pytest.approx(1.0)
+
+    def test_stem_bend_angle(self):
+        base = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]])
+        natural = np.array([[0.0, 0.0, 0.9], [0.0, 0.0, 0.9]])  # the fruit hangs straight down when the stem is unbent
+        fruit = np.array([[0.0, 0.0, 0.9], [0.1, 0.0, 1.0]])    # unbent, and swung out 90 degrees
+        assert stem_bend_angle(base, fruit, natural) == pytest.approx([0.0, 90.0], abs=1e-6)
+
+    def test_stem_stiffness_scales_give_the_measured_joint_stiffness(self):
+        """Each fruit stem's joints, in series, are scaled to the stem-spur joint stiffness Li et al. (2016) measured"""
+
+        class Articulation:
+            # internode 0-1; fruit 4 on a two-segment stem 2-3; fruit 6 on a one-segment stem 5
+            parents = np.array([-1, 0, 1, 2, 3, 1, 5])
+            internode, peduncle, fruit = int(PlantArticulationLinkType.INTERNODE), int(PlantArticulationLinkType.PEDUNCLE), int(PlantArticulationLinkType.FRUIT)
+            types = np.array([internode, internode, peduncle, peduncle, fruit, peduncle, fruit])
+            stiffness = np.array([0.0, 50.0, 0.2, 0.2, 10.0, 0.1, 10.0])
+
+            def getLinkParents(self):
+                return self.parents
+
+            def getLinkTypes(self):
+                return self.types
+
+            def getJoints(self):
+                children = np.arange(1, 7)
+                return self.parents[children], children, self.stiffness[children], 0.1 * self.stiffness[children]
+
+        scales = stem_stiffness_scales(Articulation(), 0.05)
+        assert set(scales) == {2, 3, 5}
+        # Two 0.2 N m/rad springs in series are 0.1; scaled by 0.5 they give 0.05. One 0.1 spring scaled by 0.5 gives 0.05.
+        assert scales[2] == pytest.approx(0.5) and scales[3] == pytest.approx(0.5) and scales[5] == pytest.approx(0.5)
+
     def test_gantry_settings_are_checked(self):
         for bad in (dict(half_width=0.02), dict(z_min=3.0), dict(reach=-0.1), dict(z_min=0.25), dict(max_speed=0.0)):
             with pytest.raises(ValueError):
@@ -216,13 +258,13 @@ class TestGantryModel:
         with pytest.raises(ValueError):
             TwoArmAppleHarvest({"max_slips_per_fruit": 0})
         for bad in ({"flexible_joint_spacing": 0}, {"episode_seconds": 0}, {"flexible_wood_length": -0.1}, {"deliver_extension": -0.01},
-                    {"detach_force_sd": -1.0}, {"detach_force_mean": 50.0}):
+                    {"detach_force_sd": -1.0}, {"detach_force_mean": 50.0}, {"stem_stiffness": -0.01}, {"critical_bend_sd": -1.0}):
             with pytest.raises(ValueError):
                 TwoArmAppleHarvest(bad)
 
 
 def arm_observations(to_target=(0.3, 0.0, 0.0), has_target=1.0, extension=0.0, gripped=0.0, carrying=0.0, contact_newtons=0.0, nearest_wood=(0.0, 0.0, 0.5),
-                     stem=(0.0, 0.0, 0.03)):
+                     stem=(0.0, 0.0, 0.03), bend_degrees=0.0):
     block = np.zeros(ARM_OBSERVATION_SIZE, np.float32)
     block[ARM_INDEX["to_target"]] = to_target
     block[ARM_INDEX["has_target"]] = has_target
@@ -232,6 +274,7 @@ def arm_observations(to_target=(0.3, 0.0, 0.0), has_target=1.0, extension=0.0, g
     block[ARM_INDEX["contact"]] = contact_newtons / 10.0
     block[ARM_INDEX["nearest_wood"]] = nearest_wood
     block[ARM_INDEX["stem"]] = stem
+    block[ARM_INDEX["stem_bend"]] = bend_degrees / 90.0
     return block
 
 
@@ -260,14 +303,39 @@ class TestScriptedController:
             return scripted_actions(observations(arm_observations((0.03, 0, 0), gripped=1.0, carrying=carrying, extension=0.7, contact_newtons=contact),
                                                  arm_observations(has_target=0.0)))[0]
         free, pressed, hard = held(0.0), held(10.0), held(35.0)
-        assert tuple(free[:4]) == (0.0, 0.0, -1.0, 1.0)
+        assert free[3] == 1.0 and free[2] < 0 and np.hypot(free[0], free[1]) > 0.1  # bend-and-pull while nothing presses on the arm
         assert tuple(pressed[:4]) == (0.0, 0.0, -0.5, 1.0)
         assert hard[3] < 0.0 and hard[2] == -1.0  # let go and back off
         # Once the fruit is off the tree, the arm carries it straight back and keeps holding it
         assert tuple(held(35.0, carrying=1.0)[:4]) == (0.0, 0.0, -1.0, 1.0)
 
+    def test_held_fruit_is_bent_off_its_stem_then_pulled(self):
+        """Bend-and-pull: the arm pulls at an angle to the stem until it is bent 40 degrees, then along the bent stem"""
+        def held(stem, bend=0.0, carrying=0.0):
+            return scripted_actions(observations(arm_observations((0.03, 0, 0), gripped=1.0, carrying=carrying, extension=0.7, stem=stem, bend_degrees=bend),
+                                                 arm_observations(has_target=0.0)))[0]
+
+        def direction(a):
+            # the arm's velocity in world (x, y, z) from its (y, z, extension) action
+            v = np.array([a[2], a[0], a[1]])
+            return v / np.linalg.norm(v)
+
+        # Stem pointing straight back into the tree (wood behind the fruit, along +x): pulling straight back would not bend it, so the
+        # arm also moves the fruit down, 35 degrees off the pull along the stem
+        into_tree = held((0.03, 0.0, 0.0))
+        d = direction(into_tree)
+        assert np.degrees(np.arccos(np.dot(d, [-1.0, 0.0, 0.0]))) == pytest.approx(35.0, abs=1.0) and d[2] < 0
+        # Fruit hanging from wood above it: pulling back bends the stem already, and the pull is 35 degrees off straight down toward the plane
+        hanging = direction(held((0.0, 0.0, 0.03)))
+        assert np.degrees(np.arccos(np.dot(hanging, [0.0, 0.0, -1.0]))) == pytest.approx(35.0, abs=1.0) and hanging[0] < 0
+        # Once the stem is bent 40 degrees, the pull is along the stem, away from the wood
+        bent = direction(held((0.03, 0.0, 0.0), bend=45.0))
+        assert np.allclose(bent, [-1.0, 0.0, 0.0], atol=1e-6)
+        # A picked fruit is carried straight back
+        assert tuple(held((0.03, 0.0, 0.0), carrying=1.0)[:3]) == (0.0, 0.0, -1.0)
+
     def test_holding_pulls_back_and_no_target_retracts(self):
-        actions = scripted_actions(observations(arm_observations((0.03, 0, 0), gripped=1.0), arm_observations(has_target=0.0)))
+        actions = scripted_actions(observations(arm_observations((0.03, 0, 0), gripped=1.0, carrying=1.0), arm_observations(has_target=0.0)))
         assert tuple(actions[0, :3]) == (0.0, 0.0, -1.0)
         assert tuple(actions[0, 4:7]) == (0.0, 0.0, -1.0)
 
@@ -318,11 +386,22 @@ def test_screening_finds_the_task_candidates(env):
 @pytest.mark.native_only
 @pytest.mark.slow
 def test_scaled_branch_joints_are_as_compliant_as_the_internodes_they_carry(env):
-    """Kept wood joints carry the series stiffness of the welded internodes beyond them; peduncles keep their own"""
+    """Kept wood joints carry the series stiffness of the welded internodes beyond them; fruit stems get the measured stiffness"""
     task = env.task
     settings = task.plant_physics_parameters[0]
-    assert settings.stiffness_scaled_links and set(settings.stiffness_scaled_links) <= set(settings.flexible_links)
-    assert all(0 < s <= 1 for s in settings.stiffness_scales) and min(settings.stiffness_scales) < 0.5
+    scales = dict(zip(settings.stiffness_scaled_links, settings.stiffness_scales))
+    wood = {link: s for link, s in scales.items() if link in set(settings.flexible_links)}
+    assert wood and all(0 < s <= 1 for s in wood.values()) and min(wood.values()) < 0.5
+    # Every fruit stem is scaled to the measured 0.05 N m/rad at its spur
+    articulation = task.plant.articulations[0]
+    types, parents = articulation.getLinkTypes(), articulation.getLinkParents()
+    _, children, stiffness, _ = articulation.getJoints()
+    K = dict(zip(children.tolist(), stiffness.tolist()))
+    stems = [link for link in range(len(types)) if types[link] == PlantArticulationLinkType.PEDUNCLE]
+    assert stems and set(stems) <= set(scales)
+    for fruit in task.all_candidates[0]:
+        stem = int(parents[fruit])
+        assert types[stem] == PlantArticulationLinkType.PEDUNCLE and K[stem] * scales[stem] == pytest.approx(task.stem_stiffness, rel=1e-4)
 
 
 @pytest.mark.native_only
@@ -344,7 +423,8 @@ def test_scripted_controller_picks_fruit(env):
     rates, total = evaluate(env, scripted_actions, 1, records)
     info = records[0][1]
     assert total == 1 and info["outcome"] in ("timeout", "collision")
-    assert set(info) >= {"picks", "picks_left", "picks_right", "detached", "dropped", "knocked_off", "slips", "let_go", "skipped", "candidates"}
+    assert set(info) >= {"picks", "picks_left", "picks_right", "detached", "dropped", "knocked_off", "slips", "let_go", "skipped", "candidates", "branch_drag_mm", "peak_pull_n"}
+    assert info["branch_drag_mm"] >= 0 and info["peak_pull_n"] > 0
     # A fruit is skipped after max_slips_per_fruit slips, or when the arm lets go of it
     assert info["skipped"] <= info["slips"] // env.task.max_slips_per_fruit + info["let_go"]
     assert info["picks"] == info["picks_left"] + info["picks_right"]

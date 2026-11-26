@@ -15,9 +15,10 @@ left on the tree for the rest of the episode; letting go costs nothing but the t
 Actions (8): for each arm (left, then right), velocities along the row, up and along the extension as fractions of max_speed,
 and a grip value (positive: seal the cup on the target when it can; otherwise let go).
 
-Observations (35): for each arm (left, then right), the target fruit from the cup's mouth (3); the wood the target hangs from, from
+Observations (37): for each arm (left, then right), the target fruit from the cup's mouth (3); the wood the target hangs from, from
 the target, where it is now (3); whether it has a target (1); its three joint positions (3); whether its cup holds the target (1);
-whether it is carrying a picked fruit back (1); the seal's load as a fraction of what breaks it (1); the contact force of the arm
+whether it is carrying a picked fruit back (1); the seal's load as a fraction of what breaks it (1); how far the held fruit's stem is
+bent from its natural direction, in units of 90 degrees (1); the contact force of the arm
 on the wood in units of 10 N (1); the offset from the cup's mouth to the nearest wood, where it is now (3). Then the fraction of the
 episode elapsed (1).
 
@@ -25,8 +26,11 @@ The wood of the trees is rigid except, behind each fruit the arms can reach, the
 flexible_wood_length (0.6 m), so that a branch bends as its fruit is pulled; plant joints get armature, which keeps the constraint
 solver well conditioned. The force to detach each fruit is drawn for each episode from a normal distribution (18 +/- 7 N, kept
 within 7-38 N), after straight-pull measurements on apple stems: 16.3 +/- 7.5 N over Gala, Golden Delicious and Red Delicious
-(Michigan State), 19.9-24.8 N (Penn State), and a median of 15 N over 7-38 N for robotic picks in the field. Fallen fruit come to
-rest on the ground (sliding and rolling friction).
+(Michigan State), 19.9-24.8 N (Penn State), and a median of 15 N over 7-38 N for robotic picks in the field. That is the force of a
+straight pull. A fruit whose stem is bent from its natural direction while it is held comes off with less (bend_detach_factor(), after
+Li et al. 2016: about 60% at 10 degrees, 19% at 30 degrees), and bending alone detaches it past a critical angle drawn for each fruit
+(47 +/- 9 degrees). Each fruit stem bends at its spur like a spring of 0.05 N m/rad, as measured for Gala. Fallen fruit come to rest
+on the ground (sliding and rolling friction).
 """
 
 import shutil
@@ -47,8 +51,8 @@ from ..actions import JointVelocityAction, GripAction
 
 ARMS = ("left", "right")
 #: Observations of each arm, in order, and their sizes
-ARM_OBSERVATIONS = (("to_target", 3), ("stem", 3), ("has_target", 1), ("joints", 3), ("gripped", 1), ("carrying", 1), ("seal_load", 1), ("contact", 1),
-                    ("nearest_wood", 3))
+ARM_OBSERVATIONS = (("to_target", 3), ("stem", 3), ("has_target", 1), ("joints", 3), ("gripped", 1), ("carrying", 1), ("seal_load", 1), ("stem_bend", 1),
+                    ("contact", 1), ("nearest_wood", 3))
 ARM_OBSERVATION_SIZE = sum(n for _, n in ARM_OBSERVATIONS)
 #: Index of each arm observation in an arm's block of observations
 ARM_INDEX = {}
@@ -233,6 +237,55 @@ def series_stiffness_scales(articulation, fruit_links, length: float, flexible) 
     return {link: float(np.mean(values)) for link, values in sorted(per_link.items())}
 
 
+def bend_detach_factor(bend_degrees) -> np.ndarray:
+    """
+    The share of a straight pull's detach force that detaches a fruit whose stem is bent this many degrees from its natural direction.
+    From the bend-and-pull measurements of Li et al. (2016, Gala; Comput. Electron. Agric. 127:633-640), the mean of their fits along
+    and against the stem's growth direction, F = 0.015 b^2 - 1.155 b + 26.09 N, made relative to its value at 0 degrees. They measured
+    10 to 30 degrees; beyond 35 degrees, where the fit turns up again, the factor is held at its value there (0.155). Bu et al. (2021)
+    found a horizontal pull detaching a hanging fruit at 29% of the force of a vertical one, in line with this.
+    """
+    b = np.clip(np.asarray(bend_degrees, np.float64), 0.0, 35.0)
+    return (0.015 * b * b - 1.155 * b + 26.09) / 26.09
+
+
+def stem_bend_angle(base, fruit, natural) -> np.ndarray:
+    """
+    Degrees between each fruit's stem now (base to fruit) and where it would be unbent (base to natural, the fruit's rest position carried
+    along by the wood it hangs from), for points of shape (n, 3)
+    """
+    now = np.asarray(fruit, np.float64) - np.asarray(base, np.float64)
+    unbent = np.asarray(natural, np.float64) - np.asarray(base, np.float64)
+    cos = np.sum(now * unbent, axis=-1) / np.maximum(np.linalg.norm(now, axis=-1) * np.linalg.norm(unbent, axis=-1), 1e-12)
+    return np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
+
+
+def stem_stiffness_scales(articulation, stiffness: float) -> dict:
+    """
+    For the joints of each fruit's stem (its peduncle links, back from the fruit), the factor that gives them, in series, a bending
+    stiffness of stiffness N m/rad at the spur. Li et al. (2016) measured the stem-spur joint of Gala apples as a linear spring: the
+    fruit came off at 37-43 mN m after 45-50 degrees of bend, about 0.05 N m/rad.
+    """
+    parents = articulation.getLinkParents()
+    types = articulation.getLinkTypes()
+    _, children, joint_stiffness, _ = articulation.getJoints()
+    K = dict(zip((int(c) for c in children), (float(k) for k in joint_stiffness)))
+    fruit, peduncle = int(PlantArticulationLinkType.FRUIT), int(PlantArticulationLinkType.PEDUNCLE)
+    scales = {}
+    for link in np.flatnonzero(types == fruit):
+        stem = []
+        parent = int(parents[link])
+        while parent >= 0 and types[parent] == peduncle:
+            stem.append(parent)
+            parent = int(parents[parent])
+        if stem:
+            # sum over the stem of 1 / (s K_i) = 1 / stiffness, with the same factor s on every joint
+            factor = stiffness * sum(1.0 / K[j] for j in stem)
+            for j in stem:
+                scales[j] = factor
+    return scales
+
+
 def draw_detach_forces(rng: np.random.Generator, count: int, mean: float, sd: float, low: float, high: float) -> np.ndarray:
     """count forces from a normal distribution kept within [low, high] (values outside it are drawn again)"""
     forces = rng.normal(mean, sd, count) if sd > 0 else np.full(count, float(mean))
@@ -397,7 +450,12 @@ class TwoArmAppleHarvest(RobotTask):
       - joint_armature (True: give the plant's joints armature, which the constraint solver needs to converge quickly)
       - settling_physics_steps (5000), protective_stop_force (50 N)
       - detach_force_mean (18 N), detach_force_sd (7 N), min_detach_force (7 N), max_detach_force (38 N): the normal distribution each
-        fruit's detach force is drawn from every episode, kept within the bounds
+        fruit's detach force for a straight pull is drawn from every episode, kept within the bounds
+      - bend_detachment (True: a held fruit's detach force falls as its stem bends, see bend_detach_factor()), critical_bend_mean (47.4
+        degrees) and critical_bend_sd (8.5 degrees): the stem bend at which a held fruit comes off by bending alone, drawn for each fruit
+      - stem_stiffness (0.05 N m/rad: the bending stiffness of each fruit stem at its spur; 0 keeps the plant model's)
+      - branch_drag_penalty (5 per meter): the reward lost as the wood a held fruit hangs from is dragged from where it was when the
+        cup took hold, which a picker avoids since it damages the spur and branch
       - deliver_extension (0.05 m: how far out an arm may still be when it delivers a fruit), knock_off_penalty (8), drop_penalty (5)
       - max_slips_per_fruit (2: slips after which an arm gives up on a fruit and moves to the next)
       - for showing: show (False: give the harvester and the ground geometry for the Visualizer, which changes nothing simulated) and
@@ -433,6 +491,10 @@ class TwoArmAppleHarvest(RobotTask):
         self.stop_force = float(c.get("protective_stop_force", 50.0))
         self.min_detach, self.max_detach = float(c.get("min_detach_force", 7.0)), float(c.get("max_detach_force", 38.0))
         self.detach_mean, self.detach_sd = float(c.get("detach_force_mean", 18.0)), float(c.get("detach_force_sd", 7.0))
+        self.bend_detachment = bool(c.get("bend_detachment", True))
+        self.critical_bend_mean, self.critical_bend_sd = float(c.get("critical_bend_mean", 47.4)), float(c.get("critical_bend_sd", 8.5))
+        self.stem_stiffness = float(c.get("stem_stiffness", 0.05))
+        self.branch_drag_penalty = float(c.get("branch_drag_penalty", 5.0))
         self.deliver_extension = float(c.get("deliver_extension", 0.05))
         self.knock_off_penalty = float(c.get("knock_off_penalty", 8.0))
         self.drop_penalty = float(c.get("drop_penalty", 5.0))
@@ -453,6 +515,9 @@ class TwoArmAppleHarvest(RobotTask):
             raise ValueError(f"detach forces must satisfy 0 < min <= mean <= max, got {self.min_detach}, {self.detach_mean} and {self.max_detach}")
         if not self.detach_sd >= 0:
             raise ValueError(f"config['detach_force_sd'] must not be negative, got {self.detach_sd}")
+        for name, value in (("stem_stiffness", self.stem_stiffness), ("critical_bend_sd", self.critical_bend_sd), ("branch_drag_penalty", self.branch_drag_penalty)):
+            if not value >= 0:
+                raise ValueError(f"config['{name}'] must not be negative, got {value}")
         directory = tempfile.mkdtemp(prefix="two_arm_gantry_")
         weakref.finalize(self, shutil.rmtree, directory, ignore_errors=True)
         self.urdf = Path(directory) / "two_arm_gantry.urdf"
@@ -485,6 +550,8 @@ class TwoArmAppleHarvest(RobotTask):
                 flexible = []
             self.flexible_links.append(flexible)
             scales = series_stiffness_scales(articulation, reachable, self.flexible_length, flexible) if self.flexible_length > 0 else {}
+            if self.stem_stiffness > 0:
+                scales.update(stem_stiffness_scales(articulation, self.stem_stiffness))
             # Joint armature: the discrete integrator is stable without it, but stiff joints on very light links (fruit stem tips welded to
             # their fruit) leave the constraint solver badly conditioned, so it needs two to three times the iterations
             settings = PlantPhysicsParameters(rigid_internodes=True, rigid_leaves=True, leaf_collisions=False, apply_joint_armature=self.joint_armature,
@@ -545,6 +612,15 @@ class TwoArmAppleHarvest(RobotTask):
         self.fallback_link = np.array([self.all_candidates[int(v)][0] for v in env.copy_variants], np.int64)
         # The internode each candidate fruit hangs from, per variant
         self.bearing = [{int(link): int(self.plant.articulations[v].findBearingInternode(int(link))) for link in self.all_candidates[v]} for v in range(env.variant_count)]
+        self.rest_positions = [self.plant.articulations[v].getLinkPositions() for v in range(env.variant_count)]
+        self.base_detach_force = [dict() for _ in range(n)]  # the straight-pull detach force of each candidate fruit, drawn each episode
+        self.critical_bend = [dict() for _ in range(n)]
+        self.bend_adjusted = [dict() for _ in range(n)]  # fruit whose detach force is lowered for a bent stem, and the force set
+        self.current_bend = {arm: np.zeros(n) for arm in ARMS}  # degrees the held fruit's stem is bent
+        self.grip_wood = [dict() for _ in range(n)]  # where the wood each held fruit hangs from was when the cup took hold
+        self.peak_drag = [dict() for _ in range(n)]  # farthest that wood was dragged from there while the fruit was held
+        self.peak_pull = [dict() for _ in range(n)]  # largest load on each held fruit's stem: what the cup, the fruit and the spur bear
+        self.previous_drag = {arm: np.zeros(n) for arm in ARMS}
         for v, bearing in enumerate(self.bearing):
             orphans = [link for link, internode in bearing.items() if internode < 0]
             if orphans:
@@ -628,7 +704,19 @@ class TwoArmAppleHarvest(RobotTask):
             copies += [copy] * len(fruit)
             links += fruit
         if copies:
-            self.plant.set_detach_force(copies, links, draw_detach_forces(rng, len(copies), self.detach_mean, self.detach_sd, self.min_detach, self.max_detach))
+            forces = draw_detach_forces(rng, len(copies), self.detach_mean, self.detach_sd, self.min_detach, self.max_detach)
+            # The bends at which fruit come off by bending alone, within the range Li et al. (2016) observed
+            bends = np.clip(rng.normal(self.critical_bend_mean, self.critical_bend_sd, len(copies)), 30.5, 70.9)
+            self.plant.set_detach_force(copies, links, forces)
+            for copy in ids:
+                self.base_detach_force[copy], self.critical_bend[copy], self.bend_adjusted[copy] = {}, {}, {}
+                self.grip_wood[copy], self.peak_drag[copy], self.peak_pull[copy] = {}, {}, {}
+            for arm in ARMS:
+                self.current_bend[arm][ids] = 0.0
+                self.previous_drag[arm][ids] = 0.0
+            for copy, link, force, bend in zip(copies, links, forces, bends):
+                self.base_detach_force[copy][int(link)] = float(force)
+                self.critical_bend[copy][int(link)] = float(bend)
         # The arms start at random places in their slices, retracted
         g = self.gantry
         joints = self.robot.joint_positions()[ids]
@@ -718,6 +806,9 @@ class TwoArmAppleHarvest(RobotTask):
             load = np.where(has_target & ~carrying, self.plant.load(self._target_rows(arm)), 0.0)
             pulling = has_target & held & ~carrying
             self.step_reward[pulling] += 3.0 * (load[pulling] - self.previous_load[arm][pulling]) / self.max_detach
+            for copy in np.flatnonzero(pulling):
+                link = int(self.target[arm][copy])
+                self.peak_pull[copy][link] = max(self.peak_pull[copy].get(link, 0.0), float(load[copy]))
             returning = held & carrying
             self.step_reward[returning] += 1.0 * (self.previous_extension[arm][returning] - extension[returning])
             self.previous_distance[arm] = distance
@@ -726,6 +817,53 @@ class TwoArmAppleHarvest(RobotTask):
             self.was_holding[arm] = self.cups[arm].gripped() & ~carrying & (self.target[arm] >= 0)
             contact = np.minimum(self.contacts[arm].force_magnitude(excluded=["target", "fruit"]), self.stop_force)
             self.step_reward -= 0.02 * contact
+        self._update_held_stems()
+
+    def _update_held_stems(self):
+        """
+        For each held fruit: how far its stem is bent, and how far the wood it hangs from has been dragged since the cup took hold (which
+        costs reward). With bend_detachment, set each held fruit's detach force for its bend, and restore those no longer held.
+        """
+        env = self.env
+        wanted = {}
+        for arm in ARMS:
+            held = self.cups[arm].gripped() & ~self.carrying[arm] & (self.target[arm] >= 0)
+            bend_now = np.zeros(env.num_envs)
+            drag_now = np.zeros(env.num_envs)
+            for copy in np.flatnonzero(held):
+                link, variant, instance = int(self.target[arm][copy]), int(env.copy_variants[copy]), int(env.copy_instances[copy])
+                engine, articulation = env.scenes[variant].engine, self.plant.articulation_ids[variant]
+                bearing = self.bearing[variant][link]
+                rest = self.rest_positions[variant][link]
+                natural = engine.getLinkPointPosition(articulation, bearing, vec3(float(rest[0]), float(rest[1]), float(rest[2])), instance).to_list()
+                base = np.array(engine.getLinkPosition(articulation, bearing, instance).to_list())
+                fruit = engine.getLinkPosition(articulation, link, instance).to_list()
+                bend = float(stem_bend_angle([base], [fruit], [natural])[0])
+                bend_now[copy] = bend
+                gripped_at = self.grip_wood[copy].setdefault(link, base)
+                drag_now[copy] = float(np.linalg.norm(base - gripped_at))
+                self.peak_drag[copy][link] = max(self.peak_drag[copy].get(link, 0.0), drag_now[copy])
+                # Past its critical bend the fruit comes off by bending alone: a token force lets its weight detach it
+                force = 1e-3 if bend >= self.critical_bend[copy][link] else self.base_detach_force[copy][link] * float(bend_detach_factor(bend))
+                wanted[(int(copy), link)] = force
+            # Dragging the wood further costs reward; letting it spring back does not earn it back
+            self.step_reward -= self.branch_drag_penalty * np.maximum(drag_now - self.previous_drag[arm], 0.0)
+            self.previous_drag[arm] = drag_now
+            self.current_bend[arm] = bend_now
+        if not self.bend_detachment:
+            return
+        copies, links, forces = [], [], []
+        for copy in range(env.num_envs):
+            for link in list(self.bend_adjusted[copy]):
+                if (copy, link) not in wanted:
+                    copies.append(copy), links.append(link), forces.append(self.base_detach_force[copy][link])
+                    del self.bend_adjusted[copy][link]
+        for (copy, link), force in wanted.items():
+            if self.bend_adjusted[copy].get(link) != force:
+                copies.append(copy), links.append(link), forces.append(force)
+                self.bend_adjusted[copy][link] = force
+        if copies:
+            self.plant.set_detach_force(copies, links, forces)
 
     def observe(self):
         observation = {}
@@ -739,6 +877,7 @@ class TwoArmAppleHarvest(RobotTask):
             observation[f"{arm}_gripped"] = cup.gripped().astype(np.float32)
             observation[f"{arm}_carrying"] = self.carrying[arm].astype(np.float32)
             observation[f"{arm}_seal_load"] = cup.seal_load()
+            observation[f"{arm}_stem_bend"] = self.current_bend[arm] / 90.0
             observation[f"{arm}_contact"] = self.contacts[arm].force_magnitude(excluded=["target", "fruit"]) / 10.0
             observation[f"{arm}_nearest_wood"] = self.nearest_wood.offset(point)
         observation["elapsed"] = self.steps / float(self.max_steps)
@@ -755,17 +894,22 @@ class TwoArmAppleHarvest(RobotTask):
                  "detached": int(self.detached_by_cup["left"][c] + self.detached_by_cup["right"][c]),
                  "dropped": int(self.dropped["left"][c] + self.dropped["right"][c]),
                  "knocked_off": int(self.knocked_off[c]), "slips": int(self.slips["left"][c] + self.slips["right"][c]), "skipped": len(self.skipped[c]), "let_go": int(self.let_go["left"][c] + self.let_go["right"][c]),
+                 "branch_drag_mm": 1000.0 * float(np.mean(list(self.peak_drag[c].values()))) if self.peak_drag[c] else 0.0,
+                 "peak_pull_n": float(np.mean(list(self.peak_pull[c].values()))) if self.peak_pull[c] else 0.0,
                  "candidates": len(self.all_candidates[int(self.env.copy_variants[c])])} for c in ids]
 
 
 def scripted_actions(observations: np.ndarray, seat: float = 0.03, standoff: float = 0.15, safe_extension: float = 0.35, pressed_newtons: float = 5.0,
-                     give_up_newtons: float = 30.0) -> np.ndarray:
+                     give_up_newtons: float = 30.0, bend_pull_degrees: float = 35.0, bend_until_degrees: float = 40.0) -> np.ndarray:
     """
     A scripted controller for each arm: line the cup up with its target in the plane, held back from it, then extend until the lip
-    seals, and once the fruit is held pull straight back, until it comes off and on back to the plane, where it is delivered. A branch
+    seals, and once the fruit is held bend it off its stem: pull at bend_pull_degrees to the stem, away from the wood it hangs from,
+    until the stem is bent bend_until_degrees, then pull along the bent stem, as a picker bends and pulls (a bent stem detaches with a
+    fraction of the force a straight pull needs, and drags the branch less). The pull leans toward the plane when that bends the stem,
+    and otherwise downward. Once the fruit comes off, the arm carries it back to the plane, where it is delivered. A branch
     that follows its fruit can press on the arm and take the pull off the stem; while the arm feels more than pressed_newtons on the
     wood, it pulls back at half speed, and above give_up_newtons it lets go of the fruit, which leaves it on the tree, rather than
-    reach the protective stop. (Moving the fruit across to bend its stem off would sweep the arm through the canopy.) An arm moves in the plane only while it is retracted past the canopy
+    reach the protective stop. An arm moves in the plane, other than to bend a held fruit's stem, only while it is retracted past the canopy
     (extension below safe_extension) or already lined up, so that it never sweeps through the branches. With no target, it retracts.
     """
     observations = np.asarray(observations, np.float32)
@@ -791,8 +935,27 @@ def scripted_actions(observations: np.ndarray, seat: float = 0.03, standoff: flo
         sweep = (off_line > 0.02) & (extension > safe_extension)
         a[sweep, :2] = 0.0
         a[sweep, 2] = -1.0
+        # Holding a fruit still on the tree: bend-and-pull, in world (x, y, z), mapped to the arm's (y, z, extension) velocities
+        holding = gripped & ~carrying
+        stem = block[:, ARM_INDEX["stem"]].astype(np.float64)  # from the fruit to the wood it hangs from
+        bend = 90.0 * block[:, ARM_INDEX["stem_bend"]][:, 0]
+        away = -stem / np.maximum(np.linalg.norm(stem, axis=1, keepdims=True), 1e-9)
+        lean = np.zeros_like(away)
+        for preferred in (np.array([-1.0, 0.0, 0.0]), np.array([0.0, 0.0, -1.0])):
+            across = preferred - np.sum(preferred * away, axis=1, keepdims=True) * away
+            size = np.linalg.norm(across, axis=1, keepdims=True)
+            use = (np.linalg.norm(lean, axis=1, keepdims=True) == 0) & (size > 0.3)
+            lean = np.where(use, across / np.maximum(size, 1e-9), lean)
+        angle = np.radians(np.where(bend < bend_until_degrees, bend_pull_degrees, 0.0))[:, None]
+        pull = np.cos(angle) * away + np.sin(angle) * lean
+        pull = np.where(np.linalg.norm(stem, axis=1, keepdims=True) > 0, pull, np.array([[-1.0, 0.0, 0.0]]))
         a[gripped, :2] = 0.0
         a[gripped, 2] = -1.0
+        a[holding, 0] = pull[holding, 1]
+        a[holding, 1] = pull[holding, 2]
+        a[holding, 2] = pull[holding, 0]
+        # Wood pressing on the arm: no bending across, a slow pull straight back
+        a[pressed, :2] = 0.0
         a[pressed, 2] = -0.5
         a[hard, 2] = -1.0
         a[~has_target, :3] = 0.0
