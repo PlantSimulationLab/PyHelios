@@ -456,9 +456,9 @@ class TwoArmAppleHarvest(RobotTask):
       - stem_stiffness (0.05 N m/rad: the bending stiffness of each fruit stem at its spur; 0 keeps the plant model's)
       - branch_drag_penalty (5 per meter): the reward lost as the wood a held fruit hangs from is dragged from where it was when the
         cup took hold, which a picker avoids since it damages the spur and branch
-      - modulus_of_rupture (0 Pa: wood that does not break; green apple wood is about 45-60 MPa): flexible wood breaks when its bending
-        moment passes modulus_of_rupture * pi * r^3 / 4, and snap_penalty (5) is the reward lost for each branch broken. Breaking is off
-        while the trees settle.
+      - modulus_of_rupture (50 MPa, green wood; 0 for wood that does not break): flexible wood breaks when its bending moment passes
+        modulus_of_rupture * pi * r^3 / 4, and snap_penalty (5) is the reward lost for each branch broken. Breaking is off while the trees
+        settle. The trees carry their crop at up to 60% of this; a 6 N sideways pull on a fruit loads its nearest wood to 60-95% of it.
       - deliver_extension (0.05 m: how far out an arm may still be when it delivers a fruit), knock_off_penalty (8), drop_penalty (5)
       - max_slips_per_fruit (2: slips after which an arm gives up on a fruit and moves to the next)
       - for showing: show (False: give the harvester and the ground geometry for the Visualizer, which changes nothing simulated) and
@@ -498,7 +498,7 @@ class TwoArmAppleHarvest(RobotTask):
         self.critical_bend_mean, self.critical_bend_sd = float(c.get("critical_bend_mean", 47.4)), float(c.get("critical_bend_sd", 8.5))
         self.stem_stiffness = float(c.get("stem_stiffness", 0.05))
         self.branch_drag_penalty = float(c.get("branch_drag_penalty", 5.0))
-        self.modulus_of_rupture = float(c.get("modulus_of_rupture", 0.0))
+        self.modulus_of_rupture = float(c.get("modulus_of_rupture", 50e6))
         self.snap_penalty = float(c.get("snap_penalty", 5.0))
         self.deliver_extension = float(c.get("deliver_extension", 0.05))
         self.knock_off_penalty = float(c.get("knock_off_penalty", 8.0))

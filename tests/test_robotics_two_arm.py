@@ -252,6 +252,7 @@ class TestGantryModel:
         task = TwoArmAppleHarvest({"episode_seconds": 12})
         assert task.max_steps == 300 and task.urdf.exists()
         assert (task.min_detach, task.max_detach, task.detach_mean, task.detach_sd) == (7.0, 38.0, 18.0, 7.0)
+        assert task.modulus_of_rupture == 50e6
         assert task.physics.ground_friction > 0 and task.physics.ground_rolling_friction > 0
         with pytest.raises(ValueError):
             TwoArmAppleHarvest({"show_leaves": True})
@@ -425,7 +426,7 @@ def test_scripted_controller_picks_fruit(env):
     info = records[0][1]
     assert total == 1 and info["outcome"] in ("timeout", "collision")
     assert set(info) >= {"picks", "picks_left", "picks_right", "detached", "dropped", "knocked_off", "slips", "let_go", "skipped", "candidates", "branch_drag_mm", "peak_pull_n", "branches_snapped"}
-    assert info["branches_snapped"] == 0  # the wood does not break by default
+    assert info["branches_snapped"] >= 0
     assert info["branch_drag_mm"] >= 0 and info["peak_pull_n"] > 0
     # A fruit is skipped after max_slips_per_fruit slips, or when the arm lets go of it
     assert info["skipped"] <= info["slips"] // env.task.max_slips_per_fruit + info["let_go"]
