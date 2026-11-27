@@ -67,7 +67,9 @@ def screen_seeds(seeds, count, processes, label):
                     if report["usable"]:
                         usable.append(report["seed"])
                     else:
-                        reason = "no fruit in reach" if not (report["candidates"]["left"] or report["candidates"]["right"]) else f"{len(report['links_in_bin'])} links start inside the bin"
+                        reason = ("no fruit in reach" if not (report["candidates"]["left"] or report["candidates"]["right"])
+                                  else f"{len(report['links_below_ground'])} links start below the ground" if report["links_below_ground"]
+                                  else f"{len(report['links_in_bin'])} links start inside the bin")
                         print(f"{label} tree {report['seed']} skipped: {reason}", flush=True)
                 if len(usable) >= count:
                     break

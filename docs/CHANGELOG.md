@@ -36,6 +36,8 @@
 - Added the `two_arm_apple_harvest` task (`pyhelios.robotlearning.tasks.two_arm_harvest`): a gantry with two suction arms that picks as many apples as it can from a fruiting wall and delivers them to a bin
 - `make_vec_env()` finds the tasks shipped in `pyhelios.robotlearning.tasks` by name without their module being imported first
 - Added a `live` option to `NearestOrgan`, which finds the nearest organ where the plant is now rather than in its rest shape
+- Added a `ground_clipping` option to `Scene.add_plant_from_library()`, which prunes shoots that grow below a given height
+- Fixed `two_arm_apple_harvest` trees whose hanging shoots grew through the ground, which could make the simulation diverge on its first step
 
 # [v0.1.42] 2026-11-14
 

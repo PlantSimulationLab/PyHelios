@@ -376,10 +376,22 @@ def add_bin(scene, gantry: TwoArmGantry) -> None:
         scene.engine.addKinematicBox(center, size, color)
 
 
+#: Height (m) the trees may not grow below, just above the ground: hanging shoots that reach it are pruned as the tree grows, as a grower
+#: would, rather than left for the ground to strike on the first step
+GROUND_CLIPPING = 0.02
+
+
+def links_below_ground(articulation, clearance: float = 0.01) -> list:
+    """The links of a plant articulation that start within clearance of the ground plane or below it, in its grown shape. The ground
+    would strike them on the first step and the simulation diverge. The root, which stands on the ground fixed to the world, is not counted."""
+    positions, radii, parents = articulation.getLinkPositions(), articulation.getLinkRadii(), articulation.getLinkParents()
+    return np.flatnonzero((positions[:, 2] - radii < clearance) & (parents >= 0)).tolist()
+
+
 def screen_tree(seed: int, gantry: Optional[TwoArmGantry] = None, plant_age: float = 2114.0) -> dict:
     """
     Grow a tree as the task does, without simulating it, and report whether it can be used: the candidate fruit of each arm, and the
-    plant links that start inside the bin (which its kinematic boxes would push). Takes seconds rather than the minutes of building
+    plant links that start inside the bin (which its kinematic boxes would push) or below the ground. Takes seconds rather than the minutes of building
     and settling a simulation, so seeds can be screened before training.
     """
     from ...Context import Context
@@ -392,6 +404,7 @@ def screen_tree(seed: int, gantry: Optional[TwoArmGantry] = None, plant_age: flo
     try:
         context.seedRandomGenerator(int(seed))
         plants = PlantArchitecture(context)
+        plants.enableGroundClipping(GROUND_CLIPPING)
         plants.loadPlantModelFromLibrary("apple_fruitingwall")
         plant_id = plants.buildPlantInstanceFromLibrary(vec3(0, 0, 0), plant_age)
         plants.removePlantLeaves(plant_id)
@@ -405,8 +418,9 @@ def screen_tree(seed: int, gantry: Optional[TwoArmGantry] = None, plant_age: flo
             c, h = np.array(center.to_list()), 0.5 * np.array(size.to_list())
             inside = np.all(np.abs(positions - c) <= h + radii[:, None], axis=1)
             in_bin.update(np.flatnonzero(inside).tolist())
+        below = links_below_ground(articulation)
         return {"seed": int(seed), "candidates": {arm: list(map(int, v)) for arm, v in candidates.items()}, "links_in_bin": sorted(in_bin),
-                "usable": bool(candidates["left"] or candidates["right"]) and not in_bin}
+                "links_below_ground": below, "usable": bool(candidates["left"] or candidates["right"]) and not in_bin and not below}
     finally:
         context.__exit__(None, None, None)
 
@@ -421,6 +435,7 @@ def add_leaves_to_draw(scene, plant, variant, age):
     context = scene.context
     context.seedRandomGenerator(int(variant))
     copy = PlantArchitecture(context)
+    copy.enableGroundClipping(GROUND_CLIPPING)
     copy.loadPlantModelFromLibrary("apple_fruitingwall")
     copy_id = copy.buildPlantInstanceFromLibrary(vec3(0, 0, 0), age)
     simulated = plant.plantarchitectures[-1].getPlantInternodeLengths(plant.plant_ids[-1])
@@ -569,7 +584,7 @@ class TwoArmAppleHarvest(RobotTask):
 
         plant_physics = FruitHarvestTask.plantArticulationParameters(harvest_settings)
         self.plant = scene.add_plant_from_library("apple_fruitingwall", age=self.plant_age, seed=variant, physics=physics, leaves=self.leaves,
-                                                  plant_physics=plant_physics)
+                                                  plant_physics=plant_physics, ground_clipping=GROUND_CLIPPING)
         servos = [(f"{arm}_{axis}",) + SERVOS[axis] for arm in ARMS for axis in "yzx"]
         self.robot = scene.add_robot(str(self.urdf), name="robot", base=vec3(gantry.plane_x, 0, 0), servos=servos)
         self.cups = {arm: self.robot.add(VacuumCup(f"{arm}_tool", CUP_FACE, vec3(1, 0, 0), self.cup_parameters)) for arm in ARMS}
@@ -593,6 +608,11 @@ class TwoArmAppleHarvest(RobotTask):
 
     def setup(self, env):
         # Let every tree settle under gravity, with the arms retracted, and start each episode from there
+        for v, articulation in enumerate(self.plant.articulations):
+            below = links_below_ground(articulation)
+            if below:
+                raise RuntimeError(f"Variant {v} grew {len(below)} plant links that start below the ground, which the ground would strike on the "
+                                   f"first step; choose another seed (screen_tree() reports such trees)")
         for scene in env.scenes:
             # Breaking is for what the robot does: a tree settling under its own weight from its unloaded rest shape does not break
             scene.engine.setBreakageEnabled(False)

@@ -396,6 +396,18 @@ def test_candidate_paths_clear_the_settled_wood(env):
 
 @pytest.mark.native_only
 @pytest.mark.slow
+def test_trees_are_pruned_of_shoots_that_grow_into_the_ground():
+    """Hanging shoots of the fruiting wall grow down through the ground plane (trees 2 and 11), where the ground strikes them on the first
+    step (tree 11 diverged); the trees are grown with ground clipping, which prunes such shoots as a grower would"""
+    from pyhelios.robotlearning.tasks.two_arm_harvest import screen_tree
+    for seed in (2, 11):
+        report = screen_tree(seed)
+        assert report["links_below_ground"] == [], seed
+        assert report["usable"], seed
+
+
+@pytest.mark.native_only
+@pytest.mark.slow
 def test_screening_finds_the_task_candidates(env):
     """screen_tree() grows the tree as the task does, so it finds the task's candidate fruit (the task then drops those whose path no
     longer clears the wood once the tree has settled) and a bin no plant link starts inside"""

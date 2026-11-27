@@ -68,11 +68,13 @@ class PlantView(View):
         self.articulations: List[PlantArticulation] = []
         self.articulation_ids: List[int] = []
 
-    def _add(self, scene, plant_model, age, seed, position, physics, plant_physics, leaves):
+    def _add(self, scene, plant_model, age, seed, position, physics, plant_physics, leaves, ground_clipping):
         from ..PlantArchitecture import PlantArchitecture
         if seed is not None:
             scene.context.seedRandomGenerator(int(seed))
         plants = PlantArchitecture(scene.context)
+        if ground_clipping is not None:
+            plants.enableGroundClipping(ground_clipping)
         plants.loadPlantModelFromLibrary(plant_model)
         plant_id = plants.buildPlantInstanceFromLibrary(position, age)
         if not leaves:
@@ -199,7 +201,7 @@ class Scene:
         return views[k]
 
     def add_plant_from_library(self, plant_model: str, age: float, seed: Optional[int] = None, position: vec3 = None, physics=None, plant_physics: Optional[USDExportParameters] = None,
-                               leaves: bool = False, name: str = "plant") -> PlantView:
+                               leaves: bool = False, name: str = "plant", ground_clipping: Optional[float] = None) -> PlantView:
         """
         Grow a plant from the plant architecture library and simulate it.
 
@@ -211,6 +213,8 @@ class Scene:
             physics: PlantPhysicsParameters, or a function from the plant's PlantArticulation to them (for choosing flexible or detachable links)
             plant_physics: Physical properties of wood and organs
             leaves: Keep the leaves (they only change what a camera sees, and are slower)
+            ground_clipping: Height of a ground plane through which the plant may not grow: shoots that reach below it are pruned as it grows
+                (PlantArchitecture.enableGroundClipping()). None grows the plant without one.
         """
         position = position if position is not None else vec3(0, 0, 0)
         if not isinstance(position, vec3):
@@ -219,9 +223,11 @@ class Scene:
             raise ValueError(f"Physics must be a PlantPhysicsParameters or a function returning one, got {type(physics).__name__}")
         if plant_physics is not None and not isinstance(plant_physics, USDExportParameters):
             raise ValueError(f"Plant_physics must be a USDExportParameters, got {type(plant_physics).__name__}")
+        if ground_clipping is not None and not isinstance(ground_clipping, (int, float)):
+            raise ValueError(f"Ground_clipping must be a height in meters or None, got {type(ground_clipping).__name__}")
         view = self._declare(PlantView, name)
         view._add(self, plant_model, age, seed, position, physics if physics is not None else PlantPhysicsParameters(),
-                  plant_physics if plant_physics is not None else USDExportParameters(), leaves)
+                  plant_physics if plant_physics is not None else USDExportParameters(), leaves, None if ground_clipping is None else float(ground_clipping))
         return view
 
     def add_robot(self, model_file: str, name: str = "robot", base: vec3 = None, yaw_degrees: float = 0.0, servos: Sequence = (), tool=None, home_pose: Optional[Sequence[float]] = None) -> RobotView:
