@@ -82,8 +82,9 @@ class TwoArmGantry:
     #: extension blocked by a fruit or branch presses on it gently)
     max_lead: float = 0.08
     max_extension_lead: float = 0.03
-    #: Clearance in meters that a fruit's straight path from the plane must keep from the wood to be a candidate (the cup's lip is 0.029 m in radius)
-    path_clearance: float = 0.04
+    #: Clearance in meters that a fruit's straight path from the plane must keep from the wood to be a candidate: the cup's lip (0.029 m in
+    #: radius) and a margin. Checked on the tree as it hangs once settled, which is where the arm lines up on the fruit.
+    path_clearance: float = 0.045
 
     #: Height the bin below the arms needs (its walls stop BIN_TOP_CLEARANCE below the lowest travel of the arms)
     BIN_MIN_HEIGHT = 0.2
@@ -598,6 +599,7 @@ class TwoArmAppleHarvest(RobotTask):
             scene.engine.step(self.settling_steps, 0)
             scene.engine.setResetPose(0)
             scene.engine.setBreakageEnabled(True)
+        self._recheck_candidates_on_settled_trees(env)
         n = env.num_envs
         self.target = {arm: np.full(n, -1, np.int64) for arm in ARMS}
         self.detached = [set() for _ in range(n)]
@@ -636,6 +638,38 @@ class TwoArmAppleHarvest(RobotTask):
             orphans = [link for link, internode in bearing.items() if internode < 0]
             if orphans:
                 raise RuntimeError(f"Candidate fruit {orphans} of variant {v} hang from no internode, so their stems cannot be observed")
+
+    def _recheck_candidates_on_settled_trees(self, env):
+        """
+        Keep only the candidate fruit whose straight path from the plane clears the wood as the tree hangs once settled: the arm lines up on
+        the fruit where it hangs, and wood and fruit sag a few centimeters from the grown shape the candidates were first chosen on.
+        """
+        from ...PhysicsEngine import NearestPlantOrgan as Finder
+
+        class SettledWood:
+            def __init__(self, finder, engine, articulation_id):
+                self.finder, self.engine, self.articulation_id = finder, engine, articulation_id
+
+            def find(self, points):
+                return self.finder.find_live(points, self.engine, self.articulation_id, 0)
+
+        self.candidates_dropped_on_settling = []
+        for v, scene in enumerate(env.scenes):
+            articulation, articulation_id = self.plant.articulations[v], self.plant.articulation_ids[v]
+            wood = SettledWood(Finder(articulation, PlantArticulationLinkType.INTERNODE), scene.engine, articulation_id)
+            types = articulation.getLinkTypes()
+            positions = articulation.getLinkPositions().copy()
+            fruit = sorted(set(self.candidates["left"][v]) | set(self.candidates["right"][v]))
+            positions[fruit] = scene.engine.getLinkPositions(articulation_id, fruit, 0)
+            dropped = 0
+            for arm in ARMS:
+                kept = set(candidate_fruit(positions, types, self.gantry, arm, wood))
+                before = self.candidates[arm][v]
+                self.candidates[arm][v] = [link for link in before if link in kept]
+                dropped += len(before) - len(self.candidates[arm][v])
+            if not (self.candidates["left"][v] or self.candidates["right"][v]):
+                raise RuntimeError(f"Variant {v} has no fruit the arms can reach without passing the wood once the tree has settled; choose another seed")
+            self.candidates_dropped_on_settling.append(dropped)
 
     # ---------------------------------------------------------------- targets
 

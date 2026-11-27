@@ -377,11 +377,32 @@ def test_arms_cannot_cross_into_each_others_slice(env):
 
 @pytest.mark.native_only
 @pytest.mark.slow
+def test_candidate_paths_clear_the_settled_wood(env):
+    """Every fruit an arm may target has a straight path from the plane that keeps path_clearance from the wood as it hangs once settled"""
+    from pyhelios.PhysicsEngine import NearestPlantOrgan
+    task = env.task
+    engine, articulation_id = env.scenes[0].engine, task.plant.articulation_ids[0]
+    wood = NearestPlantOrgan(task.plant.articulations[0], PlantArticulationLinkType.INTERNODE)
+    g = task.gantry
+    assert g.path_clearance >= task.cup_parameters.lip_radius + task.cup_parameters.lip_thickness + 0.01
+    for arm in ARMS:
+        for link in task.candidates[arm][0]:
+            x, y, z = engine.getLinkPositions(articulation_id, [link], 0)[0]
+            xs = np.arange(g.plane_x, x - 0.06, 0.02)
+            if xs.size:
+                _, _, distances = wood.find_live(np.stack([xs, np.full_like(xs, y), np.full_like(xs, z)], axis=1), engine, articulation_id, 0)
+                assert distances.min() >= g.path_clearance - 1e-6, (arm, link, distances.min())
+
+
+@pytest.mark.native_only
+@pytest.mark.slow
 def test_screening_finds_the_task_candidates(env):
-    """screen_tree() grows the tree as the task does, so it reports the same candidate fruit and a bin no plant link starts inside"""
+    """screen_tree() grows the tree as the task does, so it finds the task's candidate fruit (the task then drops those whose path no
+    longer clears the wood once the tree has settled) and a bin no plant link starts inside"""
     from pyhelios.robotlearning.tasks.two_arm_harvest import screen_tree
     report = screen_tree(1)
-    assert report["candidates"]["left"] == env.task.candidates["left"][0] and report["candidates"]["right"] == env.task.candidates["right"][0]
+    for arm in ARMS:
+        assert set(env.task.candidates[arm][0]) <= set(report["candidates"][arm])
     assert report["links_in_bin"] == [] and report["usable"]
 
 
