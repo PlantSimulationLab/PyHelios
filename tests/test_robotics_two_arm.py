@@ -455,3 +455,48 @@ def test_scripted_controller_picks_fruit(env):
     assert info["picks"] >= 2, info
     # Every fruit delivered was first taken off the tree by a cup; the rest were dropped or still being carried when the episode ended
     assert info["picks"] + info["dropped"] <= info["detached"] <= info["candidates"]
+
+
+@pytest.mark.cross_platform
+def test_residual_training_adds_the_correction_to_the_scripted_action(monkeypatch):
+    """--mode residual steps the simulations with the scripted controller's action for the latest observation plus the scaled correction"""
+    pytest.importorskip("stable_baselines3")
+    import importlib.util
+    import gymnasium
+    from pathlib import Path
+    from stable_baselines3.common.vec_env import VecEnv
+    spec = importlib.util.spec_from_file_location("two_arm_harvest_example", Path(__file__).parent.parent / "docs" / "examples" / "two_arm_harvest.py")
+    example = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(example)
+    monkeypatch.setattr(example, "scripted_actions", lambda observations: np.repeat(observations[:, :1], 2, axis=1))
+
+    class Fake(VecEnv):
+        def __init__(self):
+            super().__init__(2, gymnasium.spaces.Box(-10, 10, (1,)), gymnasium.spaces.Box(-1, 1, (2,)))
+            self.taken, self.counter = [], 0.0
+
+        def reset(self):
+            return np.array([[0.1], [0.2]], np.float32)
+
+        def step_async(self, actions):
+            self.taken.append(np.array(actions))
+
+        def step_wait(self):
+            self.counter += 0.5
+            return np.full((2, 1), self.counter, np.float32), np.zeros(2), np.zeros(2, bool), [{}, {}]
+
+        def close(self): pass
+        def get_attr(self, name, indices=None): return [None, None]
+        def set_attr(self, name, value, indices=None): pass
+        def env_method(self, name, *args, indices=None, **kwargs): return [None, None]
+        def env_is_wrapped(self, wrapper, indices=None): return [False, False]
+
+    fake = Fake()
+    env = example.residual_env(fake, 0.3)
+    env.reset()
+    env.step(np.array([[1.0, -1.0], [0.0, 0.0]]))
+    np.testing.assert_allclose(fake.taken[0], [[0.4, -0.2], [0.2, 0.2]], atol=1e-6)
+    env.step(np.array([[1.0, 1.0], [1.0, 1.0]]))  # the scripted action now follows the observation the last step returned
+    np.testing.assert_allclose(fake.taken[1], [[0.8, 0.8], [0.8, 0.8]], atol=1e-6)
+    env.step(np.array([[1.0, 1.0], [1.0, 1.0]]))
+    np.testing.assert_allclose(fake.taken[2], [[1.0, 1.0], [1.0, 1.0]], atol=1e-6)  # clipped to the action range

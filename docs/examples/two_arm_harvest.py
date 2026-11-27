@@ -13,6 +13,11 @@ and 0.7 GB to build.
     # A trained policy on held-out trees
     python docs/examples/two_arm_harvest.py evaluate --trees 101-104 --controller runs/two_arm/final
 
+Two ways to train: --mode imitate (the default) imitates the scripted controller (behaviour cloning, then DAgger) and fine-tunes the
+result with PPO; --steps 0 stops after the imitation, as a baseline. --mode residual instead trains a correction that is added to the
+scripted controller's action (scaled by --residual-scale), starting from no correction, so that PPO refines the scripted controller
+rather than relearning it. Its ONNX export is the correction alone, to be added to scripted_actions().
+
 Three disjoint sets of trees are used: training trees, validation trees (on which the best policy so far is chosen) and test trees
 (used only for the final report, which compares each policy with the scripted controller on the same trees and episodes). Each set
 is screened first (two_arm_harvest.screen_tree), so that seeds with no fruit in reach are skipped before the minutes of building.
@@ -121,6 +126,37 @@ def evaluate_controller(env, controller, episodes):
     return summarize(records)
 
 
+def residual_env(venv, scale):
+    """The training simulations with each action taken as a correction to the scripted controller's action for the same observation"""
+    from stable_baselines3.common.vec_env import VecEnvWrapper
+
+    class ResidualVecEnv(VecEnvWrapper):
+        def __init__(self):
+            super().__init__(venv)
+            self.observations = None
+
+        def reset(self):
+            self.observations = self.venv.reset()
+            return self.observations
+
+        def step_async(self, actions):
+            self.venv.step_async(np.clip(scripted_actions(self.observations) + scale * np.asarray(actions, np.float32), -1.0, 1.0))
+
+        def step_wait(self):
+            observations, rewards, dones, infos = self.venv.step_wait()
+            self.observations = observations  # after a copy's episode ends, the first observation of its next one
+            return observations, rewards, dones, infos
+
+    return ResidualVecEnv()
+
+
+def controller_of(model, normalization, residual_scale=None):
+    """A trained policy as a function of raw observations; a residual policy is added to the scripted controller"""
+    if residual_scale is None:
+        return lambda observations: model.predict(normalization.normalize_obs(observations), deterministic=True)[0]
+    return lambda observations: np.clip(scripted_actions(observations) + residual_scale * model.predict(normalization.normalize_obs(observations), deterministic=True)[0], -1.0, 1.0)
+
+
 def load_policy(path):
     """A trained policy saved by train, as a function of raw observations"""
     from stable_baselines3 import PPO
@@ -198,6 +234,12 @@ def train(args):
 
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
+    mode_path = output / "mode.json"
+    mode = {"mode": args.mode, "residual_scale": args.residual_scale if args.mode == "residual" else None}
+    if mode_path.exists() and json.loads(mode_path.read_text()) != mode:
+        raise ValueError(f"{output} holds a run trained with {mode_path.read_text()}; use another --output for {mode}")
+    mode_path.write_text(json.dumps(mode))
+    residual_scale = mode["residual_scale"]
     checkpoint = output / "checkpoint"
     log_path = output / "progress.jsonl"
     torch.set_num_threads(2)
@@ -234,16 +276,23 @@ def train(args):
             best_score_path.write_text(json.dumps({"stage": stage, **result}))
             print(f"best so far: {stage}, {best_score} picks per episode", flush=True)
 
+    acting_env = residual_env(training_env, residual_scale) if residual_scale is not None else training_env
     resume = (output / "checkpoint.zip").exists()
     if resume:
-        env = VecNormalize.load(str(checkpoint) + "_normalization.pkl", training_env)
+        env = VecNormalize.load(str(checkpoint) + "_normalization.pkl", acting_env)
         env.training = True
         model = PPO.load(str(checkpoint) + ".zip", env=env, device="cpu")
         print(f"resuming from {checkpoint} at {model.num_timesteps} steps", flush=True)
     else:
-        env = VecNormalize(training_env, norm_obs=True, norm_reward=True, gamma=0.99)
+        env = VecNormalize(acting_env, norm_obs=True, norm_reward=True, gamma=0.99)
         model = PPO("MlpPolicy", env, n_steps=256, batch_size=2048, n_epochs=args.n_epochs, learning_rate=args.learning_rate, target_kl=args.target_kl, gamma=0.99,
                     gae_lambda=0.95, clip_range=0.2, ent_coef=0.001, policy_kwargs=dict(net_arch=[256, 256]), seed=args.seed, device="cpu", verbose=0)
+        if residual_scale is not None:
+            # No correction to begin with: the policy starts as the scripted controller, exploring around it
+            with torch.no_grad():
+                model.policy.action_net.weight.zero_()
+                model.policy.action_net.bias.zero_()
+                model.policy.log_std.fill_(args.initial_log_std)
         def log(controller, result, steps=0):
             print(f"{controller} on validation trees: {result}", flush=True)
             with open(log_path, "a") as f:
@@ -251,7 +300,7 @@ def train(args):
 
         baseline = validate(scripted_actions)
         log("scripted", baseline)
-        if args.imitate:
+        if args.imitate and residual_scale is None:
             observations, labels = collect(env, args.imitate)
             set_normalization(env, observations)
             fit_policy(model, env, observations, labels)
@@ -269,6 +318,9 @@ def train(args):
                 result = validate(deterministic)
                 log(f"dagger {iteration + 1}", result)
                 keep_if_best(model, env, result, f"dagger {iteration + 1}")
+            # The imitation as it stands before PPO, for the final report
+            model.save(str(output / "imitation"))
+            env.save(str(output / "imitation") + "_normalization.pkl")
             with torch.no_grad():
                 model.policy.log_std.fill_(args.initial_log_std)
         if args.value_warmup:
@@ -279,7 +331,7 @@ def train(args):
             model.learn(args.value_warmup, callback=None, reset_num_timesteps=True)
             for parameter in policy_parameters(model):
                 parameter.requires_grad_(True)
-            result = validate(lambda o: model.predict(env.normalize_obs(o), deterministic=True)[0])
+            result = validate(controller_of(model, env, residual_scale))
             log("after value warm-up", result, int(model.num_timesteps))
             keep_if_best(model, env, result, "after value warm-up")
             resume = True  # the main training continues the step count
@@ -295,7 +347,7 @@ def train(args):
             if self.num_timesteps >= self.next_report:
                 self.next_report += args.eval_every
                 normalize = self.model.get_vec_normalize_env()
-                result = validate(lambda o: self.model.predict(normalize.normalize_obs(o), deterministic=True)[0])
+                result = validate(controller_of(self.model, normalize, residual_scale))
                 rate = (self.num_timesteps - self.start_steps) / (time.time() - self.start)
                 print(f"steps {self.num_timesteps:9d}  {rate:5.0f} steps/s  action std {action_std(self.model):.3f}  validation {result}", flush=True)
                 with open(log_path, "a") as f:
@@ -311,11 +363,14 @@ def train(args):
     model.save(str(final))
     env.save(str(final) + "_normalization.pkl")
     rl.export_policy(model, str(final) + ".onnx", training_env.observation_layout, normalization=env)
-    controllers = {"scripted": scripted_actions, "last": lambda o: model.predict(env.normalize_obs(o), deterministic=True)[0]}
+    controllers = {"scripted": scripted_actions, "last": controller_of(model, env, residual_scale)}
+    if (output / "imitation.zip").exists():
+        imitation_model, imitation_normalization, _ = load_policy(output / "imitation")
+        controllers["imitation"] = controller_of(imitation_model, imitation_normalization)
     if (output / "best.zip").exists():
-        best_model, best_normalization, best_controller = load_policy(best)
+        best_model, best_normalization, _ = load_policy(best)
         rl.export_policy(best_model, str(best) + ".onnx", training_env.observation_layout, normalization=best_normalization)
-        controllers["best"] = best_controller
+        controllers["best"] = controller_of(best_model, best_normalization, residual_scale)
     training_env.close()
     validation_env.close()
     # The test trees are used only here: every controller on the same trees and episodes
@@ -353,6 +408,9 @@ def main():
     p.add_argument("--test-trees", default="101-160", help="seeds to screen for the trees of the final report")
     p.add_argument("--test-count", type=int, default=20)
     p.add_argument("--copies", type=int, default=1, help="copies of each training tree")
+    p.add_argument("--mode", choices=["imitate", "residual"], default="imitate",
+                   help="imitate the scripted controller and fine-tune with PPO, or train a residual correction to it with PPO")
+    p.add_argument("--residual-scale", type=float, default=0.3, help="with --mode residual, the largest correction, as a share of each action's range")
     p.add_argument("--threads", type=int, default=16)
     p.add_argument("--steps", type=int, default=3_000_000)
     p.add_argument("--imitate", type=int, default=1_000_000, help="transitions of the scripted controller to imitate before training (0: none)")
