@@ -20,6 +20,7 @@
 - Added `PlantPhysicsParameters.stiffness_scaled_links` and `stiffness_scales`, which scale chosen plant joints' stiffness, damping and armature
 - Added `PhysicsEngineParameters.ground_friction` and `ground_rolling_friction`, without which fallen links slide or roll on the ground indefinitely
 - Added `NearestPlantOrgan.find_live()` and `PhysicsEngine.getLinkPointPosition()`, which follow a plant's links where they are now in a simulation
+- Added `PhysicsEngineParameters.soft_contact_radius` (with its stiffness, damping and force cap) and `PhysicsEngine.getSoftContactForce()`, with which wood thinner than the radius makes soft, force-capped contact with robots instead of rigid contact
 - Added `PhysicsLink.rupture_moment` and `PlantPhysicsParameters.modulus_of_rupture`, with which overloaded wood breaks and hangs limp in each instance until it is reset, and `isLinkBroken()`, `getBrokenLinkCount()` and `setBreakageEnabled()`
 
 ## Robotics

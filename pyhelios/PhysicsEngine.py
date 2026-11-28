@@ -153,12 +153,21 @@ class PhysicsEngineParameters:
     rupture_persistence_steps: int = 3
     #: Share of its damping a joint keeps once it has broken
     broken_joint_damping_fraction: float = 0.05
+    #: Capsules of articulation links thinner than this radius in meters (twigs) make soft, force-capped contact with robots instead of
+    #: rigid contact, as OrchardBench models twigs. Zero (the default) keeps every contact rigid.
+    soft_contact_radius: float = 0.0
+    #: Stiffness in N/m of soft contacts, per pair of robot geom and capsule
+    soft_contact_stiffness: float = 1200.0
+    #: Damping in N s/m of soft contacts while the pair closes
+    soft_contact_damping: float = 45.0
+    #: Largest force in N of a soft contact, per pair
+    soft_contact_max_force: float = 30.0
 
     def _to_c(self) -> pe.CPhysicsEngineParameters:
         owner = "PhysicsEngineParameters"
         for name in ("timestep", "contact_time_constant", "articulation_collision_margin", "friction", "memory_arena_megabytes"):
             _number(owner, name, getattr(self, name))
-        for name in ("ground_friction", "ground_rolling_friction"):
+        for name in ("ground_friction", "ground_rolling_friction", "soft_contact_radius", "soft_contact_stiffness", "soft_contact_damping", "soft_contact_max_force"):
             _number(owner, name, getattr(self, name), minimum=0.0)
         _number(owner, "rupture_persistence_steps", self.rupture_persistence_steps, minimum=1, integer=True)
         _number(owner, "broken_joint_damping_fraction", self.broken_joint_damping_fraction, minimum=0.0)
@@ -728,6 +737,10 @@ class PhysicsEngine:
     def getBrokenLinkCount(self, instance: int = 0) -> int:
         """Joints broken in an instance since it was created or last reset"""
         return int(self._call("getBrokenLinkCount()", pe.lib.physicsEngineGetBrokenLinkCount, _require_index(instance, "instance")))
+
+    def getSoftContactForce(self, instance: int = 0) -> float:
+        """Total magnitude in N of the soft contact forces (PhysicsEngineParameters.soft_contact_radius) in the last physics step of an instance"""
+        return float(self._call("getSoftContactForce()", pe.lib.physicsEngineGetSoftContactForce, _require_index(instance, "instance")))
 
     def getLinkRuptureMoment(self, articulationID: int, link_index: int) -> float:
         """Rupture moment of a link's joint in N m; zero if it never breaks"""

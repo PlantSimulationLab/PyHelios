@@ -140,6 +140,8 @@ class TestPhysicsEngineStructs:
         PhysicsEngineParameters(rupture_persistence_steps=0),
         PhysicsEngineParameters(rupture_persistence_steps=2.5),
         PhysicsEngineParameters(broken_joint_damping_fraction=1.5),
+        PhysicsEngineParameters(soft_contact_radius=-0.01),
+        PhysicsEngineParameters(soft_contact_max_force="strong"),
     ])
     def test_engine_parameters_reject_wrong_types(self, parameters):
         with pytest.raises(ValueError):
@@ -481,3 +483,45 @@ class TestPlantPhysicsNative:
         labels = {t: plantLinkLabel(t) for t in PlantArticulationLinkType}
         assert labels[PlantArticulationLinkType.INTERNODE] and labels[PlantArticulationLinkType.FRUIT]
         assert labels[PlantArticulationLinkType.INTERNODE] != labels[PlantArticulationLinkType.FRUIT]
+
+
+PUSHER_MJCF = """<mujoco model="pusher">
+  <worldbody>
+    <body name="box" pos="0 0 0.3">
+      <joint name="slide" type="slide" axis="1 0 0" stiffness="2000" springref="0.35" damping="200"/>
+      <geom type="box" size="0.05 0.05 0.05" mass="2"/>
+    </body>
+  </worldbody>
+</mujoco>
+"""
+
+
+@pytest.mark.native_only
+class TestSoftContact:
+    """A box on a slide (a loaded model, like a robot part), sprung toward 0.35 m along it, pushes into a rod on an elastic joint, as in the physics engine's self-test"""
+
+    def test_soft_contact_caps_the_force_on_thin_wood(self, tmp_path):
+        results = {}
+        for name, (rod_radius, soft_radius) in {"rigid": (0.005, 0.0), "soft": (0.005, 0.01), "thick": (0.02, 0.01)}.items():
+            path = tmp_path / f"pusher_{name}.xml"
+            path.write_text(PUSHER_MJCF)
+            context = Context()
+            engine = PhysicsEngine(context)
+            engine.disableMessages()
+            root = PhysicsLink(name="root", position=vec3(0, 0, 0), mass=0.01, inertia_diagonal=vec3(1e-6, 1e-6, 1e-6))
+            stem = PhysicsLink(name="stem", label="wood", parent_index=0, position=vec3(0, 0, 0.3), mass=0.05, inertia_diagonal=vec3(1.5e-3, 1.5e-3, 1e-6),
+                               joint_type=PhysicsJointType.BALL, stiffness=5.0, damping=0.5,
+                               shapes=[PhysicsCollisionShape(type=PhysicsShapeType.CAPSULE, size=vec3(rod_radius, 0.3, 0))])
+            rod = engine.addArticulation(PhysicsArticulation(name="rod", links=[root, stem]))
+            engine.addModelFile(str(path), "bot/", vec3(-0.3, 0, 0))
+            engine.initialize(PhysicsEngineParameters(gravity=False, soft_contact_radius=soft_radius, soft_contact_max_force=4.0))
+            peak = 0.0
+            for _ in range(2000):
+                engine.step(1)
+                peak = max(peak, engine.getSoftContactForce())
+            results[name] = (engine.getLinkPointPosition(rod, 1, vec3(0, 0, 0.6)).x, peak)
+        rigid, soft, thick = results["rigid"], results["soft"], results["thick"]
+        assert rigid[1] == 0.0 and thick[1] == 0.0
+        assert 2.0 < soft[1] <= 4.0 + 1e-4
+        assert soft[0] < 0.5 * rigid[0]
+        assert thick[0] > 0.5 * rigid[0]

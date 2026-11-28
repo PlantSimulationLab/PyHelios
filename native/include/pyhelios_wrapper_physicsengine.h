@@ -39,6 +39,10 @@ typedef struct {
     float ground_rolling_friction;
     int rupture_persistence_steps;
     float broken_joint_damping_fraction;
+    float soft_contact_radius;
+    float soft_contact_stiffness;
+    float soft_contact_damping;
+    float soft_contact_max_force;
 } PyHeliosPhysicsEngineParameters;
 
 // A PhysicsArticulation (PhysicsEngine.h) as flat arrays. Per link (link_count): NUL-separated names and labels,
@@ -184,6 +188,7 @@ PYHELIOS_API void physicsEngineGetLinkPositions(PhysicsEngine *engine, unsigned 
 // Joint breakage (PhysicsLink::rupture_moment)
 PYHELIOS_API int physicsEngineIsLinkBroken(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index, unsigned int instance);
 PYHELIOS_API unsigned int physicsEngineGetBrokenLinkCount(PhysicsEngine *engine, unsigned int instance);
+PYHELIOS_API float physicsEngineGetSoftContactForce(PhysicsEngine *engine, unsigned int instance);
 PYHELIOS_API float physicsEngineGetLinkRuptureMoment(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index);
 PYHELIOS_API void physicsEngineSetBreakageEnabled(PhysicsEngine *engine, int enabled);
 PYHELIOS_API int physicsEngineIsBreakageEnabled(PhysicsEngine *engine);

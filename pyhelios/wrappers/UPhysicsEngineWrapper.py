@@ -58,6 +58,10 @@ class CPhysicsEngineParameters(ctypes.Structure):
         ("ground_rolling_friction", ctypes.c_float),
         ("rupture_persistence_steps", ctypes.c_int),
         ("broken_joint_damping_fraction", ctypes.c_float),
+        ("soft_contact_radius", ctypes.c_float),
+        ("soft_contact_stiffness", ctypes.c_float),
+        ("soft_contact_damping", ctypes.c_float),
+        ("soft_contact_max_force", ctypes.c_float),
     ]
 
 
@@ -203,6 +207,7 @@ _PROTOTYPES = {
     "physicsEngineGetLinkPointPosition": ([_E, _U, _U, _FP, _U, _FP], None),
     "physicsEngineIsLinkBroken": ([_E, _U, _U, _U], _I),
     "physicsEngineGetBrokenLinkCount": ([_E, _U], _U),
+    "physicsEngineGetSoftContactForce": ([_E, _U], ctypes.c_float),
     "physicsEngineGetLinkRuptureMoment": ([_E, _U, _U], _F),
     "physicsEngineSetBreakageEnabled": ([_E, _I], None),
     "physicsEngineIsBreakageEnabled": ([_E], _I),

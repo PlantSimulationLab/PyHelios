@@ -109,6 +109,10 @@ namespace {
         params.ground_rolling_friction = p->ground_rolling_friction;
         params.rupture_persistence_steps = p->rupture_persistence_steps;
         params.broken_joint_damping_fraction = p->broken_joint_damping_fraction;
+        params.soft_contact_radius = p->soft_contact_radius;
+        params.soft_contact_stiffness = p->soft_contact_stiffness;
+        params.soft_contact_damping = p->soft_contact_damping;
+        params.soft_contact_max_force = p->soft_contact_max_force;
         return params;
     }
 
@@ -131,6 +135,10 @@ namespace {
         p->ground_rolling_friction = params.ground_rolling_friction;
         p->rupture_persistence_steps = params.rupture_persistence_steps;
         p->broken_joint_damping_fraction = params.broken_joint_damping_fraction;
+        p->soft_contact_radius = params.soft_contact_radius;
+        p->soft_contact_stiffness = params.soft_contact_stiffness;
+        p->soft_contact_damping = params.soft_contact_damping;
+        p->soft_contact_max_force = params.soft_contact_max_force;
     }
 
     PhysicsArticulation fromC(const PyHeliosPhysicsArticulation *a) {
@@ -451,6 +459,10 @@ extern "C" {
 
     PYHELIOS_API unsigned int physicsEngineGetBrokenLinkCount(PhysicsEngine *engine, unsigned int instance) {
         return guarded<unsigned int>("physicsEngineGetBrokenLinkCount", 0u, [&]() { return requireEngine(engine)->getBrokenLinkCount(instance); });
+    }
+
+    PYHELIOS_API float physicsEngineGetSoftContactForce(PhysicsEngine *engine, unsigned int instance) {
+        return guarded<float>("physicsEngineGetSoftContactForce", 0.f, [&]() { return requireEngine(engine)->getSoftContactForce(instance); });
     }
 
     PYHELIOS_API float physicsEngineGetLinkRuptureMoment(PhysicsEngine *engine, unsigned int articulationID, unsigned int link_index) {

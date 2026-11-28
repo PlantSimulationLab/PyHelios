@@ -78,6 +78,10 @@ Instances share the compiled model but have separate states, so stepping them in
 
 `ContactSensor(engine, body_name)` measures the contact force on a body of a loaded model and everything it carries, split by partner: plant links by their label (`plantLinkLabel()`: such as wood, fruit and leaf), kinematic boxes, other bodies, and a "target" link set with `setTargetLink()`.
 
+## Soft Contact with Twigs
+
+Contact between a robot and wood is rigid by default. With `PhysicsEngineParameters(soft_contact_radius=r)`, wood capsules thinner than `r` (twigs) make soft contact with robots (loaded models) instead: a spring on the overlap (`soft_contact_stiffness`, N/m) and a damper on the closing speed (`soft_contact_damping`, N·s/m), capped at `soft_contact_max_force` (N) per pair of robot geom and twig, so a robot pushes twigs aside with a bounded force. This is how OrchardBench models twigs; the defaults (1200 N/m, 45 N·s/m, 30 N) are theirs, and its twigs are those under 10 mm in radius. Twigs keep colliding rigidly with kinematic boxes, the ground and other links. `getSoftContactForce()` gives the total soft contact force in an instance's last step. Soft contacts are applied forces rather than MuJoCo contacts, so `ContactSensor` (and a `ProtectiveStop` built on it) does not count them.
+
 ## Notes and Limits
 
 - MuJoCo's memory arena is allocated in full for every instance: with many instances of a large model, set `PhysicsEngineParameters.memory_arena_megabytes`. MuJoCo ends the process (rather than raising an error) if its solver runs out of this memory, so leave a wide margin.
