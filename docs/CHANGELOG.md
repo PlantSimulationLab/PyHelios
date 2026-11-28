@@ -26,6 +26,7 @@
 - Added `FruitHarvestTask`, the robotics plugin's fruit-picking reinforcement learning task, with its wrist camera and movie rendering
 - Added `Robot`, `VacuumCup`, `VacuumCupGripAction`, `ToolVelocityAction`, `ProtectiveStop`, `JointPositionAction`, `JointVelocityAction`, `ControlLoop` and `ParallelRobotSimulations`, with methods that read or set every copy in one call
 - Added `RobotCamera`, which renders color, depth, primitive and object images of a simulation instance
+- Added `BaseVelocityAction`, which drives a mobile base on planar joints from forward, sideways and turn-rate commands in the base's own frame
 - Added `ParallelGripper`, `ParallelGripperAction` and `ParallelGripperParameters`: a two-finger gripper that grasps a fruit centred between its fingers and holds it until the load passes its slip limits
 
 ## RobotLearning

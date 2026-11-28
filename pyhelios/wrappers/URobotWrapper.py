@@ -32,6 +32,7 @@ UToolVelocityAction = _opaque("UToolVelocityAction")
 UProtectiveStop = _opaque("UProtectiveStop")
 UJointPositionAction = _opaque("UJointPositionAction")
 UJointVelocityAction = _opaque("UJointVelocityAction")
+UBaseVelocityAction = _opaque("UBaseVelocityAction")
 UControlLoop = _opaque("UControlLoop")
 UParallelRobotSimulations = _opaque("UParallelRobotSimulations")
 URobotCamera = _opaque("URobotCamera")
@@ -79,6 +80,7 @@ _TV = P(UToolVelocityAction)
 _PS = P(UProtectiveStop)
 _JP = P(UJointPositionAction)
 _JV = P(UJointVelocityAction)
+_BV = P(UBaseVelocityAction)
 _L = P(UControlLoop)
 _S = P(UParallelRobotSimulations)
 _CAM = P(URobotCamera)
@@ -170,6 +172,8 @@ _PROTOTYPES = {
     "protectiveStopGetForceLimit": ([_PS], _F),
     "createJointPositionAction": ([_R, _STRS, _U, _FP], _JP),
     "createJointVelocityAction": ([_R, _STRS, _U, _FP, _FP], _JV),
+    "createBaseVelocityAction": ([_R, _STR, _STR, _STR, _F, _F, _F, _F, _F], _BV),
+    "baseVelocityActionGetTargets": ([_BV, _U, _FP], None),
     "jointVelocityActionGetTargets": ([_JV, _U, _FP, _U], None),
     # control loop
     "createControlLoop": ([_E, _U], _L),
@@ -237,6 +241,7 @@ _UPCASTS = {
     "toolVelocityActionAsAction": (_TV, _RA),
     "jointPositionActionAsAction": (_JP, _RA),
     "jointVelocityActionAsAction": (_JV, _RA),
+    "baseVelocityActionAsAction": (_BV, _RA),
 }
 
 _DESTRUCTORS = {
@@ -249,6 +254,7 @@ _DESTRUCTORS = {
     "destroyProtectiveStop": _PS,
     "destroyJointPositionAction": _JP,
     "destroyJointVelocityAction": _JV,
+    "destroyBaseVelocityAction": _BV,
     "destroyControlLoop": _L,
     "destroyParallelRobotSimulations": _S,
 }

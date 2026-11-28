@@ -597,6 +597,26 @@ extern "C" {
         guardedVoid("jointVelocityActionGetTargets", [&]() { copyOut(requirePointer(action, "JointVelocityAction")->getTargets(instance), targets, count, "targets"); });
     }
 
+    PYHELIOS_API BaseVelocityAction *createBaseVelocityAction(Robot *robot, const char *x_joint, const char *y_joint, const char *yaw_joint, float max_speed, float max_lateral_speed, float max_turn_rate,
+                                                              float max_lead, float max_turn_lead) {
+        return guarded<BaseVelocityAction *>("createBaseVelocityAction", nullptr, [&]() {
+            return new BaseVelocityAction(requireRobot(robot), requirePointer(x_joint, "x_joint"), requirePointer(y_joint, "y_joint"), requirePointer(yaw_joint, "yaw_joint"), max_speed, max_lateral_speed,
+                                          max_turn_rate, max_lead, max_turn_lead);
+        });
+    }
+
+    PYHELIOS_API void destroyBaseVelocityAction(BaseVelocityAction *action) {
+        delete action;
+    }
+
+    PYHELIOS_API RobotAction *baseVelocityActionAsAction(BaseVelocityAction *action) {
+        return static_cast<RobotAction *>(action);
+    }
+
+    PYHELIOS_API void baseVelocityActionGetTargets(BaseVelocityAction *action, unsigned int instance, float *targets) {
+        guardedVoid("baseVelocityActionGetTargets", [&]() { fromVec3(requirePointer(action, "BaseVelocityAction")->getTargets(instance), targets, "targets"); });
+    }
+
     // ---------------------------------------------------------------- ControlLoop
 
     PYHELIOS_API ControlLoop *createControlLoop(PhysicsEngine *engine, unsigned int physics_steps_per_control) {

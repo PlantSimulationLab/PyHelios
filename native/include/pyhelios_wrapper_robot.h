@@ -169,6 +169,11 @@ PYHELIOS_API JointVelocityAction *createJointVelocityAction(Robot *robot, const 
 PYHELIOS_API void destroyJointVelocityAction(JointVelocityAction *action);
 PYHELIOS_API RobotAction *jointVelocityActionAsAction(JointVelocityAction *action);
 PYHELIOS_API void jointVelocityActionGetTargets(JointVelocityAction *action, unsigned int instance, float *targets, unsigned int count);
+PYHELIOS_API BaseVelocityAction *createBaseVelocityAction(Robot *robot, const char *x_joint, const char *y_joint, const char *yaw_joint, float max_speed, float max_lateral_speed, float max_turn_rate,
+                                                          float max_lead, float max_turn_lead);
+PYHELIOS_API void destroyBaseVelocityAction(BaseVelocityAction *action);
+PYHELIOS_API RobotAction *baseVelocityActionAsAction(BaseVelocityAction *action);
+PYHELIOS_API void baseVelocityActionGetTargets(BaseVelocityAction *action, unsigned int instance, float *targets);
 
 // ---------------------------------------------------------------- ControlLoop
 PYHELIOS_API ControlLoop *createControlLoop(PhysicsEngine *engine, unsigned int physics_steps_per_control);

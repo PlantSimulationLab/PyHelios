@@ -131,3 +131,18 @@ class JointVelocityAction(ActionView):
 
     def _instantiate(self, scene):
         self.per_variant.append(Robotics.JointVelocityAction(self.robot.per_variant[scene.variant_index], self.joints, self.max_speeds, self.max_leads))
+
+
+class BaseVelocityAction(ActionView):
+    """Three numbers in [-1, 1]: forward speed, sideways speed and turn rate of a mobile base on planar joints, in the base's own frame"""
+
+    def __init__(self, robot: RobotView, x_joint: str, y_joint: str, yaw_joint: str, max_speed: float, max_lateral_speed: float, max_turn_rate: float,
+                 max_lead: float = 0.2, max_turn_lead: float = 30.0):
+        _require_robot(robot)
+        super().__init__(f"{robot.name}.BaseVelocityAction")
+        self.robot = robot
+        self.joints = (x_joint, y_joint, yaw_joint)
+        self.limits = (max_speed, max_lateral_speed, max_turn_rate, max_lead, max_turn_lead)
+
+    def _instantiate(self, scene):
+        self.per_variant.append(Robotics.BaseVelocityAction(self.robot.per_variant[scene.variant_index], *self.joints, *self.limits))

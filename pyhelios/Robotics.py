@@ -758,6 +758,38 @@ class JointVelocityAction(_Action):
         return out
 
 
+class BaseVelocityAction(_Action):
+    """
+    Three action numbers in [-1, 1]: forward speed, sideways speed (to the base's left) and turn rate of a mobile base on planar joints, as
+    fractions of their maximums, in the base's own frame. The slides' and yaw joint's servo targets follow, each leading its joint by at
+    most max_lead (meters) or max_turn_lead (degrees), so a blocked base pushes with its servos' force limits instead of winding up.
+    """
+
+    _destructor = "destroyBaseVelocityAction"
+    _as_action = "baseVelocityActionAsAction"
+    _kind = "BaseVelocityAction"
+
+    def __init__(self, robot: Robot, x_joint: str, y_joint: str, yaw_joint: str, max_speed: float, max_lateral_speed: float, max_turn_rate: float, max_lead: float, max_turn_lead: float):
+        if not isinstance(robot, Robot):
+            raise ValueError(f"robot must be a Robot, got {type(robot).__name__}")
+        for name, value in (("x_joint", x_joint), ("y_joint", y_joint), ("yaw_joint", yaw_joint)):
+            if not isinstance(value, str):
+                raise ValueError(f"{name} must be a joint name, got {type(value).__name__}")
+        values = {"max_speed": max_speed, "max_lateral_speed": max_lateral_speed, "max_turn_rate": max_turn_rate, "max_lead": max_lead, "max_turn_lead": max_turn_lead}
+        for name, value in values.items():
+            if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value):
+                raise ValueError(f"{name} must be a finite number, got {value!r}")
+        super().__init__(robot.engine, robot)
+        self._set(robot._call("BaseVelocityAction()", lambda r: rw.lib.createBaseVelocityAction(r, pe.encode(x_joint), pe.encode(y_joint), pe.encode(yaw_joint), *(float(v) for v in values.values()))))
+        self.robot = robot
+
+    def getTargets(self, instance: int = 0) -> vec3:
+        """The x and y slides' targets (meters) and the yaw joint's (degrees)"""
+        out = _vec3_out()
+        self._call("getTargets()", rw.lib.baseVelocityActionGetTargets, _index(instance, "instance"), out)
+        return _to_vec3(out)
+
+
 class ControlLoop(_NativeObject):
     """Runs a scene's components through control steps of physics_steps_per_control physics steps"""
 

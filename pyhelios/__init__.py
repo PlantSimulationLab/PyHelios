@@ -248,6 +248,7 @@ try:
         ProtectiveStop,
         JointPositionAction,
         JointVelocityAction,
+        BaseVelocityAction,
         ControlLoop,
         ParallelRobotSimulations,
         RobotCamera,
@@ -266,6 +267,7 @@ except (AttributeError, ImportError):
     ProtectiveStop = None
     JointPositionAction = None
     JointVelocityAction = None
+    BaseVelocityAction = None
     ControlLoop = None
     ParallelRobotSimulations = None
     RobotCamera = None

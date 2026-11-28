@@ -34,6 +34,7 @@ from pyhelios import (
     ProtectiveStop,
     JointPositionAction,
     JointVelocityAction,
+    BaseVelocityAction,
     ControlLoop,
     ParallelRobotSimulations,
     RobotCamera,
@@ -565,3 +566,76 @@ class TestParallelGripper:
             ParallelGripperAction(robot)
         with pytest.raises(RoboticsError):
             gripper.setTarget(fruit, 0)  # the root has no sphere
+
+
+PLANAR_BASE_URDF = """<?xml version="1.0"?>
+<robot name="planar_base">
+  <mujoco><compiler fusestatic="false" discardvisual="true"/></mujoco>
+  <link name="root"/>
+  <link name="base_x"><inertial><mass value="0.01"/><inertia ixx="1e-5" iyy="1e-5" izz="1e-5" ixy="0" ixz="0" iyz="0"/></inertial></link>
+  <link name="base_y"><inertial><mass value="0.01"/><inertia ixx="1e-5" iyy="1e-5" izz="1e-5" ixy="0" ixz="0" iyz="0"/></inertial></link>
+  <link name="chassis"><inertial><mass value="50"/><inertia ixx="2" iyy="2" izz="3" ixy="0" ixz="0" iyz="0"/></inertial></link>
+  <joint name="x" type="prismatic"><parent link="root"/><child link="base_x"/><axis xyz="1 0 0"/><limit lower="-100" upper="100" effort="500" velocity="1"/></joint>
+  <joint name="y" type="prismatic"><parent link="base_x"/><child link="base_y"/><axis xyz="0 1 0"/><limit lower="-100" upper="100" effort="500" velocity="1"/></joint>
+  <joint name="yaw" type="continuous"><parent link="base_y"/><child link="chassis"/><axis xyz="0 0 1"/><limit effort="200" velocity="1.5"/></joint>
+</robot>
+"""
+
+
+@pytest.mark.native_only
+class TestBaseVelocityAction:
+
+    def test_base_goes_the_way_it_faces(self, tmp_path):
+        path = Path(tmp_path) / "planar_base.urdf"
+        path.write_text(PLANAR_BASE_URDF)
+        context = Context()
+        engine = PhysicsEngine(context)
+        engine.disableMessages()
+        robot = Robot(engine, str(path), "base")
+        robot.addJointServo("x", 2e4, 2e3, 500.0)
+        robot.addJointServo("y", 2e4, 2e3, 500.0)
+        robot.addJointServo("yaw", 2e3, 2e2, 200.0)
+        engine.initialize()
+        robot.initialize()
+        drive = BaseVelocityAction(robot, "x", "y", "yaw", 0.5, 0.3, 45.0, 0.2, 20.0)
+        assert drive.getActionSize() == 3
+        loop = ControlLoop(engine, 10)
+        simulations = ParallelRobotSimulations(1)
+        simulations.addVariant(engine, loop, [drive])
+
+        def run(command, seconds):
+            actions = np.asarray([command], np.float32)
+            for _ in range(int(round(seconds / loop.getControlPeriod()))):
+                simulations.step(actions)
+
+        run([1, 0, 0], 2.0)
+        q = robot.getJointPositions()
+        assert q[0] == pytest.approx(1.0, rel=0.05) and abs(q[1]) < 0.01
+        run([0, 0, 1], 2.0)
+        run([0, 0, 0], 1.0)
+        turned = robot.getJointPositions()
+        assert turned[2] == pytest.approx(90.0, rel=0.05)
+        run([1, 0, 0], 2.0)
+        q = robot.getJointPositions()
+        assert q[1] - turned[1] == pytest.approx(1.0, rel=0.1) and abs(q[0] - turned[0]) < 0.05
+        target = drive.getTargets(0)
+        assert abs(target.y - q[1]) <= 0.2 + 1e-4
+
+    def test_arguments_are_checked(self, tmp_path):
+        path = Path(tmp_path) / "planar_base.urdf"
+        path.write_text(PLANAR_BASE_URDF)
+        context = Context()
+        engine = PhysicsEngine(context)
+        robot = Robot(engine, str(path), "base")
+        for joint in ("x", "y", "yaw"):
+            robot.addJointServo(joint, 2e4, 2e3, 500.0)
+        engine.initialize()
+        robot.initialize()
+        with pytest.raises(ValueError):
+            BaseVelocityAction(robot, "x", "y", 3, 0.5, 0.3, 45.0, 0.2, 20.0)
+        with pytest.raises(ValueError):
+            BaseVelocityAction(robot, "x", "y", "yaw", "fast", 0.3, 45.0, 0.2, 20.0)
+        with pytest.raises(RoboticsError):
+            BaseVelocityAction(robot, "x", "y", "missing", 0.5, 0.3, 45.0, 0.2, 20.0)
+        with pytest.raises(RoboticsError):
+            BaseVelocityAction(robot, "x", "y", "yaw", 0.0, 0.3, 45.0, 0.2, 20.0)
