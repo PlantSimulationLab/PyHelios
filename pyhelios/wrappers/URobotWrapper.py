@@ -26,6 +26,8 @@ URobotComponent = _opaque("URobotComponent")
 URobotAction = _opaque("URobotAction")
 UVacuumCup = _opaque("UVacuumCup")
 UVacuumCupGripAction = _opaque("UVacuumCupGripAction")
+UParallelGripper = _opaque("UParallelGripper")
+UParallelGripperAction = _opaque("UParallelGripperAction")
 UToolVelocityAction = _opaque("UToolVelocityAction")
 UProtectiveStop = _opaque("UProtectiveStop")
 UJointPositionAction = _opaque("UJointPositionAction")
@@ -33,6 +35,18 @@ UJointVelocityAction = _opaque("UJointVelocityAction")
 UControlLoop = _opaque("UControlLoop")
 UParallelRobotSimulations = _opaque("UParallelRobotSimulations")
 URobotCamera = _opaque("URobotCamera")
+
+
+class CParallelGripperParameters(ctypes.Structure):
+    _fields_ = [
+        ("capture_radius", ctypes.c_float),
+        ("open_position", ctypes.c_float),
+        ("stiffness", ctypes.c_float),
+        ("damping", ctypes.c_float),
+        ("ramp_seconds", ctypes.c_float),
+        ("slip_force", ctypes.c_float),
+        ("slip_moment", ctypes.c_float),
+    ]
 
 
 class CRobotCameraParameters(ctypes.Structure):
@@ -59,6 +73,8 @@ _RC = P(URobotComponent)
 _RA = P(URobotAction)
 _VC = P(UVacuumCup)
 _VG = P(UVacuumCupGripAction)
+_PG = P(UParallelGripper)
+_PGA = P(UParallelGripperAction)
 _TV = P(UToolVelocityAction)
 _PS = P(UProtectiveStop)
 _JP = P(UJointPositionAction)
@@ -123,6 +139,23 @@ _PROTOTYPES = {
     "vacuumCupGetTargetPosition": ([_VC, _U, _FP], None),
     "vacuumCupGetOffAxis": ([_VC, _U, _FP], None),
     "createVacuumCupGripAction": ([_VC, _I], _VG),
+    "getDefaultParallelGripperParameters": ([P(CParallelGripperParameters)], None),
+    "createParallelGripper": ([_R, _STR, _FP, _FP, _STRS, _U, P(CParallelGripperParameters)], _PG),
+    "parallelGripperSetTarget": ([_PG, _U, _U, _U], None),
+    "parallelGripperGrasp": ([_PG, _U], _I),
+    "parallelGripperRelease": ([_PG, _U], None),
+    "parallelGripperIsHolding": ([_PG, _U], _I),
+    "parallelGripperHasSlipped": ([_PG, _U], _I),
+    "parallelGripperGetGripLoad": ([_PG, _U], _F),
+    "parallelGripperGetPullForce": ([_PG, _U], _F),
+    "parallelGripperGetTargetDistance": ([_PG, _U], _F),
+    "parallelGripperGetTargetRadius": ([_PG, _U], _F),
+    "parallelGripperGetFingerTarget": ([_PG, _U], _F),
+    "parallelGripperGetForceOnTarget": ([_PG, _U, _FP], None),
+    "parallelGripperGetGraspPosition": ([_PG, _U, _FP], None),
+    "parallelGripperGetAxis": ([_PG, _U, _FP], None),
+    "parallelGripperGetTargetPosition": ([_PG, _U, _FP], None),
+    "createParallelGripperAction": ([_PG, _I], _PGA),
     "createToolVelocityAction": ([_R, _F, _F], _TV),
     "toolVelocityActionSetLockedJoints": ([_TV, _STRS, _U], None),
     "toolVelocityActionSetToolAxis": ([_TV, _FP], None),
@@ -163,6 +196,14 @@ _PROTOTYPES = {
     "robotGetToolAxisAll": ([_S, P(_R), _FP], None),
     "robotGetToolForceAll": ([_S, P(_R), _FP], None),
     "robotSetJointPositionsFor": ([_S, P(_R), _UP, _U, _FP, _U], None),
+    "parallelGripperIsHoldingAll": ([_S, P(_PG), _IP], None),
+    "parallelGripperHasSlippedAll": ([_S, P(_PG), _IP], None),
+    "parallelGripperGetGripLoadAll": ([_S, P(_PG), _FP], None),
+    "parallelGripperGetPullForceAll": ([_S, P(_PG), _FP], None),
+    "parallelGripperGetTargetDistanceAll": ([_S, P(_PG), _FP], None),
+    "parallelGripperGetGraspPositionAll": ([_S, P(_PG), _FP], None),
+    "parallelGripperGetAxisAll": ([_S, P(_PG), _FP], None),
+    "parallelGripperSetTargetFor": ([_S, P(_PG), _UP, _U, _UP, _UP], None),
     "vacuumCupIsGrippedAll": ([_S, P(_VC), _IP], None),
     "vacuumCupIsSealBrokenAll": ([_S, P(_VC), _IP], None),
     "vacuumCupGetSealLoadAll": ([_S, P(_VC), _FP], None),
@@ -191,6 +232,8 @@ _UPCASTS = {
     "vacuumCupAsComponent": (_VC, _RC),
     "protectiveStopAsComponent": (_PS, _RC),
     "vacuumCupGripActionAsAction": (_VG, _RA),
+    "parallelGripperAsComponent": (_PG, _RC),
+    "parallelGripperActionAsAction": (_PGA, _RA),
     "toolVelocityActionAsAction": (_TV, _RA),
     "jointPositionActionAsAction": (_JP, _RA),
     "jointVelocityActionAsAction": (_JV, _RA),
@@ -200,6 +243,8 @@ _DESTRUCTORS = {
     "destroyRobot": _R,
     "destroyVacuumCup": _VC,
     "destroyVacuumCupGripAction": _VG,
+    "destroyParallelGripper": _PG,
+    "destroyParallelGripperAction": _PGA,
     "destroyToolVelocityAction": _TV,
     "destroyProtectiveStop": _PS,
     "destroyJointPositionAction": _JP,

@@ -13,7 +13,7 @@
 The robotics plug-in simulates robot arms and their tools on the \ref PhysicsEngineDoc "physics engine", working on plants. It has three levels:
 
 1. **The fruit harvest task** (`FruitHarvestTask`): a complete reinforcement learning task, written in C++, in which a mobile arm with a vacuum cup picks apples (or the fruit of any library plant). `pyhelios.robotlearning.FruitHarvestVecEnv` makes it a vector environment that Stable-Baselines3 trains on unchanged.
-2. **Building blocks** for writing other robot simulations: `Robot`, components that run every physics step (`VacuumCup`, `ToolVelocityAction`, `JointPositionAction`, `JointVelocityAction`, `VacuumCupGripAction`, `ProtectiveStop`), `ControlLoop`, and `ParallelRobotSimulations`, which steps many copies of several scenes together.
+2. **Building blocks** for writing other robot simulations: `Robot`, components that run every physics step (`VacuumCup`, `ParallelGripper`, `ToolVelocityAction`, `JointPositionAction`, `JointVelocityAction`, `VacuumCupGripAction`, `ParallelGripperAction`, `ProtectiveStop`), `ControlLoop`, and `ParallelRobotSimulations`, which steps many copies of several scenes together.
 3. **`RobotCamera`**: color, depth and per-pixel primitive and object images from a fixed camera or one mounted on the robot.
 
 For writing a whole task in Python on the building blocks, see \ref RobotLearningDoc "Robot Learning".
@@ -104,6 +104,8 @@ steps, events = simulations.step(actions)             # actions: (copies, 4)
 tool = Robot.getToolPositionAll(simulations, [robot])   # (copies, 3)
 held = VacuumCup.isGrippedAll(simulations, [cup])
 ```
+
+`ParallelGripper(robot, body_name, grasp_point, approach_axis, finger_joints)` is a two-finger gripper such as a Franka hand. `grasp()` closes it on its target only when the target's center is within `ParallelGripperParameters.capture_radius` (22 mm) of the grasp point between the fingers; it then drives the finger servos onto the target and holds it with springs, as friction between closed fingers would, until the load passes `slip_force` or `slip_moment`. In a `ControlLoop` it lets go of a fruit that slips and ends the control step. `ParallelGripperAction` commands it with one number per control step.
 
 Methods ending in `All` read every copy in one native call, from one object per variant; methods ending in `For` set the listed copies. Every Python object keeps what it was built on alive (a component its robot, a control loop its components, the simulations their engines, loops and actions), and refuses calls once any of those has been destroyed.
 

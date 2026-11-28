@@ -1,5 +1,5 @@
 """
-Tests for the robots and components of the robotics plug-in: Robot, VacuumCup, ToolVelocityAction, ProtectiveStop, joint actions,
+Tests for the robots and components of the robotics plug-in: Robot, VacuumCup, ParallelGripper, ToolVelocityAction, ProtectiveStop, joint actions,
 ControlLoop, ParallelRobotSimulations and RobotCamera. Mirrors helios-core/plugins/robotics/tests/selfTest.cpp with its planar arm.
 """
 
@@ -27,6 +27,9 @@ from pyhelios import (
     VacuumCup,
     VacuumCupGripAction,
     VacuumCupParameters,
+    ParallelGripper,
+    ParallelGripperAction,
+    ParallelGripperParameters,
     ToolVelocityAction,
     ProtectiveStop,
     JointPositionAction,
@@ -59,6 +62,14 @@ PLANAR_ARM_URDF = """<?xml version="1.0"?>
   <joint name="wrist" type="revolute"><origin xyz="0.3 0 0"/><parent link="forearm"/><child link="tool"/><axis xyz="0 -1 0"/><limit lower="-2" upper="2" effort="100" velocity="2"/></joint>
 </robot>
 """
+
+
+# The planar arm with two fingers on its tool body that slide along z about (0.2, 0, 0), clear of the tool's collision sphere
+GRIPPER_ARM_URDF = PLANAR_ARM_URDF.replace("</robot>", """  <link name="finger_left"><inertial><mass value="0.02"/><inertia ixx="1e-6" iyy="1e-6" izz="1e-6" ixy="0" ixz="0" iyz="0"/></inertial></link>
+  <link name="finger_right"><inertial><mass value="0.02"/><inertia ixx="1e-6" iyy="1e-6" izz="1e-6" ixy="0" ixz="0" iyz="0"/></inertial></link>
+  <joint name="finger_left_joint" type="prismatic"><origin xyz="0.2 0 0"/><parent link="tool"/><child link="finger_left"/><axis xyz="0 0 1"/><limit lower="0" upper="0.04" effort="70" velocity="0.2"/></joint>
+  <joint name="finger_right_joint" type="prismatic"><origin xyz="0.2 0 0"/><parent link="tool"/><child link="finger_right"/><axis xyz="0 0 -1"/><limit lower="0" upper="0.04" effort="70" velocity="0.2"/></joint>
+</robot>""")
 
 
 def write_arm(directory) -> str:
@@ -436,3 +447,121 @@ class TestRobotCamera:
         worker.start()
         worker.join()
         assert errors and "thread" in errors[0]
+
+
+@pytest.mark.cross_platform
+class TestParallelGripperParameters:
+
+    def test_dataclass_matches_mirror(self):
+        from dataclasses import fields
+        from pyhelios.wrappers import URobotWrapper as rw
+        assert [f.name for f in fields(ParallelGripperParameters)] == [f[0] for f in rw.CParallelGripperParameters._fields_]
+
+    def test_mirror_matches_c_header(self):
+        import re
+        from pyhelios.wrappers import URobotWrapper as rw
+        header = REPO_ROOT / "native" / "include" / "pyhelios_wrapper_robot.h"
+        if not header.exists():
+            pytest.skip("native/include not available in this test environment")
+        body = re.search(r"typedef struct \{([^}]*)\} PyHeliosParallelGripperParameters;", header.read_text(), flags=re.S).group(1)
+        assert re.findall(r"float (\w+);", body) == [f[0] for f in rw.CParallelGripperParameters._fields_]
+
+    def test_validation(self):
+        ParallelGripperParameters().validate()
+        with pytest.raises(ValueError, match="slip_force"):
+            ParallelGripperParameters(slip_force="strong").validate()
+        with pytest.raises(ValueError, match="capture_radius"):
+            ParallelGripperParameters(capture_radius=0.0).validate()
+        with pytest.raises(ValueError, match="damping"):
+            ParallelGripperParameters(damping=-1.0).validate()
+
+
+@pytest.mark.native_only
+class TestParallelGripper:
+
+    def make_scene(self, tmp_path, slip_force=20.0):
+        path = Path(tmp_path) / "gripper_arm.urdf"
+        path.write_text(GRIPPER_ARM_URDF)
+        context = Context()
+        engine = PhysicsEngine(context)
+        engine.disableMessages()
+        grasp_point = vec3(0.55, 0, 0)
+        fruit = engine.addArticulation(make_fruit(grasp_point, 0.03))
+        robot = Robot(engine, str(path), "arm")
+        add_arm_servos(robot)
+        robot.addJointServo("finger_left_joint", 500.0, 10.0, 70.0, 0.0)
+        robot.addJointServo("finger_right_joint", 500.0, 10.0, 70.0, 0.0)
+        engine.initialize()
+        robot.initialize()
+        gripper = ParallelGripper(robot, "tool", vec3(0.2, 0, 0), vec3(1, 0, 0), ["finger_left_joint", "finger_right_joint"], ParallelGripperParameters(slip_force=slip_force))
+        gripper.setTarget(fruit, 1)
+        return context, engine, robot, gripper, fruit, grasp_point
+
+    @staticmethod
+    def place_grasp(robot, point):
+        """The tool point is 0.1 m short of the grasp point along the tool axis (+x)"""
+        place_tool(robot, vec3(point.x - 0.1, point.y, point.z))
+
+    def test_defaults_match_native(self):
+        import ctypes
+        from pyhelios.wrappers import URobotWrapper as rw
+        c = rw.CParallelGripperParameters()
+        rw.lib.getDefaultParallelGripperParameters(ctypes.byref(c))
+        native = ParallelGripperParameters._from_c(c)
+        for name, value in vars(ParallelGripperParameters()).items():
+            assert getattr(native, name) == pytest.approx(value, rel=1e-6), name
+
+    def test_grasps_only_a_centred_fruit_and_closes_on_it(self, tmp_path):
+        context, engine, robot, gripper, fruit, grasp_point = self.make_scene(tmp_path)
+        assert gripper.getTargetRadius() == pytest.approx(0.03)
+        self.place_grasp(robot, vec3(grasp_point.x, 0, grasp_point.z + 0.03))
+        assert gripper.getTargetDistance() == pytest.approx(0.03, rel=0.02)
+        assert not gripper.grasp()
+        assert gripper.getFingerTarget() == pytest.approx(0.04)
+        self.place_grasp(robot, grasp_point)
+        assert gripper.getTargetDistance() < 1e-3
+        assert gripper.grasp() and gripper.isHolding()
+        assert gripper.getFingerTarget() == pytest.approx(0.03)
+        loop = ControlLoop(engine, 20)  # drives the fingers and applies the grip every physics step
+        loop.addComponent(gripper)
+        for _ in range(15):
+            loop.step(0)
+        left = robot.getJointNames().index("finger_left_joint")
+        assert robot.getJointPositions()[left] == pytest.approx(0.03, rel=0.05)
+        assert gripper.getAxis().x == pytest.approx(1.0, abs=1e-4)
+        gripper.release()
+        assert not gripper.isHolding() and not gripper.hasSlipped()
+
+    def test_slips_in_a_control_loop_when_pulled_too_hard(self, tmp_path):
+        context, engine, robot, gripper, fruit, grasp_point = self.make_scene(tmp_path)
+        loop = ControlLoop(engine, 20)
+        loop.addComponent(gripper)
+        action = ParallelGripperAction(gripper)
+        assert action.getActionSize() == 1
+        self.place_grasp(robot, grasp_point)
+        loop.step(0)
+        converged, back, _, _ = robot.solveInverseKinematics(vec3(grasp_point.x - 0.14, 0, grasp_point.z), vec3(1, 0, 0), ["slide"])
+        assert converged
+        assert gripper.grasp()
+        robot.setJointTargets(back)
+        event = False
+        for _ in range(100):
+            _, event = loop.step(0)
+            if event:
+                break
+        assert event, "the control step ends when the fruit slips"
+        assert gripper.hasSlipped() and not gripper.isHolding()
+        assert gripper.getFingerTarget() == pytest.approx(0.04)
+
+    def test_errors(self, tmp_path):
+        context, engine, robot, gripper, fruit, grasp_point = self.make_scene(tmp_path)
+        with pytest.raises(RoboticsError):
+            ParallelGripper(robot, "missing", vec3(0.2, 0, 0), vec3(1, 0, 0))
+        with pytest.raises(RoboticsError):
+            ParallelGripper(robot, "tool", vec3(0.2, 0, 0), vec3(1, 0, 0), ["no_such_joint"])
+        with pytest.raises(ValueError):
+            ParallelGripper(robot, "tool", vec3(0.2, 0, 0), vec3(1, 0, 0), "finger_left_joint")
+        with pytest.raises(ValueError):
+            ParallelGripperAction(robot)
+        with pytest.raises(RoboticsError):
+            gripper.setTarget(fruit, 0)  # the root has no sphere

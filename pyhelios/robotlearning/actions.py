@@ -85,6 +85,21 @@ class GripAction(ActionView):
         self.per_variant.append(Robotics.VacuumCupGripAction(self.cup.per_variant[scene.variant_index], self.release_unless_positive))
 
 
+class GraspAction(ActionView):
+    """One number: a positive value closes the gripper on a centred target; with release_unless_positive (the default), anything else opens it"""
+
+    def __init__(self, gripper, release_unless_positive: bool = True):
+        from .components import ParallelGripperView
+        if not isinstance(gripper, ParallelGripperView):
+            raise ValueError(f"gripper must be the view a ParallelGripper returned, got {type(gripper).__name__}")
+        super().__init__(f"{gripper.name}.GraspAction")
+        self.gripper = gripper
+        self.release_unless_positive = release_unless_positive
+
+    def _instantiate(self, scene):
+        self.per_variant.append(Robotics.ParallelGripperAction(self.gripper.per_variant[scene.variant_index], self.release_unless_positive))
+
+
 class JointPositionAction(ActionView):
     """One number per joint in [-1, 1], scaled to the joint's range (or the given ranges) as its servo target"""
 

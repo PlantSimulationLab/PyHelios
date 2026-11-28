@@ -125,6 +125,81 @@ class VacuumCup(_ComponentSpec):
         self.parameters = parameters
 
 
+class ParallelGripperView(_ComponentView):
+    """A parallel gripper on every copy's robot"""
+
+    def __init__(self, name):
+        super().__init__(name)
+        self.in_control_loop = True
+
+    def _instantiate(self, scene):
+        spec = self._specs[scene.variant_index]
+        robot = self._robot.per_variant[scene.variant_index]
+        self.per_variant.append(Robotics.ParallelGripper(robot, spec.body, spec.grasp_point, spec.approach_axis, spec.finger_joints, spec.parameters))
+
+    def point(self) -> np.ndarray:
+        """The grasp point between the fingers in every copy (shape (copies, 3))"""
+        return Robotics.ParallelGripper.getGraspPositionAll(self.env.simulations, self.per_variant)
+
+    def axis(self) -> np.ndarray:
+        """The approach axis in every copy"""
+        return Robotics.ParallelGripper.getAxisAll(self.env.simulations, self.per_variant)
+
+    def target_distance(self) -> np.ndarray:
+        """Distance from the grasp point to the target's center"""
+        return Robotics.ParallelGripper.getTargetDistanceAll(self.env.simulations, self.per_variant)
+
+    def holding(self) -> np.ndarray:
+        return Robotics.ParallelGripper.isHoldingAll(self.env.simulations, self.per_variant)
+
+    def slipped(self) -> np.ndarray:
+        return Robotics.ParallelGripper.hasSlippedAll(self.env.simulations, self.per_variant)
+
+    def grip_load(self) -> np.ndarray:
+        """The grip's load as a fraction of what makes the target slip"""
+        return Robotics.ParallelGripper.getGripLoadAll(self.env.simulations, self.per_variant)
+
+    def pull_force(self) -> np.ndarray:
+        return Robotics.ParallelGripper.getPullForceAll(self.env.simulations, self.per_variant)
+
+    def release(self, ids) -> None:
+        """Open the given copies' grippers and let go of what they hold"""
+        env = self.env
+        for copy in np.asarray(ids, dtype=np.int64).reshape(-1):
+            self.per_variant[int(env.copy_variants[copy])].release(int(env.copy_instances[copy]))
+
+    def set_target(self, ids, plant, links) -> None:
+        """The link each of the given copies' grippers can grasp, of a plant (PlantView) or an articulation (its ID)"""
+        ids = np.asarray(ids, dtype=np.int64).reshape(-1)
+        Robotics.ParallelGripper.setTargetFor(self.env.simulations, self.per_variant, ids, _articulation_rows(self.env, plant)[ids], np.asarray(links).reshape(-1))
+
+
+class ParallelGripper(_ComponentSpec):
+    """A two-finger gripper on a body of the robot, grasping at grasp_point and approaching along approach_axis in the body's frame, driving the given finger joints"""
+
+    view_class = ParallelGripperView
+
+    def __init__(self, body: str, grasp_point: vec3, approach_axis: vec3 = None, finger_joints: Sequence[str] = (), parameters: Optional[Robotics.ParallelGripperParameters] = None):
+        approach_axis = approach_axis if approach_axis is not None else vec3(0, 0, 1)
+        if not isinstance(body, str):
+            raise ValueError(f"Body must be a str, got {type(body).__name__}")
+        if not isinstance(grasp_point, vec3):
+            raise ValueError(f"Grasp_point must be a vec3, got {type(grasp_point).__name__}")
+        if not isinstance(approach_axis, vec3):
+            raise ValueError(f"Approach_axis must be a vec3, got {type(approach_axis).__name__}")
+        if isinstance(finger_joints, (str, bytes)) or not all(isinstance(j, str) for j in finger_joints):
+            raise ValueError("Finger_joints must be a sequence of joint names")
+        if parameters is not None:
+            if not isinstance(parameters, Robotics.ParallelGripperParameters):
+                raise ValueError(f"Parameters must be a ParallelGripperParameters, got {type(parameters).__name__}")
+            parameters.validate()
+        self.body = body
+        self.grasp_point = grasp_point
+        self.approach_axis = approach_axis
+        self.finger_joints = list(finger_joints)
+        self.parameters = parameters
+
+
 class ContactByOrganView(_ComponentView):
     """Contact forces on every copy's robot, split by what it touches (plant organs by label, the target, boxes, other bodies)"""
 

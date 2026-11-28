@@ -9,6 +9,7 @@
 #include "Robot.h"
 #include "RobotComponent.h"
 #include "VacuumCup.h"
+#include "ParallelGripper.h"
 #include "ToolVelocityAction.h"
 #include "ProtectiveStop.h"
 #include "JointActions.h"
@@ -34,6 +35,17 @@ typedef struct {
     float shear_limit;
     float moment_limit;
 } PyHeliosRobotVacuumCupParameters;
+
+// Mirror of ParallelGripperParameters (ParallelGripper.h)
+typedef struct {
+    float capture_radius;
+    float open_position;
+    float stiffness;
+    float damping;
+    float ramp_seconds;
+    float slip_force;
+    float slip_moment;
+} PyHeliosParallelGripperParameters;
 
 // Mirror of RobotCameraParameters (RobotCamera.h)
 typedef struct {
@@ -104,6 +116,30 @@ PYHELIOS_API VacuumCupGripAction *createVacuumCupGripAction(VacuumCup *cup, int 
 PYHELIOS_API void destroyVacuumCupGripAction(VacuumCupGripAction *action);
 PYHELIOS_API RobotAction *vacuumCupGripActionAsAction(VacuumCupGripAction *action);
 
+// ---------------------------------------------------------------- ParallelGripper
+PYHELIOS_API void getDefaultParallelGripperParameters(PyHeliosParallelGripperParameters *parameters);
+PYHELIOS_API ParallelGripper *createParallelGripper(Robot *robot, const char *body_name, const float *grasp_point, const float *approach_axis, const char *const *finger_joints, unsigned int finger_count,
+                                                    const PyHeliosParallelGripperParameters *parameters);
+PYHELIOS_API void destroyParallelGripper(ParallelGripper *gripper);
+PYHELIOS_API RobotComponent *parallelGripperAsComponent(ParallelGripper *gripper);
+PYHELIOS_API void parallelGripperSetTarget(ParallelGripper *gripper, unsigned int articulationID, unsigned int link_index, unsigned int instance);
+PYHELIOS_API int parallelGripperGrasp(ParallelGripper *gripper, unsigned int instance);
+PYHELIOS_API void parallelGripperRelease(ParallelGripper *gripper, unsigned int instance);
+PYHELIOS_API int parallelGripperIsHolding(ParallelGripper *gripper, unsigned int instance);
+PYHELIOS_API int parallelGripperHasSlipped(ParallelGripper *gripper, unsigned int instance);
+PYHELIOS_API float parallelGripperGetGripLoad(ParallelGripper *gripper, unsigned int instance);
+PYHELIOS_API float parallelGripperGetPullForce(ParallelGripper *gripper, unsigned int instance);
+PYHELIOS_API float parallelGripperGetTargetDistance(ParallelGripper *gripper, unsigned int instance);
+PYHELIOS_API float parallelGripperGetTargetRadius(ParallelGripper *gripper, unsigned int instance);
+PYHELIOS_API float parallelGripperGetFingerTarget(ParallelGripper *gripper, unsigned int instance);
+PYHELIOS_API void parallelGripperGetForceOnTarget(ParallelGripper *gripper, unsigned int instance, float *force);
+PYHELIOS_API void parallelGripperGetGraspPosition(ParallelGripper *gripper, unsigned int instance, float *position);
+PYHELIOS_API void parallelGripperGetAxis(ParallelGripper *gripper, unsigned int instance, float *axis);
+PYHELIOS_API void parallelGripperGetTargetPosition(ParallelGripper *gripper, unsigned int instance, float *position);
+PYHELIOS_API ParallelGripperAction *createParallelGripperAction(ParallelGripper *gripper, int release_unless_positive);
+PYHELIOS_API void destroyParallelGripperAction(ParallelGripperAction *action);
+PYHELIOS_API RobotAction *parallelGripperActionAsAction(ParallelGripperAction *action);
+
 // ---------------------------------------------------------------- ToolVelocityAction
 PYHELIOS_API ToolVelocityAction *createToolVelocityAction(Robot *robot, float max_speed, float max_lead);
 PYHELIOS_API void destroyToolVelocityAction(ToolVelocityAction *action);
@@ -166,6 +202,15 @@ PYHELIOS_API void robotGetToolPositionAll(ParallelRobotSimulations *simulations,
 PYHELIOS_API void robotGetToolAxisAll(ParallelRobotSimulations *simulations, Robot *const *per_variant, float *axes);
 PYHELIOS_API void robotGetToolForceAll(ParallelRobotSimulations *simulations, Robot *const *per_variant, float *forces);
 PYHELIOS_API void robotSetJointPositionsFor(ParallelRobotSimulations *simulations, Robot *const *per_variant, const unsigned int *copies, unsigned int count, const float *positions, unsigned int joints_per_copy);
+PYHELIOS_API void parallelGripperIsHoldingAll(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, int *holding);
+PYHELIOS_API void parallelGripperHasSlippedAll(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, int *slipped);
+PYHELIOS_API void parallelGripperGetGripLoadAll(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, float *loads);
+PYHELIOS_API void parallelGripperGetPullForceAll(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, float *forces);
+PYHELIOS_API void parallelGripperGetTargetDistanceAll(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, float *distances);
+PYHELIOS_API void parallelGripperGetGraspPositionAll(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, float *positions);
+PYHELIOS_API void parallelGripperGetAxisAll(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, float *axes);
+PYHELIOS_API void parallelGripperSetTargetFor(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, const unsigned int *copies, unsigned int count, const unsigned int *articulationIDs,
+                                              const unsigned int *link_indices);
 PYHELIOS_API void vacuumCupIsGrippedAll(ParallelRobotSimulations *simulations, VacuumCup *const *per_variant, int *gripped);
 PYHELIOS_API void vacuumCupIsSealBrokenAll(ParallelRobotSimulations *simulations, VacuumCup *const *per_variant, int *broken);
 PYHELIOS_API void vacuumCupGetSealLoadAll(ParallelRobotSimulations *simulations, VacuumCup *const *per_variant, float *loads);

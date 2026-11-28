@@ -65,6 +65,10 @@ namespace {
         return requirePointer(cup, "VacuumCup");
     }
 
+    ParallelGripper *requireGripper(ParallelGripper *gripper) {
+        return requirePointer(gripper, "ParallelGripper");
+    }
+
     ParallelRobotSimulations *requireSimulations(ParallelRobotSimulations *simulations) {
         return requirePointer(simulations, "ParallelRobotSimulations");
     }
@@ -128,6 +132,19 @@ namespace {
         cup.shear_limit = p->shear_limit;
         cup.moment_limit = p->moment_limit;
         return cup;
+    }
+
+    ParallelGripperParameters fromC(const PyHeliosParallelGripperParameters *p) {
+        requirePointer(p, "ParallelGripperParameters");
+        ParallelGripperParameters gripper;
+        gripper.capture_radius = p->capture_radius;
+        gripper.open_position = p->open_position;
+        gripper.stiffness = p->stiffness;
+        gripper.damping = p->damping;
+        gripper.ramp_seconds = p->ramp_seconds;
+        gripper.slip_force = p->slip_force;
+        gripper.slip_moment = p->slip_moment;
+        return gripper;
     }
 
 #ifdef HELIOS_ROBOTICS_CAMERA
@@ -367,6 +384,106 @@ extern "C" {
     }
 
     PYHELIOS_API RobotAction *vacuumCupGripActionAsAction(VacuumCupGripAction *action) {
+        return static_cast<RobotAction *>(action);
+    }
+
+    // ---------------------------------------------------------------- ParallelGripper
+
+    PYHELIOS_API void getDefaultParallelGripperParameters(PyHeliosParallelGripperParameters *parameters) {
+        guardedVoid("getDefaultParallelGripperParameters", [&]() {
+            requirePointer(parameters, "ParallelGripperParameters");
+            const ParallelGripperParameters gripper;
+            parameters->capture_radius = gripper.capture_radius;
+            parameters->open_position = gripper.open_position;
+            parameters->stiffness = gripper.stiffness;
+            parameters->damping = gripper.damping;
+            parameters->ramp_seconds = gripper.ramp_seconds;
+            parameters->slip_force = gripper.slip_force;
+            parameters->slip_moment = gripper.slip_moment;
+        });
+    }
+
+    PYHELIOS_API ParallelGripper *createParallelGripper(Robot *robot, const char *body_name, const float *grasp_point, const float *approach_axis, const char *const *finger_joints, unsigned int finger_count,
+                                                        const PyHeliosParallelGripperParameters *parameters) {
+        return guarded<ParallelGripper *>("createParallelGripper", nullptr, [&]() {
+            return new ParallelGripper(requireRobot(robot), requirePointer(body_name, "body_name"), toVec3(grasp_point, "grasp_point"), toVec3(approach_axis, "approach_axis"),
+                                       toStrings(finger_joints, finger_count, "finger_joints"), fromC(parameters));
+        });
+    }
+
+    PYHELIOS_API void destroyParallelGripper(ParallelGripper *gripper) {
+        delete gripper;
+    }
+
+    PYHELIOS_API RobotComponent *parallelGripperAsComponent(ParallelGripper *gripper) {
+        return static_cast<RobotComponent *>(gripper);
+    }
+
+    PYHELIOS_API void parallelGripperSetTarget(ParallelGripper *gripper, unsigned int articulationID, unsigned int link_index, unsigned int instance) {
+        guardedVoid("parallelGripperSetTarget", [&]() { requireGripper(gripper)->setTarget(articulationID, link_index, instance); });
+    }
+
+    PYHELIOS_API int parallelGripperGrasp(ParallelGripper *gripper, unsigned int instance) {
+        return guarded<int>("parallelGripperGrasp", 0, [&]() { return requireGripper(gripper)->grasp(instance) ? 1 : 0; });
+    }
+
+    PYHELIOS_API void parallelGripperRelease(ParallelGripper *gripper, unsigned int instance) {
+        guardedVoid("parallelGripperRelease", [&]() { requireGripper(gripper)->release(instance); });
+    }
+
+    PYHELIOS_API int parallelGripperIsHolding(ParallelGripper *gripper, unsigned int instance) {
+        return guarded<int>("parallelGripperIsHolding", 0, [&]() { return requireGripper(gripper)->isHolding(instance) ? 1 : 0; });
+    }
+
+    PYHELIOS_API int parallelGripperHasSlipped(ParallelGripper *gripper, unsigned int instance) {
+        return guarded<int>("parallelGripperHasSlipped", 0, [&]() { return requireGripper(gripper)->hasSlipped(instance) ? 1 : 0; });
+    }
+
+    PYHELIOS_API float parallelGripperGetGripLoad(ParallelGripper *gripper, unsigned int instance) {
+        return guarded<float>("parallelGripperGetGripLoad", 0.f, [&]() { return requireGripper(gripper)->getGripLoad(instance); });
+    }
+
+    PYHELIOS_API float parallelGripperGetPullForce(ParallelGripper *gripper, unsigned int instance) {
+        return guarded<float>("parallelGripperGetPullForce", 0.f, [&]() { return requireGripper(gripper)->getPullForce(instance); });
+    }
+
+    PYHELIOS_API float parallelGripperGetTargetDistance(ParallelGripper *gripper, unsigned int instance) {
+        return guarded<float>("parallelGripperGetTargetDistance", 0.f, [&]() { return requireGripper(gripper)->getTargetDistance(instance); });
+    }
+
+    PYHELIOS_API float parallelGripperGetTargetRadius(ParallelGripper *gripper, unsigned int instance) {
+        return guarded<float>("parallelGripperGetTargetRadius", 0.f, [&]() { return requireGripper(gripper)->getTargetRadius(instance); });
+    }
+
+    PYHELIOS_API float parallelGripperGetFingerTarget(ParallelGripper *gripper, unsigned int instance) {
+        return guarded<float>("parallelGripperGetFingerTarget", 0.f, [&]() { return requireGripper(gripper)->getFingerTarget(instance); });
+    }
+
+    PYHELIOS_API void parallelGripperGetForceOnTarget(ParallelGripper *gripper, unsigned int instance, float *force) {
+        guardedVoid("parallelGripperGetForceOnTarget", [&]() { fromVec3(requireGripper(gripper)->getForceOnTarget(instance), force, "force"); });
+    }
+
+    PYHELIOS_API void parallelGripperGetGraspPosition(ParallelGripper *gripper, unsigned int instance, float *position) {
+        guardedVoid("parallelGripperGetGraspPosition", [&]() { fromVec3(requireGripper(gripper)->getGraspPosition(instance), position, "position"); });
+    }
+
+    PYHELIOS_API void parallelGripperGetAxis(ParallelGripper *gripper, unsigned int instance, float *axis) {
+        guardedVoid("parallelGripperGetAxis", [&]() { fromVec3(requireGripper(gripper)->getAxis(instance), axis, "axis"); });
+    }
+
+    PYHELIOS_API void parallelGripperGetTargetPosition(ParallelGripper *gripper, unsigned int instance, float *position) {
+        guardedVoid("parallelGripperGetTargetPosition", [&]() { fromVec3(requireGripper(gripper)->getTargetPosition(instance), position, "position"); });
+    }
+
+    PYHELIOS_API ParallelGripperAction *createParallelGripperAction(ParallelGripper *gripper, int release_unless_positive) {
+        return guarded<ParallelGripperAction *>("createParallelGripperAction", nullptr, [&]() { return new ParallelGripperAction(requireGripper(gripper), release_unless_positive != 0); });
+    }
+
+    PYHELIOS_API void destroyParallelGripperAction(ParallelGripperAction *action) {
+        delete action;
+    }
+
+    PYHELIOS_API RobotAction *parallelGripperActionAsAction(ParallelGripperAction *action) {
         return static_cast<RobotAction *>(action);
     }
 
@@ -639,6 +756,45 @@ extern "C" {
                 const float *row = positions + size_t(joints_per_copy) * i;
                 robot->setJointPositions(std::vector<float>(row, row + joints_per_copy), instance);
             });
+        });
+    }
+
+    PYHELIOS_API void parallelGripperIsHoldingAll(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, int *holding) {
+        guardedVoid("parallelGripperIsHoldingAll", [&]() { gatherScalar(simulations, per_variant, holding, "grippers", [](ParallelGripper *g, uint i) { return g->isHolding(i) ? 1 : 0; }); });
+    }
+
+    PYHELIOS_API void parallelGripperHasSlippedAll(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, int *slipped) {
+        guardedVoid("parallelGripperHasSlippedAll", [&]() { gatherScalar(simulations, per_variant, slipped, "grippers", [](ParallelGripper *g, uint i) { return g->hasSlipped(i) ? 1 : 0; }); });
+    }
+
+    PYHELIOS_API void parallelGripperGetGripLoadAll(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, float *loads) {
+        guardedVoid("parallelGripperGetGripLoadAll", [&]() { gatherScalar(simulations, per_variant, loads, "grippers", [](ParallelGripper *g, uint i) { return g->getGripLoad(i); }); });
+    }
+
+    PYHELIOS_API void parallelGripperGetPullForceAll(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, float *forces) {
+        guardedVoid("parallelGripperGetPullForceAll", [&]() { gatherScalar(simulations, per_variant, forces, "grippers", [](ParallelGripper *g, uint i) { return g->getPullForce(i); }); });
+    }
+
+    PYHELIOS_API void parallelGripperGetTargetDistanceAll(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, float *distances) {
+        guardedVoid("parallelGripperGetTargetDistanceAll", [&]() { gatherScalar(simulations, per_variant, distances, "grippers", [](ParallelGripper *g, uint i) { return g->getTargetDistance(i); }); });
+    }
+
+    PYHELIOS_API void parallelGripperGetGraspPositionAll(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, float *positions) {
+        guardedVoid("parallelGripperGetGraspPositionAll", [&]() { gatherVec3(simulations, per_variant, positions, "grippers", [](ParallelGripper *g, uint i) { return g->getGraspPosition(i); }); });
+    }
+
+    PYHELIOS_API void parallelGripperGetAxisAll(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, float *axes) {
+        guardedVoid("parallelGripperGetAxisAll", [&]() { gatherVec3(simulations, per_variant, axes, "grippers", [](ParallelGripper *g, uint i) { return g->getAxis(i); }); });
+    }
+
+    PYHELIOS_API void parallelGripperSetTargetFor(ParallelRobotSimulations *simulations, ParallelGripper *const *per_variant, const unsigned int *copies, unsigned int count, const unsigned int *articulationIDs,
+                                                  const unsigned int *link_indices) {
+        guardedVoid("parallelGripperSetTargetFor", [&]() {
+            if (count > 0) {
+                requirePointer(articulationIDs, "articulationIDs");
+                requirePointer(link_indices, "link_indices");
+            }
+            forListedCopies(simulations, per_variant, copies, count, "grippers", [&](unsigned int i, ParallelGripper *gripper, uint instance) { gripper->setTarget(articulationIDs[i], link_indices[i], instance); });
         });
     }
 

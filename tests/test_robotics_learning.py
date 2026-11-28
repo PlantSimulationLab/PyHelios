@@ -116,6 +116,22 @@ class TestEarlyValidation:
         with pytest.raises(ValueError):
             VacuumCup("tool", vec3(0.1, 0, 0), parameters={"pull_limit": 40})
 
+    def test_parallel_gripper_arguments(self):
+        from pyhelios.types import RGBcolor
+        from pyhelios.robotlearning.components import ParallelGripper
+        from pyhelios.robotlearning.actions import GraspAction
+        ParallelGripper("hand", vec3(0, 0, 0.1), vec3(0, 0, 1), ["finger_1", "finger_2"])
+        with pytest.raises(ValueError):
+            ParallelGripper("hand", RGBcolor(1, 0, 0))
+        with pytest.raises(ValueError):
+            ParallelGripper("hand", vec3(0, 0, 0.1), approach_axis=RGBcolor(0, 0, 1))
+        with pytest.raises(ValueError):
+            ParallelGripper("hand", vec3(0, 0, 0.1), finger_joints="finger_1")
+        with pytest.raises(ValueError):
+            ParallelGripper("hand", vec3(0, 0, 0.1), parameters={"slip_force": 100})
+        with pytest.raises(ValueError):
+            GraspAction("not a gripper view")
+
     def test_action_vectors(self):
         from pyhelios.types import RGBcolor, vec2
         from pyhelios.robotlearning.scene import RobotView

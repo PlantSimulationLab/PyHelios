@@ -3,7 +3,8 @@ High-level interface to the robots and components of the Helios robotics plug-in
 
 A Robot is a model (URDF or MJCF) loaded into a PhysicsEngine, with servos on its joints and a tool. Components act on it every
 physics step in native code: actions turn each control step's numbers into motion (ToolVelocityAction, JointPositionAction,
-JointVelocityAction, VacuumCupGripAction), and other components hold, sense or stop (VacuumCup, ProtectiveStop). A ControlLoop runs
+JointVelocityAction, VacuumCupGripAction, ParallelGripperAction), and other components hold, sense or stop (VacuumCup, ParallelGripper,
+ProtectiveStop). A ControlLoop runs
 a scene's components through a control step; ParallelRobotSimulations steps every instance (copy) of several scenes (variants)
 together, on worker threads, from one array of actions.
 
@@ -19,7 +20,7 @@ import ctypes
 import math
 import numbers
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -31,7 +32,7 @@ from .wrappers.DataTypes import vec2, vec3, RGBcolor
 from .Context import Context, check_context_alive
 from .exceptions import HeliosError
 from .PhysicsEngine import PhysicsEngine, ContactSensor, NearestPlantOrgan
-from .FruitHarvestTask import VacuumCupParameters
+from .FruitHarvestTask import VacuumCupParameters, _check_number
 
 
 class RoboticsError(HeliosError):
@@ -471,6 +472,167 @@ class VacuumCupGripAction(_Action):
         super().__init__(cup._engine, cup)
         self._set(cup._call("VacuumCupGripAction()", lambda c: rw.lib.createVacuumCupGripAction(c, int(bool(release_unless_positive)))))
         self.cup = cup
+
+
+@dataclass
+class ParallelGripperParameters:
+    """Settings of a parallel gripper. The defaults match ParallelGripperParameters in the robotics plug-in (a Franka hand)."""
+    #: The gripper grasps its target only when the target's center is within this distance in meters of the grasp point between the fingers
+    capture_radius: float = 0.022
+    #: Position of each finger joint when open, in meters for a slide (the Franka hand's fingers open to 0.04 m each)
+    open_position: float = 0.04
+    #: Stiffness in N/m of the springs that hold a grasped target where the fingers have it
+    stiffness: float = 4000.0
+    #: Damping in N s/m of those springs
+    damping: float = 40.0
+    #: Seconds over which the grip builds up after grasping, as the fingers close
+    ramp_seconds: float = 0.2
+    #: Load in newtons on the grip above which the target slips out of the fingers
+    slip_force: float = 110.0
+    #: Moment in N m about the grasp point above which the target turns out of the fingers
+    slip_moment: float = 2.0
+
+    def validate(self) -> None:
+        for f in fields(self):
+            _check_number("ParallelGripperParameters", f.name, getattr(self, f.name), minimum=0)
+        for name in ("capture_radius", "stiffness", "slip_force", "slip_moment"):
+            if not getattr(self, name) > 0:
+                raise ValueError(f"ParallelGripperParameters.{name} must be positive, got {getattr(self, name)}")
+
+    def _to_c(self) -> rw.CParallelGripperParameters:
+        return rw.CParallelGripperParameters(*(float(getattr(self, f.name)) for f in fields(self)))
+
+    @classmethod
+    def _from_c(cls, c: rw.CParallelGripperParameters) -> "ParallelGripperParameters":
+        return cls(**{f.name: float(getattr(c, f.name)) for f in fields(cls)})
+
+
+class ParallelGripper(_Component):
+    """
+    A two-finger gripper on a body of a robot, such as a Franka hand. It grasps its target link (a sphere, such as a fruit) only when the
+    target's center is within the capture radius of the grasp point between the fingers, closes its servo-driven fingers on it, and holds it
+    where it grasped it with springs until the load passes its slip limits. This is how OrchardBench models a Franka hand's grasp.
+    """
+
+    _destructor = "destroyParallelGripper"
+    _as_component = "parallelGripperAsComponent"
+    _kind = "ParallelGripper"
+
+    def __init__(self, robot: Robot, body_name: str, grasp_point: vec3, approach_axis: vec3, finger_joints: Sequence[str] = (),
+                 parameters: Optional[ParallelGripperParameters] = None):
+        if not isinstance(robot, Robot):
+            raise ValueError(f"robot must be a Robot, got {type(robot).__name__}")
+        parameters = parameters if parameters is not None else ParallelGripperParameters()
+        if not isinstance(parameters, ParallelGripperParameters):
+            raise ValueError(f"parameters must be a ParallelGripperParameters, got {type(parameters).__name__}")
+        parameters.validate()
+        super().__init__(robot.engine, robot)
+        c = parameters._to_c()
+        names, count = _names(finger_joints, "finger_joints")
+        self._set(robot._call("ParallelGripper()", lambda r: rw.lib.createParallelGripper(r, pe.encode(body_name), _vec3_arg(grasp_point, "grasp_point"), _vec3_arg(approach_axis, "approach_axis"),
+                                                                                          names, count, ctypes.byref(c))))
+        self.robot = robot
+
+    def setTarget(self, articulationID: int, link_index: int, instance: int = 0) -> None:
+        self._call("setTarget()", rw.lib.parallelGripperSetTarget, _index(articulationID, "articulationID"), _index(link_index, "link_index"), _index(instance, "instance"))
+
+    def grasp(self, instance: int = 0) -> bool:
+        """Close on the target if its center is within the capture radius of the grasp point; returns whether the gripper holds it"""
+        return bool(self._call("grasp()", rw.lib.parallelGripperGrasp, _index(instance, "instance")))
+
+    def release(self, instance: int = 0) -> None:
+        """Open the fingers and let go of the target"""
+        self._call("release()", rw.lib.parallelGripperRelease, _index(instance, "instance"))
+
+    def isHolding(self, instance: int = 0) -> bool:
+        return bool(self._call("isHolding()", rw.lib.parallelGripperIsHolding, _index(instance, "instance")))
+
+    def hasSlipped(self, instance: int = 0) -> bool:
+        """Whether the target slipped out of the fingers under load since the instance was reset or the gripper last grasped"""
+        return bool(self._call("hasSlipped()", rw.lib.parallelGripperHasSlipped, _index(instance, "instance")))
+
+    def getGripLoad(self, instance: int = 0) -> float:
+        """The grip's load as a fraction of what makes the target slip"""
+        return self._call("getGripLoad()", rw.lib.parallelGripperGetGripLoad, _index(instance, "instance"))
+
+    def getPullForce(self, instance: int = 0) -> float:
+        """Pull in newtons on the target toward the hand, against the approach axis"""
+        return self._call("getPullForce()", rw.lib.parallelGripperGetPullForce, _index(instance, "instance"))
+
+    def getTargetDistance(self, instance: int = 0) -> float:
+        """Distance in meters from the grasp point to the target's center"""
+        return self._call("getTargetDistance()", rw.lib.parallelGripperGetTargetDistance, _index(instance, "instance"))
+
+    def getTargetRadius(self, instance: int = 0) -> float:
+        return self._call("getTargetRadius()", rw.lib.parallelGripperGetTargetRadius, _index(instance, "instance"))
+
+    def getFingerTarget(self, instance: int = 0) -> float:
+        """Finger joint position the fingers are driven to: open, or closed on the held target's radius"""
+        return self._call("getFingerTarget()", rw.lib.parallelGripperGetFingerTarget, _index(instance, "instance"))
+
+    def _vec3(self, method_name, fn, instance):
+        out = _vec3_out()
+        self._call(method_name, fn, _index(instance, "instance"), out)
+        return _to_vec3(out)
+
+    def getForceOnTarget(self, instance: int = 0) -> vec3:
+        return self._vec3("getForceOnTarget()", rw.lib.parallelGripperGetForceOnTarget, instance)
+
+    def getGraspPosition(self, instance: int = 0) -> vec3:
+        return self._vec3("getGraspPosition()", rw.lib.parallelGripperGetGraspPosition, instance)
+
+    def getAxis(self, instance: int = 0) -> vec3:
+        return self._vec3("getAxis()", rw.lib.parallelGripperGetAxis, instance)
+
+    def getTargetPosition(self, instance: int = 0) -> vec3:
+        return self._vec3("getTargetPosition()", rw.lib.parallelGripperGetTargetPosition, instance)
+
+    @staticmethod
+    def isHoldingAll(simulations: "ParallelRobotSimulations", grippers: Sequence["ParallelGripper"]) -> np.ndarray:
+        return simulations._gather_scalar("isHoldingAll()", rw.lib.parallelGripperIsHoldingAll, grippers, ParallelGripper, rw._PG, np.int32).astype(bool)
+
+    @staticmethod
+    def hasSlippedAll(simulations: "ParallelRobotSimulations", grippers: Sequence["ParallelGripper"]) -> np.ndarray:
+        return simulations._gather_scalar("hasSlippedAll()", rw.lib.parallelGripperHasSlippedAll, grippers, ParallelGripper, rw._PG, np.int32).astype(bool)
+
+    @staticmethod
+    def getGripLoadAll(simulations: "ParallelRobotSimulations", grippers: Sequence["ParallelGripper"]) -> np.ndarray:
+        return simulations._gather_scalar("getGripLoadAll()", rw.lib.parallelGripperGetGripLoadAll, grippers, ParallelGripper, rw._PG, np.float32)
+
+    @staticmethod
+    def getPullForceAll(simulations: "ParallelRobotSimulations", grippers: Sequence["ParallelGripper"]) -> np.ndarray:
+        return simulations._gather_scalar("getPullForceAll()", rw.lib.parallelGripperGetPullForceAll, grippers, ParallelGripper, rw._PG, np.float32)
+
+    @staticmethod
+    def getTargetDistanceAll(simulations: "ParallelRobotSimulations", grippers: Sequence["ParallelGripper"]) -> np.ndarray:
+        return simulations._gather_scalar("getTargetDistanceAll()", rw.lib.parallelGripperGetTargetDistanceAll, grippers, ParallelGripper, rw._PG, np.float32)
+
+    @staticmethod
+    def getGraspPositionAll(simulations: "ParallelRobotSimulations", grippers: Sequence["ParallelGripper"]) -> np.ndarray:
+        return simulations._gather3("getGraspPositionAll()", rw.lib.parallelGripperGetGraspPositionAll, grippers, ParallelGripper, rw._PG)
+
+    @staticmethod
+    def getAxisAll(simulations: "ParallelRobotSimulations", grippers: Sequence["ParallelGripper"]) -> np.ndarray:
+        return simulations._gather3("getAxisAll()", rw.lib.parallelGripperGetAxisAll, grippers, ParallelGripper, rw._PG)
+
+    @staticmethod
+    def setTargetFor(simulations: "ParallelRobotSimulations", grippers: Sequence["ParallelGripper"], copies: Sequence[int], articulationIDs: Sequence[int], link_indices: Sequence[int]) -> None:
+        simulations._set_links("setTargetFor()", rw.lib.parallelGripperSetTargetFor, grippers, ParallelGripper, rw._PG, copies, articulationIDs, link_indices)
+
+
+class ParallelGripperAction(_Action):
+    """One action number: a positive value closes the gripper on a centred target; with release_unless_positive (the default), anything else opens it"""
+
+    _destructor = "destroyParallelGripperAction"
+    _as_action = "parallelGripperActionAsAction"
+    _kind = "ParallelGripperAction"
+
+    def __init__(self, gripper: ParallelGripper, release_unless_positive: bool = True):
+        if not isinstance(gripper, ParallelGripper):
+            raise ValueError(f"gripper must be a ParallelGripper, got {type(gripper).__name__}")
+        super().__init__(gripper._engine, gripper)
+        self._set(gripper._call("ParallelGripperAction()", lambda g: rw.lib.createParallelGripperAction(g, int(bool(release_unless_positive)))))
+        self.gripper = gripper
 
 
 class ToolVelocityAction(_Action):

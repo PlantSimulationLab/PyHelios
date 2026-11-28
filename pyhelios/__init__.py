@@ -241,6 +241,9 @@ try:
         RoboticsError,
         VacuumCup,
         VacuumCupGripAction,
+        ParallelGripper,
+        ParallelGripperAction,
+        ParallelGripperParameters,
         ToolVelocityAction,
         ProtectiveStop,
         JointPositionAction,
@@ -256,6 +259,9 @@ except (AttributeError, ImportError):
     RoboticsError = None
     VacuumCup = None
     VacuumCupGripAction = None
+    ParallelGripper = None
+    ParallelGripperAction = None
+    ParallelGripperParameters = None
     ToolVelocityAction = None
     ProtectiveStop = None
     JointPositionAction = None
