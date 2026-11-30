@@ -22,6 +22,14 @@ Three disjoint sets of trees are used: training trees, validation trees (on whic
 (used only for the final report, which compares each policy with the scripted controller on the same trees and episodes). Each set
 is screened first (two_arm_harvest.screen_tree), so that seeds with no fruit in reach are skipped before the minutes of building.
 
+--task three_level trains the three-level harvester instead (pyhelios.robotlearning.tasks.three_level_harvest), which picks from a row
+of three trees while it drives down it: its variants are row numbers (row r holds tree seeds 3r to 3r + 2), screened with
+three_level_harvest.screen_row(), and its scripted controller is three_level_harvest.scripted_actions(), with the CP-SAT scheduler
+giving each arm its fruit.
+
+    python docs/examples/two_arm_harvest.py train --task three_level --mode residual --train-trees 1-40 --train-count 8 --copies 2 \
+        --validation-trees 201-230 --validation-count 4 --test-trees 101-150 --test-count 12 --output runs/three_level
+
 Needs the robotics plug-in (build_scripts/build_helios) and pip install pyhelios3d[rl].
 """
 
@@ -32,8 +40,25 @@ from pathlib import Path
 
 import numpy as np
 
+import importlib
+
 from pyhelios import robotlearning as rl
 from pyhelios.robotlearning.tasks.two_arm_harvest import scripted_actions  # registers "two_arm_apple_harvest"
+
+#: The tasks this script trains: registered name, module, and the module's screening function
+TASKS = {"two_arm": ("two_arm_apple_harvest", "pyhelios.robotlearning.tasks.two_arm_harvest", "screen_tree"),
+         "three_level": ("three_level_apple_harvest", "pyhelios.robotlearning.tasks.three_level_harvest", "screen_row")}
+TASK_NAME = "two_arm_apple_harvest"
+SCREEN = None
+
+
+def select_task(name):
+    """Point the script at a task: its registered name, its scripted controller and its screening function"""
+    global TASK_NAME, scripted_actions, SCREEN
+    TASK_NAME, module_name, screen_name = TASKS[name]
+    module = importlib.import_module(module_name)
+    scripted_actions = module.scripted_actions
+    SCREEN = getattr(module, screen_name)
 
 
 def parse_seeds(text):
@@ -45,7 +70,7 @@ def parse_seeds(text):
 
 
 def make_env(seeds, copies, threads, seed):
-    return rl.make_vec_env("two_arm_apple_harvest", variants=seeds, copies_per_variant=copies, threads=threads, seed=seed)
+    return rl.make_vec_env(TASK_NAME, variants=seeds, copies_per_variant=copies, threads=threads, seed=seed)
 
 
 def screen_seeds(seeds, count, processes, label):
@@ -56,21 +81,25 @@ def screen_seeds(seeds, count, processes, label):
     import multiprocessing
     import os
     from concurrent.futures import ProcessPoolExecutor
-    from pyhelios.robotlearning.tasks.two_arm_harvest import screen_tree
     usable = []
     threads_before = os.environ.get("OMP_NUM_THREADS")
     os.environ["OMP_NUM_THREADS"] = "1"  # read by each spawned process as it loads Helios
     try:
         with ProcessPoolExecutor(max_workers=processes, mp_context=multiprocessing.get_context("spawn")) as pool:
             for start in range(0, len(seeds), processes):
-                for report in pool.map(screen_tree, seeds[start:start + processes]):
+                for report in pool.map(SCREEN, seeds[start:start + processes]):
+                    variant = report["seed"] if "seed" in report else report["row"]
                     if report["usable"]:
-                        usable.append(report["seed"])
+                        usable.append(variant)
                     else:
-                        reason = ("no fruit in reach" if not (report["candidates"]["left"] or report["candidates"]["right"])
-                                  else f"{len(report['links_below_ground'])} links start below the ground" if report["links_below_ground"]
-                                  else f"{len(report['links_in_bin'])} links start inside the bin")
-                        print(f"{label} tree {report['seed']} skipped: {reason}", flush=True)
+                        # A tree's report lists links and candidate fruit per arm; a row's counts them per tree
+                        if "row" in report:
+                            below_count, found = sum(report["links_below_ground"]), sum(report["candidates"])
+                        else:
+                            below_count, found = len(report["links_below_ground"]), sum(len(c) for c in report["candidates"].values())
+                        reason = ("no fruit in reach" if not found else f"{below_count} links start below the ground" if below_count
+                                  else f"{len(report.get('links_in_bin', []))} links start inside the bin")
+                        print(f"{label} {'row' if 'row' in report else 'tree'} {variant} skipped: {reason}", flush=True)
                 if len(usable) >= count:
                     break
     finally:
@@ -392,7 +421,7 @@ def evaluate(args):
         controller = scripted_actions
     elif args.controller == "random":
         rng = np.random.default_rng(0)
-        controller = lambda o: rng.uniform(-1, 1, (o.shape[0], 8)).astype(np.float32)
+        controller = lambda o: rng.uniform(-1, 1, (o.shape[0], env.action_space.shape[0])).astype(np.float32)
     else:
         _, _, controller = load_policy(args.controller)
     print(json.dumps(evaluate_controller(env, controller, args.episodes), indent=1))
@@ -403,6 +432,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("train")
+    p.add_argument("--task", choices=list(TASKS), default="two_arm", help="the harvester to train")
     p.add_argument("--train-trees", default="1-40", help="seeds to screen for training trees")
     p.add_argument("--train-count", type=int, default=16, help="training trees to use: the first usable seeds")
     p.add_argument("--validation-trees", default="201-220", help="seeds to screen for the trees the best policy is chosen on")
@@ -429,6 +459,7 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--output", default="runs/two_arm")
     p = sub.add_parser("evaluate")
+    p.add_argument("--task", choices=list(TASKS), default="two_arm")
     p.add_argument("--trees", default="101-104")
     p.add_argument("--controller", default="scripted", help="scripted, random, or the path of a policy saved by train (without .zip)")
     p.add_argument("--copies", type=int, default=1)
@@ -436,6 +467,7 @@ def main():
     p.add_argument("--threads", type=int, default=8)
     p.add_argument("--seed", type=int, default=2000)
     args = parser.parse_args()
+    select_task(args.task)
     (train if args.command == "train" else evaluate)(args)
 
 
