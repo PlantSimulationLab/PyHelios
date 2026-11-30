@@ -290,8 +290,8 @@ def train(args):
     validation_seed = args.seed + 500
 
     def validate(controller):
-        """A controller on the validation trees, on the same episodes every time it is called"""
-        return summarize([(None, info) for info in one_episode_each(validation_env, controller, validation_seed)])
+        """A controller on the validation trees, on the same episodes every time it is called (one per tree and validation seed)"""
+        return summarize([(None, info) for k in range(args.validation_seeds) for info in one_episode_each(validation_env, controller, validation_seed + k)])
 
     best = output / "best"
     best_score_path = output / "best_score.json"
@@ -368,21 +368,52 @@ def train(args):
             resume = True  # the main training continues the step count
 
     class Progress(BaseCallback):
+        """Validates and checkpoints every --eval-every steps, logging with it how PPO's updates went since the last report"""
+        UPDATE_STATISTICS = ("approx_kl", "clip_fraction", "explained_variance", "value_loss", "policy_gradient_loss", "entropy_loss")
+
         def __init__(self):
             super().__init__()
             self.next_report = (model.num_timesteps // args.eval_every + 1) * args.eval_every
             self.start = time.time()
             self.start_steps = model.num_timesteps
+            self.updates = []
+
+        def _on_rollout_start(self):
+            # PPO's statistics for the update it has just made are still in its logger until it dumps them after this rollout
+            values = self.model.logger.name_to_value
+            if "train/approx_kl" in values:
+                self.updates.append({name: float(values["train/" + name]) for name in self.UPDATE_STATISTICS})
+                self.updates[-1]["correction"] = self.mean_correction()
+
+        def mean_correction(self):
+            """The mean size of the policy's deterministic action (the correction, in residual mode) over the last rollout's states"""
+            observations = self.model.rollout_buffer.observations.reshape(-1, self.model.rollout_buffer.observations.shape[-1])
+            with torch.no_grad():
+                actions = self.model.policy._predict(torch.as_tensor(observations[::8]), deterministic=True)
+            return float(actions.abs().mean())
+
+        def statistics(self):
+            """Update statistics averaged since the last report, and the training episodes' mean return"""
+            report = {name: float(np.mean([u[name] for u in self.updates])) for name in self.updates[0]} if self.updates else {}
+            report["updates"] = len(self.updates)
+            if self.model.ep_info_buffer:
+                report["training_return"] = float(np.mean([e["r"] for e in self.model.ep_info_buffer]))
+            self.updates = []
+            return report
 
         def _on_step(self):
             if self.num_timesteps >= self.next_report:
                 self.next_report += args.eval_every
                 normalize = self.model.get_vec_normalize_env()
+                updates = self.statistics()
                 result = validate(controller_of(self.model, normalize, residual_scale))
                 rate = (self.num_timesteps - self.start_steps) / (time.time() - self.start)
-                print(f"steps {self.num_timesteps:9d}  {rate:5.0f} steps/s  action std {action_std(self.model):.3f}  validation {result}", flush=True)
+                shown = "  ".join(f"{k} {v:.4g}" for k, v in updates.items())
+                print(f"steps {self.num_timesteps:9d}  {rate:5.0f} steps/s  action std {action_std(self.model):.3f}  updates: {shown}", flush=True)
+                print(f"    validation {result}", flush=True)
                 with open(log_path, "a") as f:
-                    f.write(json.dumps({"steps": int(self.num_timesteps), "controller": "policy", "action_std": action_std(self.model), **result}) + "\n")
+                    f.write(json.dumps({"steps": int(self.num_timesteps), "controller": "policy", "action_std": action_std(self.model), "time": time.time(),
+                                        "updates": updates, **result}) + "\n")
                 self.model.save(str(checkpoint))
                 normalize.save(str(checkpoint) + "_normalization.pkl")
                 keep_if_best(self.model, normalize, result, f"PPO at {self.num_timesteps} steps")
@@ -437,6 +468,7 @@ def main():
     p.add_argument("--train-count", type=int, default=16, help="training trees to use: the first usable seeds")
     p.add_argument("--validation-trees", default="201-220", help="seeds to screen for the trees the best policy is chosen on")
     p.add_argument("--validation-count", type=int, default=6)
+    p.add_argument("--validation-seeds", type=int, default=1, help="episodes on each validation tree each time a policy is validated")
     p.add_argument("--test-trees", default="101-160", help="seeds to screen for the trees of the final report")
     p.add_argument("--test-count", type=int, default=20)
     p.add_argument("--copies", type=int, default=1, help="copies of each training tree")
