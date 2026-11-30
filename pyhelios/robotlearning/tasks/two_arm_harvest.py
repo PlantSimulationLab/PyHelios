@@ -287,6 +287,19 @@ def stem_stiffness_scales(articulation, stiffness: float) -> dict:
     return scales
 
 
+def settled_stem_reference(engine, articulation_id: int, bearing: int, bearing_rest: np.ndarray, settled_fruit: np.ndarray, instance: int = 0) -> np.ndarray:
+    """
+    The point in a fruit's bearing internode's rest frame that lands where the fruit hangs in the engine's current pose, which is then the
+    fruit's natural position relative to that internode: PhysicsEngine.getLinkPointPosition() of it follows the internode as it moves. Taken
+    on the settled tree, it measures a stem's bend from how the fruit hangs under gravity, not from the tree as it was grown.
+    """
+    r0 = np.asarray(bearing_rest, float)
+    points = [r0, r0 + [1.0, 0, 0], r0 + [0, 1.0, 0], r0 + [0, 0, 1.0]]
+    mapped = [np.array(engine.getLinkPointPosition(articulation_id, bearing, vec3(*map(float, q)), instance).to_list()) for q in points]
+    A = np.stack([mapped[1] - mapped[0], mapped[2] - mapped[0], mapped[3] - mapped[0]], axis=1)
+    return r0 + np.linalg.solve(A, np.asarray(settled_fruit, float) - mapped[0])
+
+
 def draw_detach_forces(rng: np.random.Generator, count: int, mean: float, sd: float, low: float, high: float) -> np.ndarray:
     """count forces from a normal distribution kept within [low, high] (values outside it are drawn again)"""
     forces = rng.normal(mean, sd, count) if sd > 0 else np.full(count, float(mean))
@@ -646,6 +659,12 @@ class TwoArmAppleHarvest(RobotTask):
         # The internode each candidate fruit hangs from, per variant
         self.bearing = [{int(link): int(self.plant.articulations[v].findBearingInternode(int(link))) for link in self.all_candidates[v]} for v in range(env.variant_count)]
         self.rest_positions = [self.plant.articulations[v].getLinkPositions() for v in range(env.variant_count)]
+        # Each candidate's natural position relative to the internode it hangs from, as it hangs on the settled tree (stem_bend_now())
+        self.stem_reference = []
+        for v in range(env.variant_count):
+            engine, articulation = env.scenes[v].engine, self.plant.articulation_ids[v]
+            self.stem_reference.append({int(link): settled_stem_reference(engine, articulation, self.bearing[v][int(link)], self.rest_positions[v][self.bearing[v][int(link)]],
+                                                                          engine.getLinkPositions(articulation, [int(link)], 0)[0]) for link in self.all_candidates[v]})
         self.base_detach_force = [dict() for _ in range(n)]  # the straight-pull detach force of each candidate fruit, drawn each episode
         self.critical_bend = [dict() for _ in range(n)]
         self.bend_adjusted = [dict() for _ in range(n)]  # fruit whose detach force is lowered for a bent stem, and the force set
@@ -889,6 +908,18 @@ class TwoArmAppleHarvest(RobotTask):
             self.step_reward -= self.snap_penalty * (broken - self.previously_broken)
             self.previously_broken = broken
 
+    def stem_bend_now(self, copy: int, link: int) -> float:
+        """Degrees a candidate fruit's stem is bent from its natural direction in a copy, where the fruit and the wood it hangs from are now"""
+        env = self.env
+        variant, instance = int(env.copy_variants[copy]), int(env.copy_instances[copy])
+        engine, articulation = env.scenes[variant].engine, self.plant.articulation_ids[variant]
+        bearing = self.bearing[variant][link]
+        reference = self.stem_reference[variant][link]
+        natural = engine.getLinkPointPosition(articulation, bearing, vec3(*map(float, reference)), instance).to_list()
+        base = np.array(engine.getLinkPosition(articulation, bearing, instance).to_list())
+        fruit = engine.getLinkPosition(articulation, link, instance).to_list()
+        return float(stem_bend_angle([base], [fruit], [natural])[0])
+
     def _update_held_stems(self):
         """
         For each held fruit: how far its stem is bent, and how far the wood it hangs from has been dragged since the cup took hold (which
@@ -904,8 +935,8 @@ class TwoArmAppleHarvest(RobotTask):
                 link, variant, instance = int(self.target[arm][copy]), int(env.copy_variants[copy]), int(env.copy_instances[copy])
                 engine, articulation = env.scenes[variant].engine, self.plant.articulation_ids[variant]
                 bearing = self.bearing[variant][link]
-                rest = self.rest_positions[variant][link]
-                natural = engine.getLinkPointPosition(articulation, bearing, vec3(float(rest[0]), float(rest[1]), float(rest[2])), instance).to_list()
+                reference = self.stem_reference[variant][link]
+                natural = engine.getLinkPointPosition(articulation, bearing, vec3(*map(float, reference)), instance).to_list()
                 base = np.array(engine.getLinkPosition(articulation, bearing, instance).to_list())
                 fruit = engine.getLinkPosition(articulation, link, instance).to_list()
                 bend = float(stem_bend_angle([base], [fruit], [natural])[0])
@@ -987,49 +1018,61 @@ def scripted_actions(observations: np.ndarray, seat: float = 0.03, standoff: flo
     actions = np.zeros((observations.shape[0], 8), np.float32)
     for k in range(2):
         block = observations[:, ARM_OBSERVATION_SIZE * k:ARM_OBSERVATION_SIZE * (k + 1)]
-        to = block[:, ARM_INDEX["to_target"]]
-        extension = block[:, ARM_INDEX["joints"]][:, 2]
-        has_target = block[:, ARM_INDEX["has_target"]][:, 0] > 0.5
-        gripped = block[:, ARM_INDEX["gripped"]][:, 0] > 0.5
-        carrying = block[:, ARM_INDEX["carrying"]][:, 0] > 0.5
-        pressed = gripped & ~carrying & (10.0 * block[:, ARM_INDEX["contact"]][:, 0] > pressed_newtons)
-        hard = pressed & (10.0 * block[:, ARM_INDEX["contact"]][:, 0] > give_up_newtons)
-        off_line = np.hypot(to[:, 1], to[:, 2])
-        lined_up = off_line < 0.004
-        # Held back by a standoff plus three quarters of the distance still off the line, then in to where the fruit seats in the mouth
-        wanted = np.where(lined_up, seat, seat + standoff + np.minimum(0.75 * off_line, 0.2))
-        a = actions[:, 4 * k:4 * k + 4]
-        a[:, 0] = np.clip(8.0 * to[:, 1], -1, 1)
-        a[:, 1] = np.clip(8.0 * to[:, 2], -1, 1)
-        a[:, 2] = np.clip(8.0 * (to[:, 0] - wanted), -1, 1)
-        # Far off the line while reaching into the canopy: retract before moving across
-        sweep = (off_line > 0.02) & (extension > safe_extension)
-        a[sweep, :2] = 0.0
-        a[sweep, 2] = -1.0
-        # Holding a fruit still on the tree: bend-and-pull, in world (x, y, z), mapped to the arm's (y, z, extension) velocities
-        holding = gripped & ~carrying
-        stem = block[:, ARM_INDEX["stem"]].astype(np.float64)  # from the fruit to the wood it hangs from
-        bend = 90.0 * block[:, ARM_INDEX["stem_bend"]][:, 0]
-        away = -stem / np.maximum(np.linalg.norm(stem, axis=1, keepdims=True), 1e-9)
-        lean = np.zeros_like(away)
-        for preferred in (np.array([-1.0, 0.0, 0.0]), np.array([0.0, 0.0, -1.0])):
-            across = preferred - np.sum(preferred * away, axis=1, keepdims=True) * away
-            size = np.linalg.norm(across, axis=1, keepdims=True)
-            use = (np.linalg.norm(lean, axis=1, keepdims=True) == 0) & (size > 0.3)
-            lean = np.where(use, across / np.maximum(size, 1e-9), lean)
-        angle = np.radians(np.where(bend < bend_until_degrees, bend_pull_degrees, 0.0))[:, None]
-        pull = np.cos(angle) * away + np.sin(angle) * lean
-        pull = np.where(np.linalg.norm(stem, axis=1, keepdims=True) > 0, pull, np.array([[-1.0, 0.0, 0.0]]))
-        a[gripped, :2] = 0.0
-        a[gripped, 2] = -1.0
-        a[holding, 0] = pull[holding, 1]
-        a[holding, 1] = pull[holding, 2]
-        a[holding, 2] = pull[holding, 0]
-        # Wood pressing on the arm: no bending across, a slow pull straight back
-        a[pressed, :2] = 0.0
-        a[pressed, 2] = -0.5
-        a[hard, 2] = -1.0
-        a[~has_target, :3] = 0.0
-        a[~has_target, 2] = -1.0
-        a[:, 3] = np.where(hard, -1.0, 1.0)
+        actions[:, 4 * k:4 * k + 4] = scripted_arm_actions(block, seat, standoff, safe_extension, pressed_newtons, give_up_newtons, bend_pull_degrees, bend_until_degrees)
+    return actions
+
+
+def scripted_arm_actions(block: np.ndarray, seat: float = 0.03, standoff: float = 0.15, safe_extension: float = 0.35, pressed_newtons: float = 5.0,
+                         give_up_newtons: float = 30.0, bend_pull_degrees: float = 35.0, bend_until_degrees: float = 40.0) -> np.ndarray:
+    """
+    The scripted controller of one arm (see scripted_actions()): from its block of observations (ARM_OBSERVATIONS, one row per copy), its
+    actions: velocities along the row, up and along the extension as fractions of max_speed, and its grip value
+    """
+    block = np.asarray(block, np.float32)
+    actions = np.zeros((block.shape[0], 4), np.float32)
+    to = block[:, ARM_INDEX["to_target"]]
+    extension = block[:, ARM_INDEX["joints"]][:, 2]
+    has_target = block[:, ARM_INDEX["has_target"]][:, 0] > 0.5
+    gripped = block[:, ARM_INDEX["gripped"]][:, 0] > 0.5
+    carrying = block[:, ARM_INDEX["carrying"]][:, 0] > 0.5
+    pressed = gripped & ~carrying & (10.0 * block[:, ARM_INDEX["contact"]][:, 0] > pressed_newtons)
+    hard = pressed & (10.0 * block[:, ARM_INDEX["contact"]][:, 0] > give_up_newtons)
+    off_line = np.hypot(to[:, 1], to[:, 2])
+    lined_up = off_line < 0.004
+    # Held back by a standoff plus three quarters of the distance still off the line, then in to where the fruit seats in the mouth
+    wanted = np.where(lined_up, seat, seat + standoff + np.minimum(0.75 * off_line, 0.2))
+    a = actions
+    a[:, 0] = np.clip(8.0 * to[:, 1], -1, 1)
+    a[:, 1] = np.clip(8.0 * to[:, 2], -1, 1)
+    a[:, 2] = np.clip(8.0 * (to[:, 0] - wanted), -1, 1)
+    # Far off the line while reaching into the canopy: retract before moving across
+    sweep = (off_line > 0.02) & (extension > safe_extension)
+    a[sweep, :2] = 0.0
+    a[sweep, 2] = -1.0
+    # Holding a fruit still on the tree: bend-and-pull, in world (x, y, z), mapped to the arm's (y, z, extension) velocities
+    holding = gripped & ~carrying
+    stem = block[:, ARM_INDEX["stem"]].astype(np.float64)  # from the fruit to the wood it hangs from
+    bend = 90.0 * block[:, ARM_INDEX["stem_bend"]][:, 0]
+    away = -stem / np.maximum(np.linalg.norm(stem, axis=1, keepdims=True), 1e-9)
+    lean = np.zeros_like(away)
+    for preferred in (np.array([-1.0, 0.0, 0.0]), np.array([0.0, 0.0, -1.0])):
+        across = preferred - np.sum(preferred * away, axis=1, keepdims=True) * away
+        size = np.linalg.norm(across, axis=1, keepdims=True)
+        use = (np.linalg.norm(lean, axis=1, keepdims=True) == 0) & (size > 0.3)
+        lean = np.where(use, across / np.maximum(size, 1e-9), lean)
+    angle = np.radians(np.where(bend < bend_until_degrees, bend_pull_degrees, 0.0))[:, None]
+    pull = np.cos(angle) * away + np.sin(angle) * lean
+    pull = np.where(np.linalg.norm(stem, axis=1, keepdims=True) > 0, pull, np.array([[-1.0, 0.0, 0.0]]))
+    a[gripped, :2] = 0.0
+    a[gripped, 2] = -1.0
+    a[holding, 0] = pull[holding, 1]
+    a[holding, 1] = pull[holding, 2]
+    a[holding, 2] = pull[holding, 0]
+    # Wood pressing on the arm: no bending across, a slow pull straight back
+    a[pressed, :2] = 0.0
+    a[pressed, 2] = -0.5
+    a[hard, 2] = -1.0
+    a[~has_target, :3] = 0.0
+    a[~has_target, 2] = -1.0
+    a[:, 3] = np.where(hard, -1.0, 1.0)
     return actions

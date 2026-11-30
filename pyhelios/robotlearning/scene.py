@@ -68,15 +68,22 @@ class PlantView(View):
         self.articulations: List[PlantArticulation] = []
         self.articulation_ids: List[int] = []
 
-    def _add(self, scene, plant_model, age, seed, position, physics, plant_physics, leaves, ground_clipping):
+    def _add(self, scene, plant_model, age, seed, position, physics, plant_physics, leaves, ground_clipping, after_growth=None):
         from ..PlantArchitecture import PlantArchitecture
         if seed is not None:
             scene.context.seedRandomGenerator(int(seed))
-        plants = PlantArchitecture(scene.context)
-        if ground_clipping is not None:
-            plants.enableGroundClipping(ground_clipping)
+        # A scene's plants are grown in one PlantArchitecture (per ground clipping setting, which cannot be undone), so that each gets its
+        # own plant ID and with it an articulation name of its own; a plant grows the same as it would alone from the same seed
+        plants = scene._plantarchitectures.get(ground_clipping)
+        if plants is None:
+            plants = PlantArchitecture(scene.context)
+            if ground_clipping is not None:
+                plants.enableGroundClipping(ground_clipping)
+            scene._plantarchitectures[ground_clipping] = plants
         plants.loadPlantModelFromLibrary(plant_model)
         plant_id = plants.buildPlantInstanceFromLibrary(position, age)
+        if after_growth is not None:
+            after_growth(plants, plant_id)
         if not leaves:
             plants.removePlantLeaves(plant_id)
         articulation = PlantArticulation(plants, plant_id, plant_physics)
@@ -185,6 +192,7 @@ class Scene:
         self.engine.disableMessages()
         self._declarations = 0
         self._robots = []
+        self._plantarchitectures = {}  # ground clipping height (or None) -> the PlantArchitecture the scene's plants with it are grown in
 
     def _declare(self, cls, name: str):
         """The view for the next declaration: new in the first variant, the same object in the others"""
@@ -201,7 +209,7 @@ class Scene:
         return views[k]
 
     def add_plant_from_library(self, plant_model: str, age: float, seed: Optional[int] = None, position: vec3 = None, physics=None, plant_physics: Optional[USDExportParameters] = None,
-                               leaves: bool = False, name: str = "plant", ground_clipping: Optional[float] = None) -> PlantView:
+                               leaves: bool = False, name: str = "plant", ground_clipping: Optional[float] = None, after_growth=None) -> PlantView:
         """
         Grow a plant from the plant architecture library and simulate it.
 
@@ -215,6 +223,8 @@ class Scene:
             leaves: Keep the leaves (they only change what a camera sees, and are slower)
             ground_clipping: Height of a ground plane through which the plant may not grow: shoots that reach below it are pruned as it grows
                 (PlantArchitecture.enableGroundClipping()). None grows the plant without one.
+            after_growth: A function of (PlantArchitecture, plant ID) called once the plant is grown, before it is simulated, such as to
+                prune it
         """
         position = position if position is not None else vec3(0, 0, 0)
         if not isinstance(position, vec3):
@@ -225,9 +235,11 @@ class Scene:
             raise ValueError(f"Plant_physics must be a USDExportParameters, got {type(plant_physics).__name__}")
         if ground_clipping is not None and not isinstance(ground_clipping, (int, float)):
             raise ValueError(f"Ground_clipping must be a height in meters or None, got {type(ground_clipping).__name__}")
+        if after_growth is not None and not callable(after_growth):
+            raise ValueError(f"After_growth must be a function of (PlantArchitecture, plant ID) or None, got {type(after_growth).__name__}")
         view = self._declare(PlantView, name)
         view._add(self, plant_model, age, seed, position, physics if physics is not None else PlantPhysicsParameters(),
-                  plant_physics if plant_physics is not None else USDExportParameters(), leaves, None if ground_clipping is None else float(ground_clipping))
+                  plant_physics if plant_physics is not None else USDExportParameters(), leaves, None if ground_clipping is None else float(ground_clipping), after_growth)
         return view
 
     def add_robot(self, model_file: str, name: str = "robot", base: vec3 = None, yaw_degrees: float = 0.0, servos: Sequence = (), tool=None, home_pose: Optional[Sequence[float]] = None) -> RobotView:

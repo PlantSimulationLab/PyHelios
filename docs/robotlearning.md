@@ -115,3 +115,26 @@ print(sum(info["picks"] for _, info in records) / len(records), "fruit picked pe
 `docs/examples/two_arm_harvest.py` trains a policy: it imitates the scripted controller (behaviour cloning, then DAgger rounds), warms up the value function, and fine-tunes with PPO, keeping the best policy seen. It screens seeds for usable trees and keeps three disjoint sets: training trees, validation trees on which the best policy is chosen, and test trees used only in the final report, which compares each policy with the scripted controller on the same trees and episodes (with a 95% interval on the difference). It exports both policies to ONNX and resumes from its last checkpoint when run again.
 
 The task shows the hooks a task can use beyond the required ones: `after_step()` releases a delivered fruit and chooses the arm's next target before the observation is taken, `episode_info()` adds the pick counts to the infos of finished episodes, and the class attribute `physics` gives the engine settings the task needs.
+
+## Example: a Three-Level Harvester Driving Down a Row
+
+`pyhelios.robotlearning.tasks.three_level_harvest` (task `three_level_apple_harvest`) is a harvester that drives continuously along a row of fruiting-wall trees while it picks. Its platform carries three levels stacked one above another, each with one suction arm: a level moves up and down, its arm slides along the row on the level and extends toward the trees, with a vacuum cup at its tip. The levels cannot pass each other; the simulation holds adjacent levels at least `level_gap` (0.25 m) apart as a hard constraint (fixed tendons on the level joints), so a level driven into its neighbor stalls against it. Each arm retracts behind the plane of the arms to let a picked fruit go into its level's tray.
+
+| | |
+|---|---|
+| Harvester | `ThreeLevelHarvester`: arms' plane at x = -0.7 m, 0.6 m stroke (and 0.15 m behind the plane), ±0.3 m along the row, cups from 0.3 to 1.9 m, 0.25 m between levels |
+| Row and episode | Each variant is a row of `tree_count` (3) fruiting-wall trees `tree_spacing` (0.9 m) apart (row r holds tree seeds 3r to 3r + 2), hedged so no shoot reaches beyond 0.62 m from the row's center. Each episode is a 30 s window of a pass at a speed drawn from `speed_range` (0.02-0.10 m/s), starting where the window stays within the row |
+| Scheduling | Which arm picks which fruit, and when, is decided by a scheduler (`harvest_scheduling`): each fruit is a job with a window (while it is within the arms' reach along the row), a pick time, and a latest start that detaches it in reach; jobs on one arm do not overlap, and jobs on different arms may overlap only at heights that keep the levels' gaps. `schedule()` maximizes the fruit picked with the constraint solver CP-SAT (OR-Tools, in the `rl` extra) over a 20 s horizon, re-solved whenever an arm finishes or gives up a pick and once a second; `greedy_schedule()` (earliest deadline first) is the baseline and fallback; `upper_bound()` bounds what any schedule could pick |
+| Actions (12) | Per arm, as on the two-arm harvester: velocity along the row, vertical velocity, extension velocity, and grip |
+| Observations (65) | Per arm, the two-arm harvester's observations of its target and state, then the seconds until its target leaves its reach and its room to the levels below and above; then the platform's speed and the time elapsed |
+| Episode infos | As the two-arm task's, with `picks_bottom`, `picks_middle`, `picks_top`, `snapped_while_pulling` (the branches that broke while an arm pulled a fruit), `speed`, `solves`, `mean_solve_ms`, `stopped_by` (the arms whose protective stop ended the episode) and `pick_log` (when each pick was assigned, sealed, detached and delivered) |
+
+```python
+from pyhelios import robotlearning as rl
+from pyhelios.robotlearning.tasks.three_level_harvest import scripted_actions
+
+env = rl.make_vec_env("three_level_apple_harvest", variants=[33, 34], copies_per_variant=1, threads=2, config={"speed_range": (0.05, 0.05)})
+records = []
+rl.evaluate(env, scripted_actions, 2, records)
+print(sum(info["picks"] for _, info in records) / len(records), "fruit picked per episode")
+```

@@ -323,6 +323,8 @@ setup(
             'onnxscript',
             'imageio>=2.28',
             'imageio-ffmpeg',
+            # the three-level harvester's scheduler (CP-SAT)
+            'ortools>=9.10',
         ],
     },
     

@@ -1,0 +1,385 @@
+"""
+Which arm of a multi-level harvester picks which fruit, and when, as the harvester drives along a row at constant speed.
+
+The harvester's arms are stacked: arm 0 is the lowest, and adjacent arms always keep at least level_gap between them (they cannot pass
+each other), so arm a's cup is at least (b - a) * level_gap below arm b's. All arms reach the same stretch of the row: side_travel
+either side of the platform's center. A fruit at along-row position y can be picked while it is within that stretch: from
+(y - platform_y - side_travel) / speed to (y - platform_y + side_travel) / speed seconds from now.
+
+A pick is a job: the arm, having reached the fruit's height and place, extends, pulls the fruit off, retracts and lets it go into its
+level's tray. The arm must be back out of the canopy before the fruit's place leaves its reach (until then it keeps pace with the row),
+so the job's latest start is its deadline less the time to extend, pull and retract. Each arm does one job at a time, with the time to move between the heights of consecutive jobs between them. Two jobs
+on different arms may overlap in time only if their heights keep the levels' gaps.
+
+schedule() maximizes the number of fruit picked, exactly for the fruit in its horizon, with the constraint solver CP-SAT (OR-Tools):
+each fruit is an optional job on each arm that can reach its height, with no-overlap and gap conditions between jobs. It is meant to be
+re-solved on events (an arm finishing or failing a pick) as a rolling-horizon scheduler, committing only each arm's next job, as the
+literature on multi-arm harvesters and stochastic orienteering suggests; greedy_schedule() is the fallback when the solver has no
+answer in time. upper_bound() bounds what any schedule could pick from a set of fruit.
+
+The single-arm and fixed-interval special cases are the problems of Mann et al. (2016, J. Optim. Theory Appl. 168:246; J. Intell.
+Robot. Syst. 82:399) and Zion et al. (2014, Comput. Electron. Agric. 103:75); their optimal greedy algorithms assume arms that each have
+their own stretch of the row, never interfere, and take longer per pick than a fruit stays in reach, none of which holds here.
+"""
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import math
+
+import numpy as np
+
+#: Time resolution of the solver's integer times, in seconds
+TICK = 0.05
+
+
+@dataclass
+class SchedulerSettings:
+    """The harvester as the scheduler sees it"""
+    #: Each arm's reach either side of the platform's center along the row, in meters
+    side_travel: float
+    #: Least distance between adjacent levels, in meters
+    level_gap: float
+    #: (lowest, highest) cup height of each arm, from the bottom arm up
+    level_ranges: Sequence[Tuple[float, float]]
+    #: Speed of each arm joint, in m/s
+    max_speed: float
+    #: Where the arms' plane is along x: a fruit's extension is its x less this
+    plane_x: float
+    #: Seconds a pull takes once the cup holds the fruit, and seconds to seal on it and to let it go into the tray
+    pull_seconds: float = 2.5
+    seal_seconds: float = 0.5
+    deliver_seconds: float = 0.4
+    #: Seconds to line up with a fruit along the row besides any change of height (the arm moves along the row while it changes height)
+    line_up_seconds: float = 0.75
+    #: Fruit entering reach later than this many seconds from now are left for later solves: about three picks per arm, enough when
+    #: only each arm's next pick is committed and the plan is solved again as picks finish
+    horizon_seconds: float = 20.0
+    #: Wall-clock limit of each solve, in seconds, and the solver's worker threads
+    time_limit: float = 0.1
+    workers: int = 1
+    #: Reward (in fruit) for keeping a fruit on the arm the previous plan gave it, which keeps successive plans from churning
+    keep_bonus: float = 0.05
+
+    def __post_init__(self):
+        if not (self.side_travel > 0 and self.level_gap >= 0 and self.max_speed > 0 and len(self.level_ranges) >= 1):
+            raise ValueError("SchedulerSettings needs side_travel > 0, level_gap >= 0, max_speed > 0 and at least one level range")
+        for name in ("pull_seconds", "seal_seconds", "deliver_seconds", "line_up_seconds", "horizon_seconds", "time_limit", "keep_bonus"):
+            if not getattr(self, name) >= 0:
+                raise ValueError(f"SchedulerSettings.{name} must not be negative, got {getattr(self, name)}")
+
+    @property
+    def arm_count(self) -> int:
+        return len(self.level_ranges)
+
+
+@dataclass
+class Fruit:
+    """A fruit that may be picked: its identifier and position (x toward the trees, y along the row, z up)"""
+    id: int
+    x: float
+    y: float
+    z: float
+
+
+@dataclass
+class ArmState:
+    """An arm as the scheduler starts from"""
+    #: Cup height now, or where the arm will be when it is free
+    height: float
+    #: Seconds from now until the arm is free (0 if it is free now)
+    free_in: float = 0.0
+    #: The fruit the arm is picking now, which the solve leaves to it, or None
+    busy_with: Optional[int] = None
+
+
+@dataclass
+class Job:
+    """A fruit given to an arm, with when the arm starts on it (having reached its height and place) and finishes delivering it, in seconds from now"""
+    fruit: int
+    arm: int
+    start: float
+    end: float
+
+
+@dataclass
+class Plan:
+    """The jobs of every arm in order, and how the plan was found"""
+    jobs: Dict[int, List[Job]] = field(default_factory=dict)
+    status: str = ""
+    solve_seconds: float = 0.0
+
+    def next_job(self, arm: int) -> Optional[Job]:
+        jobs = self.jobs.get(arm, [])
+        return jobs[0] if jobs else None
+
+    @property
+    def picked(self) -> int:
+        return sum(len(j) for j in self.jobs.values())
+
+
+def reach_window(fruit: Fruit, platform_y: float, speed: float, side_travel: float) -> Tuple[float, float]:
+    """Seconds from now when the fruit enters and leaves the arms' reach along the row (the entry may be negative: already in reach)"""
+    return (fruit.y - platform_y - side_travel) / speed, (fruit.y - platform_y + side_travel) / speed
+
+
+def pick_times(fruit: Fruit, settings: SchedulerSettings) -> Tuple[float, float]:
+    """
+    Seconds from the start of a pick until the arm is back out of the canopy with the fruit (which must happen before the fruit's place
+    leaves the arm's reach along the row: the arm keeps pace with the row while it is in the canopy, and cannot once it runs out of
+    travel), and until the fruit is delivered into the tray
+    """
+    extension = max(fruit.x - settings.plane_x, 0.0)
+    reach = extension / settings.max_speed
+    out = reach + settings.seal_seconds + settings.pull_seconds + reach
+    return out, out + settings.deliver_seconds
+
+
+def travel_seconds(from_height: float, to_height: float, settings: SchedulerSettings) -> float:
+    """Seconds between one job's end and the next's start on an arm: the change of height, and lining up along the row meanwhile"""
+    return max(abs(to_height - from_height) / settings.max_speed, settings.line_up_seconds)
+
+
+def can_reach(arm: int, height: float, settings: SchedulerSettings) -> bool:
+    low, high = settings.level_ranges[arm]
+    return low <= height <= high
+
+
+def heights_compatible(arm_a: int, height_a: float, arm_b: int, height_b: float, settings: SchedulerSettings) -> bool:
+    """Whether arms a and b can work at these heights at the same time: the higher-numbered arm must be at least the levels' gaps above"""
+    if arm_a == arm_b:
+        return False
+    if arm_a > arm_b:
+        arm_a, height_a, arm_b, height_b = arm_b, height_b, arm_a, height_a
+    return height_b - height_a >= (arm_b - arm_a) * settings.level_gap - 1e-9
+
+
+def _candidates(fruits: Sequence[Fruit], platform_y: float, speed: float, settings: SchedulerSettings, horizon: float):
+    """Each fruit that can still be picked within the horizon, with its window, its pick times and the latest start that detaches it in reach"""
+    out = []
+    for fruit in fruits:
+        enter, leave = reach_window(fruit, platform_y, speed, settings.side_travel)
+        detach, total = pick_times(fruit, settings)
+        earliest, latest = max(enter, 0.0), leave - detach
+        if latest < earliest or enter > horizon:
+            continue
+        out.append((fruit, earliest, latest, total))
+    return out
+
+
+def schedule(fruits: Sequence[Fruit], arms: Sequence[ArmState], platform_y: float, speed: float, settings: SchedulerSettings,
+             previous: Optional[Dict[int, int]] = None, horizon: Optional[float] = None) -> Plan:
+    """
+    The plan that picks the most fruit in the horizon (settings.horizon_seconds), found by CP-SAT within settings.time_limit. Arms busy
+    with a pick (ArmState.busy_with) keep it: the solve starts them when they are free, and keeps other arms' conflicting jobs out of the
+    way until then. previous maps fruit to the arm an earlier plan gave it, which the solve prefers to keep. Height conflicts between arms
+    are checked only while their jobs run: an arm moving between jobs, or one waiting with no job, is not in the model, and the harvester
+    keeps it out of the way (its levels stall against each other rather than pass), so a plan can be optimistic there. The solver starts from
+    greedy_schedule()'s plan, and whichever of the two picks more is returned, so a solve cut short by its time limit is never worse than
+    greedy. The status says which: "optimal" (proven), "feasible" (the solver's best in time), or "greedy".
+    """
+    import time
+    from ortools.sat.python import cp_model
+
+    if len(arms) != settings.arm_count:
+        raise ValueError(f"schedule() needs one ArmState per arm ({settings.arm_count}), got {len(arms)}")
+    if not speed > 0:
+        raise ValueError(f"schedule() needs a positive platform speed, got {speed}")
+    started = time.perf_counter()
+    horizon = settings.horizon_seconds if horizon is None else horizon
+    busy = {arm.busy_with for arm in arms if arm.busy_with is not None}
+    candidates = [c for c in _candidates(fruits, platform_y, speed, settings, horizon) if c[0].id not in busy]
+    previous = previous or {}
+    if not candidates:
+        return Plan({a: [] for a in range(settings.arm_count)}, "no fruit", time.perf_counter() - started)
+
+    up = lambda seconds: int(math.ceil(seconds / TICK - 1e-9))
+    down = lambda seconds: int(math.floor(seconds / TICK + 1e-9))
+    model = cp_model.CpModel()
+    # No job can end later than its latest start plus its duration
+    end_of_horizon = max(down(latest) + up(total) for _, _, latest, total in candidates) + 1
+    jobs = {}  # (fruit index, arm) -> (present, start, end)
+    windows = {}  # (fruit index, arm) -> (earliest start, latest start, duration), in ticks
+    for i, (fruit, earliest, latest, total) in enumerate(candidates):
+        options = []
+        for a in range(settings.arm_count):
+            if not can_reach(a, fruit.z, settings):
+                continue
+            first = max(earliest, arms[a].free_in + travel_seconds(arms[a].height, fruit.z, settings))
+            if up(first) > down(latest):
+                continue
+            present = model.NewBoolVar(f"f{i}a{a}")
+            start = model.NewIntVar(up(first), down(latest), f"s{i}a{a}")
+            end = model.NewIntVar(0, end_of_horizon, f"e{i}a{a}")
+            model.Add(end == start + up(total))
+            jobs[(i, a)] = (present, start, end)
+            windows[(i, a)] = (up(first), down(latest), up(total))
+            options.append(present)
+        if options:
+            model.AddAtMostOne(options)
+
+    def order(key_a, key_b, gap_ticks, name):
+        """
+        If both jobs happen, one comes first: b starts gap_ticks[0] after a ends, or a starts gap_ticks[1] after b ends. Orders their windows
+        already settle need no choice: an order that always holds needs no constraint, one that never can is left out, and jobs that
+        cannot happen in either order cannot both happen.
+        """
+        (pa, sa, ea), (pb, sb, eb) = jobs[key_a], jobs[key_b]
+        lo_a, hi_a, d_a = windows[key_a]
+        lo_b, hi_b, d_b = windows[key_b]
+        b_after_possible = hi_b >= lo_a + d_a + gap_ticks[0]
+        a_after_possible = hi_a >= lo_b + d_b + gap_ticks[1]
+        b_after_always = lo_b >= hi_a + d_a + gap_ticks[0]
+        a_after_always = lo_a >= hi_b + d_b + gap_ticks[1]
+        if b_after_always or a_after_always:
+            return
+        if not b_after_possible and not a_after_possible:
+            model.AddBoolOr([pa.Not(), pb.Not()])
+        elif not a_after_possible:
+            model.Add(sb >= ea + gap_ticks[0]).OnlyEnforceIf([pa, pb])
+        elif not b_after_possible:
+            model.Add(sa >= eb + gap_ticks[1]).OnlyEnforceIf([pa, pb])
+        else:
+            before = model.NewBoolVar(name)
+            model.Add(sb >= ea + gap_ticks[0]).OnlyEnforceIf([before, pa, pb])
+            model.Add(sa >= eb + gap_ticks[1]).OnlyEnforceIf([before.Not(), pa, pb])
+
+    keys = list(jobs)
+    for n, (i, a) in enumerate(keys):
+        for (j, b) in keys[n + 1:]:
+            if i == j:
+                continue
+            fi, fj = candidates[i][0], candidates[j][0]
+            if a == b:
+                order((i, a), (j, b), (up(travel_seconds(fi.z, fj.z, settings)), up(travel_seconds(fj.z, fi.z, settings))), f"o{i}_{j}a{a}")
+            elif not heights_compatible(a, fi.z, b, fj.z, settings):
+                order((i, a), (j, b), (0, 0), f"x{i}a{a}_{j}a{b}")
+    # A pick under way occupies its arm's height until it is done: other arms' jobs at conflicting heights wait for it
+    for a, arm in enumerate(arms):
+        if arm.busy_with is None or arm.free_in <= 0:
+            continue
+        for (i, b), (present, start, end) in jobs.items():
+            if b != a and not heights_compatible(a, arm.height, b, candidates[i][0].z, settings):
+                model.Add(start >= up(arm.free_in)).OnlyEnforceIf(present)
+
+    # The most fruit; then keep the previous plan's arms; then finish early. A fruit outweighs every job's latest end together, so that
+    # finishing other jobs sooner can never be worth dropping one.
+    scale = len(jobs) * end_of_horizon + 1
+    objective = []
+    for (i, a), (present, start, end) in jobs.items():
+        bonus = settings.keep_bonus if previous.get(candidates[i][0].id) == a else 0.0
+        objective.append(int(round(scale * (1.0 + bonus))) * present)
+        objective.append(-1 * end)
+    model.Maximize(sum(objective))
+    # Start the search from the greedy plan, which is feasible for the model (its times rounded up to ticks)
+    greedy = greedy_schedule(fruits, arms, platform_y, speed, settings, horizon)
+    index = {c[0].id: i for i, c in enumerate(candidates)}
+    hinted = {(index[job.fruit], job.arm): job for jobs_of_arm in greedy.jobs.values() for job in jobs_of_arm if job.fruit in index}
+    for key, (present, start, end) in jobs.items():
+        model.AddHint(present, key in hinted)
+        if key in hinted:
+            model.AddHint(start, min(max(up(hinted[key].start), windows[key][0]), windows[key][1]))
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = settings.time_limit
+    solver.parameters.num_workers = settings.workers
+    status = solver.Solve(model)
+    solved = status in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    if not solved or sum(solver.Value(p) for p, _, _ in jobs.values()) < greedy.picked:
+        greedy.status = "greedy"
+        greedy.solve_seconds = time.perf_counter() - started
+        return greedy
+    plan = Plan({a: [] for a in range(settings.arm_count)}, "optimal" if status == cp_model.OPTIMAL else "feasible", 0.0)
+    for (i, a), (present, start, end) in jobs.items():
+        if solver.Value(present):
+            plan.jobs[a].append(Job(candidates[i][0].id, a, solver.Value(start) * TICK, solver.Value(end) * TICK))
+    for a in plan.jobs:
+        plan.jobs[a].sort(key=lambda job: job.start)
+    plan.solve_seconds = time.perf_counter() - started
+    return plan
+
+
+def greedy_schedule(fruits: Sequence[Fruit], arms: Sequence[ArmState], platform_y: float, speed: float, settings: SchedulerSettings,
+                    horizon: Optional[float] = None) -> Plan:
+    """
+    Earliest deadline first: fruit in order of their latest start, each given to the arm that can finish it soonest without breaking the
+    gaps with other arms' jobs at the same time. Fast, and not optimal; the fallback and baseline for schedule().
+    """
+    horizon = settings.horizon_seconds if horizon is None else horizon
+    busy = {arm.busy_with for arm in arms if arm.busy_with is not None}
+    candidates = sorted((c for c in _candidates(fruits, platform_y, speed, settings, horizon) if c[0].id not in busy), key=lambda c: c[2])
+    free = [arm.free_in for arm in arms]
+    height = [arm.height for arm in arms]
+    plan = Plan({a: [] for a in range(settings.arm_count)}, "greedy")
+    placed = []  # (arm, height, start, end) of every job so far, and the picks under way
+    for a, arm in enumerate(arms):
+        if arm.busy_with is not None and arm.free_in > 0:
+            placed.append((a, arm.height, 0.0, arm.free_in))
+    for fruit, earliest, latest, total in candidates:
+        best = None
+        for a in range(settings.arm_count):
+            if not can_reach(a, fruit.z, settings):
+                continue
+            start = max(earliest, free[a] + travel_seconds(height[a], fruit.z, settings))
+            # Wait for conflicting jobs on other arms to end
+            moved = True
+            while moved and start <= latest:
+                moved = False
+                for b, h, s, e in placed:
+                    if b != a and s < start + total and start < e and not heights_compatible(a, fruit.z, b, h, settings):
+                        start, moved = e, True
+            if start <= latest and (best is None or start + total < best[1] + best[2]):
+                best = (a, start, total)
+        if best is None:
+            continue
+        a, start, total = best
+        plan.jobs[a].append(Job(fruit.id, a, start, start + total))
+        placed.append((a, fruit.z, start, start + total))
+        free[a], height[a] = start + total, fruit.z
+    for a in plan.jobs:
+        plan.jobs[a].sort(key=lambda job: job.start)
+    return plan
+
+
+def upper_bound(fruits: Sequence[Fruit], platform_y: float, speed: float, duration: float, settings: SchedulerSettings, time_limit: float = 10.0) -> int:
+    """
+    An upper bound on the fruit any schedule could pick from these fruit in the next duration seconds: the same problem with the arms
+    free to pass each other and no time to move between fruit, each arm picking one fruit at a time within its reach window and height
+    range. Every real schedule is a schedule of this relaxed problem, so it can pick no more. Solved by CP-SAT; if the solver stops
+    before proving the optimum, its best bound is returned, which is still an upper bound.
+    """
+    from ortools.sat.python import cp_model
+    up = lambda seconds: int(math.ceil(seconds / TICK - 1e-9))
+    down = lambda seconds: int(math.floor(seconds / TICK + 1e-9))
+    model = cp_model.CpModel()
+    intervals = {a: [] for a in range(settings.arm_count)}
+    presences = []
+    for i, fruit in enumerate(fruits):
+        enter, leave = reach_window(fruit, platform_y, speed, settings.side_travel)
+        detach, total = pick_times(fruit, settings)
+        earliest, latest = max(enter, 0.0), min(leave - detach, duration - detach)
+        if latest < earliest:
+            continue
+        options = []
+        for a in range(settings.arm_count):
+            if not can_reach(a, fruit.z, settings):
+                continue
+            present = model.NewBoolVar(f"f{i}a{a}")
+            # Only until the arm is back out of the canopy occupies it in the relaxation; delivery may overlap the next job
+            interval = model.NewOptionalFixedSizeIntervalVar(model.NewIntVar(down(earliest), up(latest), f"s{i}a{a}"), down(detach), present, f"i{i}a{a}")
+            intervals[a].append(interval)
+            options.append(present)
+        if options:
+            model.AddAtMostOne(options)
+            presences += options
+    if not presences:
+        return 0
+    for a in intervals:
+        model.AddNoOverlap(intervals[a])
+    model.Maximize(sum(presences))
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = time_limit
+    solver.parameters.num_workers = 4
+    status = solver.Solve(model)
+    if status == cp_model.OPTIMAL:
+        return int(round(solver.ObjectiveValue()))
+    return int(np.floor(solver.BestObjectiveBound() + 1e-6))

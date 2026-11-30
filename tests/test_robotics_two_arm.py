@@ -377,6 +377,16 @@ def test_arms_cannot_cross_into_each_others_slice(env):
 
 @pytest.mark.native_only
 @pytest.mark.slow
+def test_an_untouched_fruit_on_a_settled_tree_reads_no_stem_bend(env):
+    """Stem bend is measured from where each fruit hangs once the tree has settled, not from the tree as grown (which read 24 degrees at rest)"""
+    task = env.task
+    env.reset()
+    bends = [task.stem_bend_now(0, link) for link in task.all_candidates[0]]
+    assert max(bends) < 3.0, bends
+
+
+@pytest.mark.native_only
+@pytest.mark.slow
 def test_candidate_paths_clear_the_settled_wood(env):
     """Every fruit an arm may target has a straight path from the plane that keeps path_clearance from the wood as it hangs once settled"""
     from pyhelios.PhysicsEngine import NearestPlantOrgan

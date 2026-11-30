@@ -40,7 +40,13 @@
 - `make_vec_env()` finds the tasks shipped in `pyhelios.robotlearning.tasks` by name without their module being imported first
 - Added a `live` option to `NearestOrgan`, which finds the nearest organ where the plant is now rather than in its rest shape
 - Added a `ground_clipping` option to `Scene.add_plant_from_library()`, which prunes shoots that grow below a given height
+- Added an `after_growth` option to `Scene.add_plant_from_library()`, a function called on each grown plant before it is simulated, such as to prune it
+- A scene's plants are now grown in one `PlantArchitecture`, so that a scene can hold several plants; each grows as it would alone from its seed
+- Added the `three_level_apple_harvest` task: a harvester with three stacked suction arms that cannot pass each other picks from a row of fruiting-wall trees while driving down it at constant speed
+- Added `pyhelios.robotlearning.tasks.harvest_scheduling`, which assigns fruit to the arms of a multi-level harvester with CP-SAT (optimal within its time limit), with an earliest-deadline-first fallback and an upper bound
+- Added `ortools` to the `rl` install extra
 - Fixed `two_arm_apple_harvest` trees whose hanging shoots grew through the ground, which could make the simulation diverge on its first step
+- Fixed `two_arm_apple_harvest` measuring a held fruit's stem bend from the tree as grown rather than as the fruit hangs once the tree has settled, so untouched fruit read 10-50° of bend and came off with a fraction of their detach force
 
 # [v0.1.42] 2026-11-14
 
