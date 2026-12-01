@@ -150,8 +150,10 @@ def add_harvester_geometry(scene, harvester: ThreeLevelHarvester, cup: VacuumCup
     h = harvester
     x0 = h.plane_x
     half = 0.5 * h.frame_width
-    frame, plate, tray, carriage, tube, mouth = (RGBcolor(0.78, 0.8, 0.82), RGBcolor(0.86, 0.87, 0.88), RGBcolor(0.45, 0.32, 0.18), RGBcolor(0.12, 0.12, 0.14),
-                                                 RGBcolor(0.9, 0.9, 0.92), RGBcolor(0.08, 0.08, 0.08))
+    # Brushed aluminium frame and tubes, steel level plates, wooden trays, dark carriages and cups (the Visualizer has no reflections,
+    # so metal is drawn as cool greys)
+    frame, plate, tray, carriage, tube, mouth = (RGBcolor(0.40, 0.42, 0.45), RGBcolor(0.33, 0.35, 0.38), RGBcolor(0.45, 0.32, 0.18), RGBcolor(0.12, 0.12, 0.14),
+                                                 RGBcolor(0.50, 0.52, 0.55), RGBcolor(0.08, 0.08, 0.08))
     bind = lambda obj, body: engine.bindObjectToBody(obj, "robot/" + body)
     height = h.z_max + 0.25
     for x, y in ((-0.62, -half), (-0.62, half), (-0.08, -half), (-0.08, half)):
@@ -195,7 +197,7 @@ from ..components import VacuumCup, ContactByOrgan, ProtectiveStop, NearestOrgan
 from ..actions import JointVelocityAction, GripAction
 from .two_arm_harvest import (ARM_OBSERVATIONS, ARM_OBSERVATION_SIZE, ARM_INDEX, GROUND_CLIPPING, CUP_FACE, flexible_wood, series_stiffness_scales,
                               stem_stiffness_scales, stem_bend_angle, bend_detach_factor, draw_detach_forces, links_below_ground, scripted_arm_actions,
-                              settled_stem_reference)
+                              settled_stem_reference, add_leaves_to_draw)
 
 #: Observations of each arm after its ARM_OBSERVATIONS block: seconds until its target leaves its reach (in units of 10 s, 0 without
 #: one), and the room to the level below and above it (in meters, from its cup to theirs less the least gap; the full travel at the ends)
@@ -295,7 +297,9 @@ class ThreeLevelAppleHarvest(RobotTask):
       - speed_range ((0.02, 0.10) m/s): the platform's speed is drawn from it for each episode
       - scheduler ("cpsat"): how arms are given fruit: "cpsat" (harvest_scheduling.schedule(), exact within its time limit) or "greedy"
         (harvest_scheduling.greedy_schedule(), earliest deadline first)
-      - show (False): give the harvester and the ground geometry for the Visualizer (add_harvester_geometry()), which changes nothing simulated
+      - show (False): give the harvester and the ground geometry for the Visualizer (add_harvester_geometry()), which changes nothing
+        simulated, and show_leaves (False: with show, draw the trees' leaves, grown again from the same seeds and hedged alike, without
+        simulating them)
       - hedge_half_width (|plane_x| - 0.08 m): the trees are hedged, as fruiting walls are each season, so that no shoot reaches beyond
         this distance from the row's center (hedge()); 0 leaves them unhedged. The harvester's frame and trays stand behind its plane,
         so unhedged branches reaching into the alley would be struck by them.
@@ -328,6 +332,10 @@ class ThreeLevelAppleHarvest(RobotTask):
         self.hedge_half_width = float(c.get("hedge_half_width", abs(self.harvester.plane_x) - 0.08))
         self.scheduler = str(c.get("scheduler", "cpsat"))
         self.show = bool(c.get("show", False))
+        self.show_leaves = bool(c.get("show_leaves", False))
+        if self.show_leaves and not self.show:
+            raise ValueError("config['show_leaves'] needs config['show']")
+        self._leaf_copies = []  # the plants whose leaves are drawn, kept alive with their geometry
         if self.scheduler not in ("cpsat", "greedy"):
             raise ValueError(f"config['scheduler'] must be 'cpsat' or 'greedy', got {self.scheduler!r}")
         if self.hedge_half_width < 0:
@@ -411,6 +419,10 @@ class ThreeLevelAppleHarvest(RobotTask):
         self.nearest_wood = [NearestOrganView(plant, "wood", live=True) for plant in self.plants]
         if self.show:
             add_harvester_geometry(scene, h, self.cup_parameters)
+            if self.show_leaves:
+                for k, (seed, y) in enumerate(zip(tree_seeds(variant, self.tree_count), self.tree_y)):
+                    self._leaf_copies.append(add_leaves_to_draw(scene, self.plants[k], seed, self.plant_age, position=vec3(0, float(y), 0),
+                                                                after_growth=self._hedge if self.hedge_half_width > 0 else None))
 
     def _hedge(self, plants, plant_id):
         hedge(plants, plant_id, self.hedge_half_width)

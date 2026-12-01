@@ -4,7 +4,8 @@ A demo movie of the three-level harvester driving down a row of fruiting-wall tr
     python docs/examples/three_level_harvest_demo.py --row 33 --speed 0.05 --output three_level_demo.mp4
 
 The scripted controller drives the arms, with the CP-SAT scheduler (or --scheduler greedy) giving each arm its fruit. The harvester gets
-geometry for the picture, which changes nothing simulated.
+geometry for the picture, which changes nothing simulated. The trees' leaves are drawn (grown again from the same seeds and hedged
+alike) but not simulated, as in training; --no-leaves leaves them out of the picture.
 """
 
 import argparse
@@ -29,11 +30,12 @@ def main():
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--output", default="three_level_demo.mp4")
+    parser.add_argument("--leaves", action=argparse.BooleanOptionalAction, default=True, help="draw the trees' leaves (not simulated)")
     args = parser.parse_args()
 
     start = time.time()
-    env = rl.make_vec_env("three_level_apple_harvest", variants=[args.row], copies_per_variant=1, threads=1, seed=args.seed,
-                          config={"episode_seconds": args.seconds, "speed_range": (args.speed, args.speed), "scheduler": args.scheduler, "show": True})
+    config = {"episode_seconds": args.seconds, "speed_range": (args.speed, args.speed), "scheduler": args.scheduler, "show": True, "show_leaves": args.leaves}
+    env = rl.make_vec_env("three_level_apple_harvest", variants=[args.row], copies_per_variant=1, threads=1, seed=args.seed, config=config)
     print(f"built in {time.time() - start:.0f} s", flush=True)
     task = env.task
     with tempfile.TemporaryDirectory() as directory:

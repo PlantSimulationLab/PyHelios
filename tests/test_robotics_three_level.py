@@ -72,6 +72,11 @@ class TestHarvester:
             for k in range(1, len(ARMS)):
                 assert z[k] - z[k - 1] >= h.level_gap - 1e-9, z
 
+    def test_drawing_leaves_needs_the_harvester_shown(self):
+        with pytest.raises(ValueError):
+            tl.ThreeLevelAppleHarvest({"show_leaves": True})
+        assert tl.ThreeLevelAppleHarvest({"show": True, "show_leaves": True}).show_leaves
+
     def test_tree_seeds_and_positions(self):
         assert tree_seeds(33, 3) == [99, 100, 101]
         assert tree_positions(3, 0.9) == pytest.approx([-0.9, 0.0, 0.9])

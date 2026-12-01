@@ -438,11 +438,12 @@ def screen_tree(seed: int, gantry: Optional[TwoArmGantry] = None, plant_age: flo
         context.__exit__(None, None, None)
 
 
-def add_leaves_to_draw(scene, plant, variant, age):
+def add_leaves_to_draw(scene, plant, variant, age, position=None, after_growth=None):
     """
-    Grow the tree of a variant again, from the same seed, and keep only its leaves and petioles, so that the Visualizer draws them on
-    the simulated tree without simulating them. Each follows the simulated wood nearest it, so leaves move with branches that bend.
-    Returns the copy's PlantArchitecture, which must be kept alive with its leaves.
+    Grow the tree of a variant again, from the same seed (variant), at the same position (the origin unless given) and with the same
+    after_growth step it had (such as hedging), and keep only its leaves and petioles, so that the Visualizer draws them on the simulated
+    tree without simulating them. Each follows the simulated wood nearest it, so leaves move with branches that bend. Returns the copy's
+    PlantArchitecture, which must be kept alive with its leaves.
     """
     from ...PlantArchitecture import PlantArchitecture
     context = scene.context
@@ -450,7 +451,9 @@ def add_leaves_to_draw(scene, plant, variant, age):
     copy = PlantArchitecture(context)
     copy.enableGroundClipping(GROUND_CLIPPING)
     copy.loadPlantModelFromLibrary("apple_fruitingwall")
-    copy_id = copy.buildPlantInstanceFromLibrary(vec3(0, 0, 0), age)
+    copy_id = copy.buildPlantInstanceFromLibrary(position if position is not None else vec3(0, 0, 0), age)
+    if after_growth is not None:
+        after_growth(copy, copy_id)
     simulated = plant.plantarchitectures[-1].getPlantInternodeLengths(plant.plant_ids[-1])
     if not np.allclose(copy.getPlantInternodeLengths(copy_id), simulated):
         raise RuntimeError(f"The tree regrown from seed {variant} to draw its leaves differs from the simulated one, so its leaves would not sit on its branches")
