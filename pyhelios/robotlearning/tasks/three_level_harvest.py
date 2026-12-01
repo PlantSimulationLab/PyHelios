@@ -199,7 +199,7 @@ from .two_arm_harvest import (ARM_OBSERVATIONS, ARM_OBSERVATION_SIZE, ARM_INDEX,
 
 #: Observations of each arm after its ARM_OBSERVATIONS block: seconds until its target leaves its reach (in units of 10 s, 0 without
 #: one), and the room to the level below and above it (in meters, from its cup to theirs less the least gap; the full travel at the ends)
-ARM_EXTRA_OBSERVATIONS = (("time_left", 1), ("room_below", 1), ("room_above", 1))
+ARM_EXTRA_OBSERVATIONS = (("time_left", 1), ("room_below", 1), ("room_above", 1), ("wait", 1))
 ARM_BLOCK_SIZE = ARM_OBSERVATION_SIZE + sum(n for _, n in ARM_EXTRA_OBSERVATIONS)
 #: Observations of the whole harvester, after the arms' blocks: the platform's speed (in units of 0.1 m/s) and the fraction of the episode elapsed
 GLOBAL_OBSERVATIONS = (("platform_speed", 1), ("elapsed", 1))
@@ -473,6 +473,8 @@ class ThreeLevelAppleHarvest(RobotTask):
         self.start_y = np.zeros(n)
         self.start_time = np.zeros(n)
         self.next_solve = np.zeros(n)
+        self.promised = np.zeros(n, np.int64)
+        self.depart_at = {arm: np.zeros(n) for arm in ARMS}  # platform time at which each arm sets off for its target's height
         self.plan_arm = [dict() for _ in range(n)]  # fruit -> arm, in the last plan
         self.detached = [set() for _ in range(n)]
         self.skipped = [set() for _ in range(n)]
@@ -677,7 +679,8 @@ class ThreeLevelAppleHarvest(RobotTask):
                 busy, free_in = self._arm_busy(arm, joints, copy)
                 target = int(self.target[arm][copy])
                 height = positions[target][2] if busy else joints[copy, z_col]
-                arms.append(ArmState(float(height), float(free_in), target if busy else None))
+                heading = target if not busy and target >= 0 and self._platform_time(copy) >= self.depart_at[arm][copy] else None
+                arms.append(ArmState(float(height), float(free_in), target if busy else None, heading))
                 busy_arms[arm] = busy
             fruits = [Fruit(i, float(p[0]), float(p[1]), float(p[2])) for i, p in enumerate(positions) if i not in done]
             if self.scheduler == "cpsat":
@@ -695,6 +698,8 @@ class ThreeLevelAppleHarvest(RobotTask):
                 if new != self.target[arm][copy]:
                     self.cups[arm].release([copy])
                     self._set_targets(arm, [copy], [new])
+                # Until then the arm waits in the middle of its room, out of its neighbors' way (scripted_actions())
+                self.depart_at[arm][copy] = self._platform_time(copy) + (job.depart if job is not None else 0.0)
             self.next_solve[copy] = self._platform_time(copy) + 1.0
 
     # ---------------------------------------------------------------- episodes
@@ -770,6 +775,22 @@ class ThreeLevelAppleHarvest(RobotTask):
             self._set_targets(arm, ids, [-1] * ids.size)
         self._gripped = {arm: self.cups[arm].gripped() for arm in ARMS}
         self.schedule_targets(ids)
+        self._promise(ids)
+
+    def _promise(self, ids):
+        """
+        The picks a plan of the whole episode from its start promises (the episode info "promised"): what the arms would pick if they did
+        exactly as planned, against which the picks they make measure how well the plan is carried out
+        """
+        from .harvest_scheduling import Fruit, ArmState, schedule
+        joints = self.robot.joint_positions()
+        episode = self.max_steps / self.control_hz
+        for copy in np.asarray(ids, np.int64):
+            positions = self.fruit_position[int(self.env.copy_variants[copy])]
+            arms = [ArmState(float(joints[copy, self._arm_columns(arm)[0]])) for arm in ARMS]
+            plan = schedule([Fruit(i, float(p[0]), float(p[1]), float(p[2])) for i, p in enumerate(positions)], arms, float(joints[copy, 0]),
+                            float(self.speed[copy]), self.scheduler_settings, horizon=episode)
+            self.promised[copy] = sum(job.end <= episode for jobs in plan.jobs.values() for job in jobs)
 
     def after_step(self, events):
         env = self.env
@@ -975,6 +996,11 @@ class ThreeLevelAppleHarvest(RobotTask):
             above = z[ARMS[a + 1]] - z[arm] - h.level_gap if a + 1 < len(ARMS) else h.level_range(a)[1] - z[arm]
             observation[f"{arm}_room_below"] = below
             observation[f"{arm}_room_above"] = above
+            # Seconds (in tens) until the arm sets off for its target's height, as the plan has it
+            wait = np.zeros(self.env.num_envs)
+            for copy in np.flatnonzero((self.target[arm] >= 0) & ~self.carrying[arm] & ~cup.gripped()):
+                wait[copy] = max(self.depart_at[arm][copy] - self._platform_time(copy), 0.0)
+            observation[f"{arm}_wait"] = wait / 10.0
         observation["platform_speed"] = self.speed / 0.1
         observation["elapsed"] = self.steps / float(self.max_steps)
         return observation
@@ -999,7 +1025,7 @@ class ThreeLevelAppleHarvest(RobotTask):
             info = {"picks": total("picks"), "detached": total("detached_by_cup"), "dropped": total("dropped"), "knocked_off": int(self.knocked_off[c]),
                     "slips": total("slips"), "let_go": total("let_go"), "skipped": len(self.skipped[c]), "branches_snapped": int(self.previously_broken[c]),
                     "snapped_while_pulling": int(self.snapped_pulling[c]),
-                    "candidates": int(self.planned[c]), "speed": float(self.speed[c]), "solves": int(self.solves[c]),
+                    "candidates": int(self.planned[c]), "promised": int(self.promised[c]), "speed": float(self.speed[c]), "solves": int(self.solves[c]),
                     "mean_solve_ms": 1000.0 * float(self.solve_seconds[c]) / max(1, int(self.solves[c])),
                     "peak_pull_n": float(np.mean(list(self.peak_pull[c].values()))) if self.peak_pull[c] else 0.0}
             for arm in ARMS:
@@ -1016,8 +1042,8 @@ def scripted_actions(observations: np.ndarray, max_speed: float = 0.4, safe_exte
     """
     A scripted controller for the three arms: each arm runs the two-arm harvester's controller (two_arm_harvest.scripted_arm_actions())
     on its target, with the platform's speed fed forward along the row while it goes for or holds its target (the target drifts back past
-    the arm at that speed) and whenever it is extended into the canopy, and an arm with no target retracts and moves to the middle of the
-    room between its neighbors, out of their way. The
+    the arm at that speed) and whenever it is extended into the canopy. An arm with no target, or one whose plan has it set off for its
+    target's height later (the observation wait), retracts and then moves to the middle of the room between its neighbors, out of their way. The
     canopy starts close to this harvester's plane, so an arm moves across only while extended less than safe_extension (0.05 m).
     """
     observations = np.asarray(observations, np.float32)
@@ -1037,8 +1063,13 @@ def scripted_actions(observations: np.ndarray, max_speed: float = 0.4, safe_exte
         act[tracking, 0] = np.clip(act[tracking, 0] - speed[tracking] / max_speed, -1, 1)
         below = block[:, ARM_OBSERVATION_SIZE + extra["room_below"]]
         above = block[:, ARM_OBSERVATION_SIZE + extra["room_above"]]
-        idle = ~has_target
+        gripped = block[:, ARM_INDEX["gripped"]][:, 0] > 0.5
+        waiting = has_target & ~gripped & ~carrying & (block[:, ARM_OBSERVATION_SIZE + extra["wait"]] > 0)
+        act[waiting, 2] = -1.0
+        idle = ~has_target | waiting
         act[idle, 1] = np.clip(4.0 * 0.5 * (above[idle] - below[idle]), -1, 1)
+        # Out of the canopy first: an arm left in it (its fruit lost or given up) moves up or down only once retracted
+        act[idle & (extension > safe_extension), 1] = 0.0
         actions[:, 4 * a:4 * a + 4] = act
     return actions
 

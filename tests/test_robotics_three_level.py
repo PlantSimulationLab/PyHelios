@@ -179,6 +179,39 @@ class TestScriptedActions:
         assert actions[0, 4 + 1] > 0  # up, toward the middle
         assert actions[0, 4 + 2] < 0  # retracting
 
+    def test_an_arm_sent_to_wait_while_in_the_canopy_retracts_before_moving_up_or_down(self):
+        """An arm that loses its fruit 0.4 m into the canopy and is given a later one (or none) must come straight out before moving to
+        the middle of its room, or it sweeps up or down through the branches (which tripped the top arm's protective stop on row 38)"""
+        obs = self.blocks(2)
+        extra = {name: k for k, (name, _) in enumerate(ARM_EXTRA_OBSERVATIONS)}
+        top = 2 * ARM_BLOCK_SIZE
+        for row, (has_target, wait) in enumerate(((1.0, 0.22), (0.0, 0.0))):
+            obs[row, top + ARM_INDEX["has_target"].start] = has_target
+            obs[row, top + ARM_INDEX["to_target"].start + 2] = 0.28 * has_target
+            obs[row, top + ARM_INDEX["joints"].start + 2] = 0.4
+            obs[row, top + ARM_OBSERVATION_SIZE + extra["room_below"]] = 0.05
+            obs[row, top + ARM_OBSERVATION_SIZE + extra["room_above"]] = 0.45
+            obs[row, top + ARM_OBSERVATION_SIZE + extra["wait"]] = wait
+        actions = scripted_actions(obs)
+        for row in range(2):
+            assert actions[row, 8 + 1] == 0.0 and actions[row, 8 + 2] == -1.0, actions[row, 8:12]
+
+    def test_an_arm_not_yet_due_to_set_off_waits_in_the_middle_of_its_room(self):
+        """With a target 0.3 m below but 4 s before the plan has it set off, the middle arm moves up to the middle of its room and stays
+        retracted, out of its neighbors' way, rather than parking at the target's height"""
+        obs = self.blocks(2)
+        extra = {name: k for k, (name, _) in enumerate(ARM_EXTRA_OBSERVATIONS)}
+        middle = ARM_BLOCK_SIZE
+        for row, wait in enumerate((0.4, 0.0)):
+            obs[row, middle + ARM_INDEX["has_target"].start] = 1.0
+            obs[row, middle + ARM_INDEX["to_target"].start + 2] = -0.3
+            obs[row, middle + ARM_OBSERVATION_SIZE + extra["room_below"]] = 0.05
+            obs[row, middle + ARM_OBSERVATION_SIZE + extra["room_above"]] = 0.45
+            obs[row, middle + ARM_OBSERVATION_SIZE + extra["wait"]] = wait
+        actions = scripted_actions(obs)
+        assert actions[0, 4 + 1] > 0 and actions[0, 4 + 2] == -1.0  # waiting: up, toward the middle, and retracted
+        assert actions[1, 4 + 1] < 0  # due: down, toward its target
+
 
 @pytest.mark.native_only
 @pytest.mark.slow

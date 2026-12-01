@@ -43,7 +43,7 @@
 - Added an `after_growth` option to `Scene.add_plant_from_library()`, a function called on each grown plant before it is simulated, such as to prune it
 - A scene's plants are now grown in one `PlantArchitecture`, so that a scene can hold several plants; each grows as it would alone from its seed
 - Added the `three_level_apple_harvest` task: a harvester with three stacked suction arms that cannot pass each other picks from a row of fruiting-wall trees while driving down it at constant speed
-- Added `pyhelios.robotlearning.tasks.harvest_scheduling`, which assigns fruit to the arms of a multi-level harvester with CP-SAT (optimal within its time limit), with an earliest-deadline-first fallback and an upper bound
+- Added `pyhelios.robotlearning.tasks.harvest_scheduling`, which assigns fruit to the arms of a multi-level harvester with CP-SAT (optimal within its time limit) and plans when each arm sets off so that no arm waits in its neighbors' way, with an earliest-deadline-first fallback and an upper bound
 - Added `ortools` to the `rl` install extra
 - Fixed `two_arm_apple_harvest` trees whose hanging shoots grew through the ground, which could make the simulation diverge on its first step
 - Fixed `two_arm_apple_harvest` measuring a held fruit's stem bend from the tree as grown rather than as the fruit hangs once the tree has settled, so untouched fruit read 10-50° of bend and came off with a fraction of their detach force

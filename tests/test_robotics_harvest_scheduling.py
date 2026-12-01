@@ -3,6 +3,8 @@ Tests for the multi-level harvester's scheduler (pyhelios.robotlearning.tasks.ha
 with no native library.
 """
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -22,9 +24,14 @@ def settings(**changes):
 
 
 def check_plan(plan: Plan, fruits, arms, platform_y, speed, s: SchedulerSettings):
-    """Every condition a plan must meet, checked independently of the solver"""
+    """
+    Every condition a plan must meet, checked independently of the solver. A job holds its fruit's height from when its arm sets off for
+    it (Job.depart; as soon as the arm's previous job ends if the plan does not say) until it is done, and a pick under way holds its
+    height until it is done; no two arms may hold heights that break the levels' gaps at the same time.
+    """
     by_id = {f.id: f for f in fruits}
     seen = set()
+    holds = []  # (arm, height, from, until, whether it is a pick under way)
     for a, jobs in plan.jobs.items():
         previous_end, previous_height = arms[a].free_in, arms[a].height
         for job in jobs:
@@ -37,19 +44,22 @@ def check_plan(plan: Plan, fruits, arms, platform_y, speed, s: SchedulerSettings
             assert job.start >= max(enter, 0.0) - 1e-6, "started before the fruit was in reach"
             assert job.start + detach <= leave + 1e-6, "the fruit's place leaves reach before the arm is back out of the canopy"
             assert job.end >= job.start + total - 1e-6 and job.end <= job.start + total + 0.051
-            assert job.start >= previous_end + travel_seconds(previous_height, fruit.z, s) - 1e-6, "an arm's jobs overlap, or leave no time to move between them"
+            depart = getattr(job, "depart", previous_end)
+            assert depart >= previous_end - 1e-6, "an arm sets off for a job before its previous job (or the pick under way) is done"
+            assert job.start >= depart + travel_seconds(previous_height, fruit.z, s) - 1e-6, "no time to move to the job's height and place"
+            holds.append((a, fruit.z, depart, job.end, False))
             previous_end, previous_height = job.end, fruit.z
-    flat = [(a, job) for a, jobs in plan.jobs.items() for job in jobs]
-    for n, (a, j1) in enumerate(flat):
-        for b, j2 in flat[n + 1:]:
-            if a != b and j1.start < j2.end - 1e-6 and j2.start < j1.end - 1e-6:
-                assert heights_compatible(a, by_id[j1.fruit].z, b, by_id[j2.fruit].z, s), f"arms {a} and {b} work at the same time at heights that break the levels' gaps"
     for a, arm in enumerate(arms):
         if arm.busy_with is not None:
             assert arm.busy_with not in seen, "a fruit an arm is already picking was planned again"
-            for b, job in flat:
-                if b != a and job.start < arm.free_in - 1e-6:
-                    assert heights_compatible(a, arm.height, b, by_id[job.fruit].z, s), "a job at a conflicting height started before the busy arm was done"
+            holds.append((a, arm.height, 0.0, arm.free_in, True))
+    # An arm's height now may sit a little inside the gap (the levels' stops are not rigid): allow it a centimetre
+    loose = dataclasses.replace(s, level_gap=s.level_gap - 0.01)
+    for n, (a, ha, fa, ua, now_a) in enumerate(holds):
+        for b, hb, fb, ub, now_b in holds[n + 1:]:
+            if a != b and fa < ub - 1e-6 and fb < ua - 1e-6:
+                assert heights_compatible(a, ha, b, hb, loose if now_a or now_b else s), \
+                    f"arm {a} holds {ha:.2f} m over {fa:.2f}-{ua:.2f} s while arm {b} holds {hb:.2f} m over {fb:.2f}-{ub:.2f} s"
 
 
 def random_row(rng, count, length=4.0):
@@ -157,6 +167,37 @@ class TestSchedule:
         plan = schedule(fruits, [ArmState(1.0)], 0.0, 0.005, s, horizon=200.0)
         assert plan.picked == 13
         assert plan.status in ("optimal", "feasible"), plan.status  # found by the solver, not rescued by the greedy fallback
+
+    def test_an_arm_waiting_for_a_later_fruit_sets_off_only_once_its_neighbor_is_out_of_the_way(self):
+        """
+        The middle arm's only fruit (at 1.5 m, which the bottom arm cannot reach) comes into reach in 25 s; the bottom arm has a fruit at
+        1.3 m now, which needs the middle arm at 1.55 m or above. Setting off for its fruit at once, the middle arm would sit at 1.5 m on top
+        of the bottom arm's pick. The plan must have it set off only once the bottom arm is done, and still pick both.
+        """
+        s = settings(level_ranges=[(0.3, 1.4), (0.55, 1.65)])
+        fruits = [Fruit(0, -0.3, 0.0, 1.3), Fruit(1, -0.3, 0.8, 1.5)]
+        arms = [ArmState(0.6), ArmState(1.6)]
+        for plan in (schedule(fruits, arms, 0.0, 0.02, s, horizon=60.0), greedy_schedule(fruits, arms, 0.0, 0.02, s, horizon=60.0)):
+            check_plan(plan, fruits, arms, 0.0, 0.02, s)
+            assert plan.picked == 2, plan
+
+    def test_an_arm_already_on_its_way_is_not_sent_back_to_wait(self):
+        """
+        The middle arm has set off for a fruit that comes into reach in 25 s: kept, it holds the fruit's height from now, rather than the
+        plan having it set off again later (greedy would otherwise leave as late as it can); the bottom arm's fruit, low enough to work
+        under it, is picked meanwhile
+        """
+        s = settings(level_ranges=[(0.3, 1.4), (0.55, 1.65)])
+        fruits = [Fruit(0, -0.3, 0.0, 0.9), Fruit(1, -0.3, 0.8, 1.5)]
+        for heading, kept_from_now in ((None, False), (1, True)):
+            arms = [ArmState(0.6), ArmState(1.55, heading_for=heading)]
+            for plan in (schedule(fruits, arms, 0.0, 0.02, s, horizon=60.0), greedy_schedule(fruits, arms, 0.0, 0.02, s, horizon=60.0)):
+                check_plan(plan, fruits, arms, 0.0, 0.02, s)
+                assert plan.picked == 2, plan
+                if kept_from_now:
+                    assert plan.next_job(1).depart == 0.0, plan
+            if heading is None:
+                assert plan.next_job(1).depart > 0.0, plan  # greedy, with no arm under way, sets off as late as it can
 
     def test_no_fruit(self):
         plan = schedule([], [ArmState(0.5), ArmState(1.0), ArmState(1.5)], 0.0, 0.05, settings())
