@@ -73,7 +73,7 @@ class ThreeLevelHarvester:
 
 
 #: Position servos: (stiffness N/m, damping N s/m, force limit N, armature kg). The platform's drive is a tractor's: stiff and strong.
-SERVOS = {"platform": (200000.0, 20000.0, 5000.0, 20.0), "z": (20000.0, 2000.0, 500.0, 2.0), "y": (20000.0, 2000.0, 500.0, 2.0), "x": (10000.0, 1000.0, 300.0, 1.0)}
+SERVOS = {"platform": (200000.0, 20000.0, 5000.0, 20.0), "z": (20000.0, 2000.0, 500.0, 2.0), "y": (20000.0, 2000.0, 500.0, 2.0), "x": (10000.0, 500.0, 300.0, 1.0)}
 #: Below its cup, how far down a level's tray floor is, and where the tray reaches back to and forward to along x from the plane: it catches
 #: a fruit let go of with the arm retracted behind the plane (the fruit then hangs just ahead of the cup's mouth, behind the plane)
 TRAY_DROP, TRAY_BACK, TRAY_FRONT = 0.12, 0.40, -0.02

@@ -32,6 +32,17 @@ class TestHarvester:
         with pytest.raises(ValueError):
             ThreeLevelHarvester(**changes)
 
+    def test_every_arm_servo_reaches_the_arm_speed_within_its_lead(self):
+        """
+        A joint velocity action keeps a servo's target at most its lead ahead of the joint, so the servo's top speed, where its stiffness
+        on that lead balances its damping, is stiffness * lead / damping: an extension servo damped too hard capped the arms' extension at
+        0.25 m/s against their 0.4 m/s, adding about 1.5 s to every pick
+        """
+        h = ThreeLevelHarvester()
+        for joint, stiffness, damping, force, armature in servos(h)[1:]:
+            lead = h.max_extension_lead if joint.endswith("_x") else h.max_lead
+            assert stiffness * lead / damping >= 1.25 * h.max_speed, joint
+
     def test_model_joints_ranges_tendons_and_trays(self):
         h = ThreeLevelHarvester()
         root = ET.fromstring(harvester_mjcf(h, VacuumCupParameters()))
