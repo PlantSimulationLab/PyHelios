@@ -489,8 +489,12 @@ class ThreeLevelAppleHarvest(RobotTask):
         self.row_y = (float(all_fruit_y.min()), float(all_fruit_y.max()))
         # Pick times from the scripted controller (80th percentiles over 164 picks at 0.02-0.1 m/s): the pull, from seal to detach, takes
         # about 0.1 s (it bends the stem off), and retracting and letting go 1.8-2.3 s, of which the extension's travel is the scheduler's own
+        # Pick stages as the scripted harvester takes them (80th percentiles over 128 picks, beyond moving at max_speed): sealing on a fruit
+        # once there, pulling it off, and from back at the plane to letting it go; between picks at least the time a released fruit takes
+        # to settle, before which the arm cannot extend
         self.scheduler_settings = SchedulerSettings(side_travel=h.side_travel, level_gap=h.level_gap, level_ranges=[h.level_range(i) for i in range(len(ARMS))],
-                                                    max_speed=h.max_speed, plane_x=h.plane_x, pull_seconds=0.3, deliver_seconds=0.8)
+                                                    max_speed=h.max_speed, plane_x=h.plane_x, seal_seconds=0.7, pull_seconds=0.12, deliver_seconds=0.4,
+                                                    line_up_seconds=self.settle_seconds)
         self.target = {arm: np.full(n, -1, np.int64) for arm in ARMS}
         self.speed = np.zeros(n)
         self.start_y = np.zeros(n)
