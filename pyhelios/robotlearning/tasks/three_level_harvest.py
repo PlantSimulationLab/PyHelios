@@ -150,10 +150,10 @@ def add_harvester_geometry(scene, harvester: ThreeLevelHarvester, cup: VacuumCup
     h = harvester
     x0 = h.plane_x
     half = 0.5 * h.frame_width
-    # Brushed aluminium frame and tubes, steel level plates, wooden trays, dark carriages and cups (the Visualizer has no reflections,
-    # so metal is drawn as cool greys)
-    frame, plate, tray, carriage, tube, mouth = (RGBcolor(0.40, 0.42, 0.45), RGBcolor(0.33, 0.35, 0.38), RGBcolor(0.45, 0.32, 0.18), RGBcolor(0.12, 0.12, 0.14),
-                                                 RGBcolor(0.50, 0.52, 0.55), RGBcolor(0.08, 0.08, 0.08))
+    # Aluminium frame and tubes, steel level plates, wooden trays, dark carriages and cups. The Visualizer has no reflections, so metal is
+    # drawn as neutral greys, and dark ones: its lighting draws a surface up to about twice as bright as its color, so light greys look white.
+    frame, plate, tray, carriage, tube, mouth = (RGBcolor(0.34, 0.345, 0.35), RGBcolor(0.28, 0.285, 0.29), RGBcolor(0.45, 0.32, 0.18), RGBcolor(0.12, 0.12, 0.14),
+                                                 RGBcolor(0.37, 0.375, 0.38), RGBcolor(0.08, 0.08, 0.08))
     bind = lambda obj, body: engine.bindObjectToBody(obj, "robot/" + body)
     height = h.z_max + 0.25
     for x, y in ((-0.62, -half), (-0.62, half), (-0.08, -half), (-0.08, half)):
@@ -167,6 +167,9 @@ def add_harvester_geometry(scene, harvester: ThreeLevelHarvester, cup: VacuumCup
         bind(context.addBoxObject(center=vec3(center_x, 0, floor), size=vec3(TRAY_BACK + TRAY_FRONT, h.frame_width, 0.01), color=tray), f"{arm}_level")
         bind(context.addBoxObject(center=vec3(x0 + TRAY_FRONT, 0, floor + 0.025), size=vec3(0.01, h.frame_width, 0.05), color=tray), f"{arm}_level")
         bind(context.addBoxObject(center=vec3(x0 - TRAY_BACK, 0, floor + 0.05), size=vec3(0.01, h.frame_width, 0.1), color=tray), f"{arm}_level")
+        for side in (-1, 1):  # the ends, as simulated
+            bind(context.addBoxObject(center=vec3(center_x, side * 0.5 * h.frame_width, floor + 0.04), size=vec3(TRAY_BACK + TRAY_FRONT, 0.01, 0.08), color=tray),
+                 f"{arm}_level")
         bind(context.addBoxObject(center=vec3(x0 - 0.3, 0, z), size=vec3(0.16, 0.12, 0.1), color=carriage), f"{arm}_carriage")
         bind(context.addConeObject(vec3(x0 - h.stroke - 0.08, 0, z), vec3(x0 - 0.03, 0, z), 0.02, 0.02, ndivs=16, color=tube), f"{arm}_tool")
         bind(context.addConeObject(vec3(x0 - 0.03, 0, z), vec3(x0, 0, z), 0.014, cup.lip_radius, ndivs=24, color=mouth), f"{arm}_tool")
@@ -295,6 +298,8 @@ class ThreeLevelAppleHarvest(RobotTask):
       - harvester (ThreeLevelHarvester), cup (VacuumCupParameters), episode_seconds (30), plant_age (2114 days)
       - tree_count (3) and tree_spacing (0.9 m): the trees of each row (seeds from tree_seeds())
       - speed_range ((0.02, 0.10) m/s): the platform's speed is drawn from it for each episode
+      - start_at_row_start (False): begin every episode where the row's first fruit comes into reach, rather than at a start drawn so
+        that the episode's window stays within the row
       - scheduler ("cpsat"): how arms are given fruit: "cpsat" (harvest_scheduling.schedule(), exact within its time limit) or "greedy"
         (harvest_scheduling.greedy_schedule(), earliest deadline first)
       - show (False): give the harvester and the ground geometry for the Visualizer (add_harvester_geometry()), which changes nothing
@@ -331,6 +336,7 @@ class ThreeLevelAppleHarvest(RobotTask):
         self.speed_range = (float(low), float(high))
         self.hedge_half_width = float(c.get("hedge_half_width", abs(self.harvester.plane_x) - 0.08))
         self.scheduler = str(c.get("scheduler", "cpsat"))
+        self.start_at_row_start = bool(c.get("start_at_row_start", False))
         self.show = bool(c.get("show", False))
         self.show_leaves = bool(c.get("show_leaves", False))
         if self.show_leaves and not self.show:
@@ -768,7 +774,7 @@ class ThreeLevelAppleHarvest(RobotTask):
             low = self.row_y[0] - h.side_travel
             high = max(low, self.row_y[1] + h.side_travel - speed * episode)
             self.speed[copy] = speed
-            self.start_y[copy] = float(rng.uniform(low, high))
+            self.start_y[copy] = low if self.start_at_row_start else float(rng.uniform(low, high))
             variant = int(env.copy_variants[copy])
             y = self.fruit_position[variant][:, 1]
             self.planned[copy] = int(np.sum((y >= self.start_y[copy] - h.side_travel) & (y <= self.start_y[copy] + speed * episode + h.side_travel)))

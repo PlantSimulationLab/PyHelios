@@ -30,11 +30,14 @@ def main():
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--output", default="three_level_demo.mp4")
+    parser.add_argument("--from-first-tree", action=argparse.BooleanOptionalAction, default=True,
+                        help="start where the row's first fruit comes into reach (otherwise at a random place along the row)")
     parser.add_argument("--leaves", action=argparse.BooleanOptionalAction, default=True, help="draw the trees' leaves (not simulated)")
     args = parser.parse_args()
 
     start = time.time()
-    config = {"episode_seconds": args.seconds, "speed_range": (args.speed, args.speed), "scheduler": args.scheduler, "show": True, "show_leaves": args.leaves}
+    config = {"episode_seconds": args.seconds, "speed_range": (args.speed, args.speed), "scheduler": args.scheduler, "show": True, "show_leaves": args.leaves,
+              "start_at_row_start": args.from_first_tree}
     env = rl.make_vec_env("three_level_apple_harvest", variants=[args.row], copies_per_variant=1, threads=1, seed=args.seed, config=config)
     print(f"built in {time.time() - start:.0f} s", flush=True)
     task = env.task

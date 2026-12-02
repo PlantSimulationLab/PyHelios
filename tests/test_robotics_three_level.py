@@ -76,6 +76,7 @@ class TestHarvester:
         with pytest.raises(ValueError):
             tl.ThreeLevelAppleHarvest({"show_leaves": True})
         assert tl.ThreeLevelAppleHarvest({"show": True, "show_leaves": True}).show_leaves
+        assert tl.ThreeLevelAppleHarvest({"start_at_row_start": True}).start_at_row_start and not tl.ThreeLevelAppleHarvest({}).start_at_row_start
 
     def test_tree_seeds_and_positions(self):
         assert tree_seeds(33, 3) == [99, 100, 101]
