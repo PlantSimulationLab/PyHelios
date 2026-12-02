@@ -35,7 +35,7 @@ class ThreeLevelHarvester:
     side_travel: float = 0.3
     #: Lowest and highest a cup can be: the bottom level's lowest and the top level's highest
     z_min: float = 0.3
-    z_max: float = 1.9
+    z_max: float = 3.1
     #: Least distance between adjacent levels (and so between their cups)
     level_gap: float = 0.25
     #: Width of the frame along the row; the levels' trays span it
@@ -308,7 +308,8 @@ class ThreeLevelAppleHarvest(RobotTask):
       - hedge_half_width (|plane_x| - 0.08 m): the trees are hedged, as fruiting walls are each season, so that no shoot reaches beyond
         this distance from the row's center (hedge()); 0 leaves them unhedged. The harvester's frame and trays stand behind its plane,
         so unhedged branches reaching into the alley would be struck by them.
-      - deliver_extension (-0.1 m): an arm delivers its fruit once retracted this far (negative: behind the plane, over its tray)
+      - deliver_extension (-0.14 m): an arm lets its fruit go once retracted this far (negative: behind the plane, over its tray), and
+        stays there; settle_seconds (0.6 s) later the fruit counts as picked if it is resting in the tray, and as dropped otherwise
       - flexible_wood_length (0.6), flexible_joint_spacing (4), joint_armature (True), settling_physics_steps (5000), protective_stop_force
         (50 N), detach_force_mean/sd/min/max (18/7/7/38 N), bend_detachment (True), critical_bend_mean/sd (47.4/8.5 degrees),
         stem_stiffness (0.05 N m/rad), branch_drag_penalty (5), modulus_of_rupture (50 MPa), snap_penalty (5), deliver_extension (0.05 m),
@@ -360,7 +361,10 @@ class ThreeLevelAppleHarvest(RobotTask):
         self.branch_drag_penalty = float(c.get("branch_drag_penalty", 5.0))
         self.modulus_of_rupture = float(c.get("modulus_of_rupture", 50e6))
         self.snap_penalty = float(c.get("snap_penalty", 5.0))
-        self.deliver_extension = float(c.get("deliver_extension", -0.1))
+        self.deliver_extension = float(c.get("deliver_extension", -0.14))
+        self.settle_seconds = float(c.get("settle_seconds", 0.6))
+        if not self.settle_seconds > 0:
+            raise ValueError(f"config['settle_seconds'] must be positive, got {self.settle_seconds}")
         if not -self.harvester.retract < self.deliver_extension <= 0.05:
             raise ValueError(f"config['deliver_extension'] must be between -retract ({-self.harvester.retract}) and 0.05, got {self.deliver_extension}")
         self.knock_off_penalty = float(c.get("knock_off_penalty", 8.0))
@@ -500,6 +504,7 @@ class ThreeLevelAppleHarvest(RobotTask):
         self.detach_count = np.zeros(n, np.int64)
         self.picks = {arm: np.zeros(n, np.int64) for arm in ARMS}
         self.carrying = {arm: np.zeros(n, bool) for arm in ARMS}
+        self.released_at = {arm: np.full(n, -1.0) for arm in ARMS}  # platform time an arm let its fruit go over its tray, or -1
         self.detached_by_cup = {arm: np.zeros(n, np.int64) for arm in ARMS}
         self.dropped = {arm: np.zeros(n, np.int64) for arm in ARMS}
         self.slips = {arm: np.zeros(n, np.int64) for arm in ARMS}
@@ -611,6 +616,16 @@ class ThreeLevelAppleHarvest(RobotTask):
         offset[(trees < 0) | self.carrying[arm]] = 0.0
         return offset
 
+    def _in_tray(self, arm, joints):
+        """Whether each copy's target fruit is inside its arm's tray: behind the front lip, between the ends, and on the floor"""
+        h = self.harvester
+        trees, links = self._target_tree_link(arm)
+        fruit = self._per_tree(trees, links, lambda plant, rows: plant.link_position(rows))
+        floor = joints[:, self._arm_columns(arm)[0]] - TRAY_DROP
+        x = fruit[:, 0] - h.plane_x
+        return ((trees >= 0) & (x >= -TRAY_BACK) & (x <= TRAY_FRONT) & (np.abs(fruit[:, 1] - joints[:, 0]) <= 0.5 * h.frame_width)
+                & (fruit[:, 2] >= floor - 0.01) & (fruit[:, 2] <= floor + 0.15))
+
     def _distance(self, arm):
         return np.linalg.norm(self._to_target(arm), axis=1)
 
@@ -673,7 +688,7 @@ class ThreeLevelAppleHarvest(RobotTask):
         extension = joints[copy, x_col]
         held = bool(self._gripped[arm][copy])
         if self.carrying[arm][copy]:
-            return True, extension / s.max_speed + s.deliver_seconds
+            return True, max(extension, 0.0) / s.max_speed + s.deliver_seconds
         if held:
             return True, 0.5 * s.pull_seconds + extension / s.max_speed + s.deliver_seconds
         if extension > 0.1:
@@ -735,6 +750,7 @@ class ThreeLevelAppleHarvest(RobotTask):
                 getattr(self, name)[arm][ids] = False
             self.current_bend[arm][ids] = 0.0
             self.previous_drag[arm][ids] = 0.0
+            self.released_at[arm][ids] = -1.0
         self.knocked_off[ids] = 0
         self.previously_broken[ids] = 0
         self.snapped_pulling[ids] = 0
@@ -846,7 +862,22 @@ class ThreeLevelAppleHarvest(RobotTask):
             held = self.cups[arm].gripped()
             carrying = self.carrying[arm]
             finished = []
-            delivered = np.flatnonzero(carrying & held & (extension <= self.deliver_extension))
+            released_at = self.released_at[arm]
+            # Retracted over the tray with the fruit: let it go, and keep the arm there while it falls (it is still carrying)
+            letting_go = np.flatnonzero(carrying & held & (released_at < 0) & (extension <= self.deliver_extension))
+            if letting_go.size:
+                self.cups[arm].release(letting_go)
+                for copy in letting_go:
+                    released_at[copy] = self._platform_time(copy)
+                    self.pick_stage[arm][copy]["released"] = released_at[copy]
+            # A fruit let go is picked once it is resting in the tray; one that has fallen or rolled out of it is dropped
+            delivered, missed = [], []
+            judged = [c for c in np.flatnonzero(carrying & (released_at >= 0)) if self._platform_time(c) - released_at[c] >= self.settle_seconds]
+            if judged:
+                inside = self._in_tray(arm, joints)
+                delivered = [c for c in judged if inside[c]]
+                missed = [c for c in judged if not inside[c]]
+            delivered, missed = np.asarray(delivered, np.int64), np.asarray(missed, np.int64)
             if delivered.size:
                 self.picks[arm][delivered] += 1
                 self.step_reward[delivered] += 8.0
@@ -854,15 +885,16 @@ class ThreeLevelAppleHarvest(RobotTask):
                     stage = self.pick_stage[arm][copy]
                     stage["delivered"] = self._platform_time(copy)
                     self.pick_log[copy].append(dict(stage, arm=arm))
-            dropped = np.flatnonzero(carrying & ~held)
+            dropped = np.concatenate([np.flatnonzero(carrying & ~held & (released_at < 0)), missed]).astype(np.int64)
             if dropped.size:
                 self.dropped[arm][dropped] += 1
                 self.step_reward[dropped] -= self.drop_penalty
             for copy in np.concatenate([delivered, dropped]):
                 carrying[copy] = False
+                released_at[copy] = -1.0
                 finished.append(int(copy))
             broken = self.cups[arm].seal_broken()
-            slipped = [c for c in np.flatnonzero(broken & ~self.seal_was_broken[arm] & (self.target[arm] >= 0)) if c not in finished]
+            slipped = [c for c in np.flatnonzero(broken & ~self.seal_was_broken[arm] & (self.target[arm] >= 0) & (released_at < 0) & ~carrying) if c not in finished]
             self.seal_was_broken[arm] = broken
             # (a target cleared earlier in the step, by its fruit being knocked off, is not given up or slipped)
             gave_up = [int(c) for c in np.flatnonzero(self.was_holding[arm] & ~held & ~broken & ~carrying & (self.target[arm] >= 0)) if c not in finished]
@@ -916,10 +948,12 @@ class ThreeLevelAppleHarvest(RobotTask):
             broken = env.simulations.getBrokenLinkCountAll()
             new = broken - self.previously_broken
             self.step_reward -= self.snap_penalty * new
-            # Wood broken while an arm pulls a fruit is the pick's doing; wood broken otherwise is an arm or the frame sweeping through it
+            # Wood broken while an arm holds a fruit in the canopy (pulling it off, or carrying it out, including the spring-back of thin wood
+            # as the fruit comes off) is the pick's doing; wood broken otherwise is an arm or the frame sweeping through it
+            joints = self.robot.joint_positions()
             pulling = np.zeros(env.num_envs, bool)
             for arm in ARMS:
-                pulling |= self.cups[arm].gripped() & ~self.carrying[arm] & (self.target[arm] >= 0)
+                pulling |= self.cups[arm].gripped() & (self.target[arm] >= 0) & (joints[:, self._arm_columns(arm)[2]] > 0.0)
             self.snapped_pulling += np.where(pulling, new, 0)
             self.previously_broken = broken
         # Plan again where an arm finished or gave up a fruit, and in every copy once a second
@@ -1082,6 +1116,11 @@ def scripted_actions(observations: np.ndarray, max_speed: float = 0.4, safe_exte
         below = block[:, ARM_OBSERVATION_SIZE + extra["room_below"]]
         above = block[:, ARM_OBSERVATION_SIZE + extra["room_above"]]
         gripped = block[:, ARM_INDEX["gripped"]][:, 0] > 0.5
+        # Let go over the tray (still carrying, no longer holding): stay retracted and still while the fruit falls, so as not to push it out
+        released = carrying & ~gripped
+        act[released, :3] = 0.0
+        act[released, 2] = -1.0
+        act[released, 3] = -1.0  # and do not seal on it again
         waiting = has_target & ~gripped & ~carrying & (block[:, ARM_OBSERVATION_SIZE + extra["wait"]] > 0)
         act[waiting, 2] = -1.0
         idle = ~has_target | waiting

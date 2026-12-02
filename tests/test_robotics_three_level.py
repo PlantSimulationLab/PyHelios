@@ -20,7 +20,7 @@ class TestHarvester:
 
     def test_level_ranges_leave_room_for_the_other_levels(self):
         h = ThreeLevelHarvester()
-        assert [h.level_range(i) for i in range(3)] == [pytest.approx((0.3, 1.4)), pytest.approx((0.55, 1.65)), pytest.approx((0.8, 1.9))]
+        assert [h.level_range(i) for i in range(3)] == [pytest.approx((0.3, 2.6)), pytest.approx((0.55, 2.85)), pytest.approx((0.8, 3.1))]
         homes = h.home_heights()
         assert all(h.level_range(i)[0] <= homes[i] <= h.level_range(i)[1] for i in range(3))
         assert all(homes[i + 1] - homes[i] >= h.level_gap for i in range(2))
@@ -90,7 +90,7 @@ class TestCandidates:
     def test_fruit_must_be_on_the_harvester_side_within_reach_and_height(self):
         from pyhelios.PhysicsEngine import PlantArticulationLinkType as T
         h = ThreeLevelHarvester()
-        positions = np.array([[-0.3, 0.0, 1.0], [0.3, 0.0, 1.0], [-0.3, 0.0, 2.2], [-0.65, 0.0, 1.0], [-0.3, 0.2, 0.5], [-0.3, 0.0, 1.2]])
+        positions = np.array([[-0.3, 0.0, 1.0], [0.3, 0.0, 1.0], [-0.3, 0.0, 3.3], [-0.65, 0.0, 1.0], [-0.3, 0.2, 0.5], [-0.3, 0.0, 1.2]])
         types = np.array([T.FRUIT] * 5 + [T.INTERNODE], int)
         assert row_candidates(positions, types, h) == [0, 4]
 
@@ -174,6 +174,19 @@ class TestScriptedActions:
         actions = scripted_actions(obs)
         assert actions[0, 0] == pytest.approx(-0.1 / 0.4, abs=1e-6)
         assert actions[0, 2] < 0  # retracting
+
+    def test_an_arm_that_has_let_its_fruit_go_stays_retracted_and_still(self):
+        """Having let its fruit go over the tray (still carrying, no longer holding), the arm neither moves nor seals while the fruit falls,
+        or it pushes the fruit out over the tray's front lip (as the middle arm did) or picks it up again"""
+        obs = self.blocks(1)
+        middle = ARM_BLOCK_SIZE
+        obs[0, middle + ARM_INDEX["has_target"].start] = 1.0
+        obs[0, middle + ARM_INDEX["carrying"].start] = 1.0
+        obs[0, middle + ARM_INDEX["to_target"].start] = 0.05  # the fruit just in front of the cup's mouth, falling
+        obs[0, middle + ARM_INDEX["to_target"].start + 2] = -0.04
+        obs[0, middle + ARM_INDEX["joints"].start + 2] = -0.15
+        actions = scripted_actions(obs)
+        assert list(actions[0, 4:8]) == [0.0, 0.0, -1.0, -1.0]
 
     def test_an_idle_arm_moves_to_the_middle_of_its_room(self):
         obs = self.blocks(1)
@@ -259,6 +272,9 @@ class TestThreeLevelTask:
         assert info["solves"] >= 1 and info["mean_solve_ms"] < 500
         for pick in info["pick_log"]:
             assert pick["assigned"] <= pick["sealed"] <= pick["detached"] <= pick["delivered"]
+            # A pick counts only once the fruit has been let go over the tray and has come to rest in it, not when it is let go (a fruit
+            # let go can still roll out over the tray's lip)
+            assert pick["delivered"] - pick["released"] >= env.task.settle_seconds - 1e-6
 
     def test_an_untouched_fruit_on_a_settled_tree_reads_no_stem_bend(self, env):
         task = env.task
@@ -267,13 +283,16 @@ class TestThreeLevelTask:
         assert max(bends) < 3.0, bends
 
     def test_the_platform_drives_at_its_speed(self, env):
+        """Once under way (starting from rest, it settles a few millimetres behind its target over the first two seconds), the platform keeps its speed"""
         task = env.task
         obs = env.reset()
+        for _ in range(50):  # 2 s
+            obs, *_ = env.step(scripted_actions(obs))
         y0 = task.robot.joint_positions()[0, 0]
         for _ in range(50):  # 2 s
             obs, *_ = env.step(scripted_actions(obs))
         y1 = task.robot.joint_positions()[0, 0]
-        assert (y1 - y0) / 2.0 == pytest.approx(0.05, rel=0.05)
+        assert (y1 - y0) / 2.0 == pytest.approx(0.05, rel=0.02)
 
 
 @pytest.mark.native_only
