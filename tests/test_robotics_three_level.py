@@ -186,18 +186,22 @@ class TestScriptedActions:
         assert actions[0, 0] == pytest.approx(-0.1 / 0.4, abs=1e-6)
         assert actions[0, 2] < 0  # retracting
 
-    def test_an_arm_that_has_let_its_fruit_go_stays_retracted_and_still(self):
-        """Having let its fruit go over the tray (still carrying, no longer holding), the arm neither moves nor seals while the fruit falls,
-        or it pushes the fruit out over the tray's front lip (as the middle arm did) or picks it up again"""
-        obs = self.blocks(1)
+    def test_an_arm_whose_fruit_is_settling_lines_up_for_the_next_but_does_not_extend(self):
+        """While the fruit it let go falls into its tray, an arm may move up, down or along the row toward its next fruit, but extending
+        would push the falling fruit out over the tray's lip (as the middle arm did), and sealing could pick it up again"""
+        obs = self.blocks(2)
+        extra = {name: k for k, (name, _) in enumerate(ARM_EXTRA_OBSERVATIONS)}
         middle = ARM_BLOCK_SIZE
-        obs[0, middle + ARM_INDEX["has_target"].start] = 1.0
-        obs[0, middle + ARM_INDEX["carrying"].start] = 1.0
-        obs[0, middle + ARM_INDEX["to_target"].start] = 0.05  # the fruit just in front of the cup's mouth, falling
-        obs[0, middle + ARM_INDEX["to_target"].start + 2] = -0.04
-        obs[0, middle + ARM_INDEX["joints"].start + 2] = -0.15
+        for row, settling in enumerate((0.5, 0.0)):
+            obs[row, middle + ARM_INDEX["has_target"].start] = 1.0
+            obs[row, middle + ARM_INDEX["to_target"].start] = 0.4  # the next fruit 0.4 m ahead, at the arm's height and place
+            obs[row, middle + ARM_INDEX["joints"].start + 2] = -0.14
+            obs[row, middle + ARM_OBSERVATION_SIZE + extra["settling"]] = settling
         actions = scripted_actions(obs)
-        assert list(actions[0, 4:8]) == [0.0, 0.0, -1.0, -1.0]
+        assert actions[0, 4 + 2] == -1.0 and actions[0, 4 + 3] == -1.0  # settling: no extending, no sealing
+        assert actions[1, 4 + 2] > 0  # settled: extends toward the next fruit
+        obs[0, middle + ARM_INDEX["to_target"].start + 2] = 0.3  # the next fruit 0.3 m higher: it still moves up toward it
+        assert scripted_actions(obs)[0, 4 + 1] > 0
 
     def test_an_idle_arm_moves_to_the_middle_of_its_room(self):
         obs = self.blocks(1)
