@@ -54,6 +54,14 @@ def _parse(buf: bytes) -> dict:
     if flags & 0x02:
         for g, row in zip(groups, take('<f4', group_count, 4)):
             g['lighting'] = tuple(float(v) for v in row)
+    for g in groups:
+        g['normal_map'] = None
+    if flags & 0x04:
+        for g in groups:
+            kind, flip, path_len, strength = struct.unpack_from('<BBHf', buf, offset)
+            path = buf[offset + 8:offset + 8 + path_len].decode('utf-8')
+            offset += (8 + path_len + 3) & ~3
+            g['normal_map'] = {'kind': kind, 'flip_green': bool(flip), 'strength': strength, 'path': path}
     assert offset == len(buf), f"buffer is {len(buf)} bytes, layout accounts for {offset}"
     return parsed
 
@@ -477,3 +485,187 @@ class TestPackGPUBuffersMaterialParams:
         with Context() as context:
             with pytest.raises(ValueError, match="include_material_params must be a bool"):
                 context.packGPUBuffers([], include_material_params=1)
+
+
+def _write_rgb_png(path, width, height, pixel):
+    """Write an 8-bit RGB PNG; pixel(column, row_from_top) -> (r, g, b)."""
+    raw = bytearray()
+    for row in range(height):
+        raw.append(0)
+        for column in range(width):
+            raw.extend(pixel(column, row))
+
+    def chunk(tag, data):
+        body = tag + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    png = b"\x89PNG\r\n\x1a\n"
+    png += chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(bytes(raw)))
+    png += chunk(b"IEND", b"")
+    with open(path, "wb") as f:
+        f.write(png)
+    return str(path)
+
+
+def _write_gray_png(path, width, height, value):
+    """Write an 8-bit grayscale PNG; value(column, row_from_top) -> 0..255."""
+    raw = bytearray()
+    for row in range(height):
+        raw.append(0)
+        for column in range(width):
+            raw.append(value(column, row))
+
+    def chunk(tag, data):
+        body = tag + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    png = b"\x89PNG\r\n\x1a\n"
+    png += chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(bytes(raw)))
+    png += chunk(b"IEND", b"")
+    with open(path, "wb") as f:
+        f.write(png)
+    return str(path)
+
+
+@pytest.mark.native_only
+class TestPackGPUBuffersNormalMaps:
+
+    @pytest.fixture
+    def normal_png(self, tmp_path):
+        return _write_rgb_png(tmp_path / "relief_n.png", 4, 4, lambda c, r: (200, 128, 230))
+
+    @pytest.fixture
+    def bump_png(self, tmp_path):
+        return _write_gray_png(tmp_path / "relief_h.png", 4, 4, lambda c, r: 40 * c)
+
+    def test_default_output_is_unchanged(self, normal_png):
+        """Without the option a material with a map packs exactly as before."""
+        with Context() as context:
+            uuid = context.addPatch(center=vec3(0, 0, 0), size=vec2(1, 1))
+            context.addMaterial("relief")
+            context.setMaterialNormalMap("relief", normal_png)
+            context.assignMaterialToPrimitive(uuid, "relief")
+            mapped = context.packGPUBuffers([uuid], include_normals=True, include_material_params=True)
+            parsed = _parse(mapped)
+            assert parsed['flags'] == 0x03
+            assert parsed['groups'][0]['normal_map'] is None
+            assert parsed['groups'][0]['flags'] == 0x04  # no UVs: the map is not packed
+
+    def test_appends_and_leaves_the_rest_unchanged(self):
+        """A group without a map: an 8-byte record of zeros, every other byte where it was."""
+        with Context() as context:
+            uuids = [context.addTriangle(vec3(0, 0, 0), vec3(1, 0, 0), vec3(0, 1, 0)),
+                     context.addPatch(center=vec3(3, 0, 0), size=vec2(1, 1))]
+            plain = context.packGPUBuffers(uuids, include_normals=True, include_material_params=True)
+            mapped = context.packGPUBuffers(uuids, include_normals=True, include_material_params=True,
+                                            include_normal_maps=True)
+            parsed = _parse(mapped)
+            assert parsed['flags'] == 0x07
+            assert len(mapped) == len(plain) + 8 * len(parsed['groups'])
+            assert mapped[2:len(plain)] == plain[2:]
+            for g in parsed['groups']:
+                assert g['normal_map'] == {'kind': 0, 'flip_green': False, 'strength': 0.0, 'path': ''}
+
+    def test_a_normal_map_record_carries_kind_strength_flip_and_path(self, normal_png):
+        with Context() as context:
+            uuid = context.addPatch(center=vec3(0, 0, 0), size=vec2(1, 1))
+            context.addMaterial("relief")
+            context.assignMaterialToPrimitive(uuid, "relief")
+            context.setMaterialNormalMap("relief", normal_png, strength=0.5, flip_green=True)
+            parsed = _parse(context.packGPUBuffers([uuid], include_normal_maps=True))
+            nm = parsed['groups'][0]['normal_map']
+            assert nm['kind'] == 1
+            assert nm['flip_green'] is True
+            assert nm['strength'] == pytest.approx(0.5)
+            assert nm['path'] == context.getMaterialNormalMapFile("relief")
+
+    def test_a_bump_map_record(self, bump_png):
+        with Context() as context:
+            uuid = context.addPatch(center=vec3(0, 0, 0), size=vec2(1, 1))
+            context.addMaterial("bumpy")
+            context.assignMaterialToPrimitive(uuid, "bumpy")
+            context.setMaterialBumpMap("bumpy", bump_png, 3.0)
+            parsed = _parse(context.packGPUBuffers([uuid], include_normal_maps=True))
+            nm = parsed['groups'][0]['normal_map']
+            assert nm['kind'] == 2 and nm['flip_green'] is False
+            assert nm['strength'] == pytest.approx(3.0)
+
+    def test_an_untextured_mapped_patch_gets_the_whole_image_as_its_uvs(self, normal_png):
+        with Context() as context:
+            uuid = context.addPatch(center=vec3(0, 0, 0), size=vec2(1, 1))
+            context.addMaterial("relief")
+            context.setMaterialColor("relief", RGBAcolor(0.2, 0.4, 0.6, 1))
+            context.assignMaterialToPrimitive(uuid, "relief")
+            context.setMaterialNormalMap("relief", normal_png)
+            parsed = _parse(context.packGPUBuffers([uuid], include_normal_maps=True))
+            g = parsed['groups'][0]
+            assert g['path'] == ''
+            assert g['flags'] == 0x02 | 0x04  # UVs for the map, colours for the untextured surface
+            expected = [(uv.x, 1.0 - uv.y) for uv in context.getPrimitiveNormalMapUV(uuid)]
+            np.testing.assert_allclose(parsed['uvs'][_vertices_of(parsed, uuid)], expected, atol=1e-6)
+            np.testing.assert_allclose(parsed['colors'][_vertices_of(parsed, uuid)], [[0.2, 0.4, 0.6]] * 4,
+                                       atol=1e-6)
+
+    def test_groups_split_by_map(self, tmp_path, normal_png):
+        other = _write_rgb_png(tmp_path / "other_n.png", 4, 4, lambda c, r: (128, 200, 230))
+        with Context() as context:
+            plain = context.addPatch(center=vec3(0, 0, 0), size=vec2(1, 1))
+            a = context.addPatch(center=vec3(2, 0, 0), size=vec2(1, 1))
+            b = context.addPatch(center=vec3(4, 0, 0), size=vec2(1, 1))
+            c = context.addPatch(center=vec3(6, 0, 0), size=vec2(1, 1))
+            for label, uuid in (("ma", a), ("mb", b), ("mc", c)):
+                context.addMaterial(label)
+                context.assignMaterialToPrimitive(uuid, label)
+            context.setMaterialNormalMap("ma", normal_png)
+            context.setMaterialNormalMap("mb", other)
+            context.setMaterialNormalMap("mc", normal_png, strength=2.0)
+            parsed = _parse(context.packGPUBuffers([plain, a, b, c], include_normal_maps=True))
+            assert len(parsed['groups']) == 4
+            assert _group_of(parsed, plain)['normal_map']['kind'] == 0
+            assert _group_of(parsed, a)['normal_map']['path'] != _group_of(parsed, b)['normal_map']['path']
+            assert _group_of(parsed, c)['normal_map']['strength'] == pytest.approx(2.0)
+
+    def test_materials_with_the_same_map_share_a_group(self, normal_png):
+        with Context() as context:
+            a = context.addPatch(center=vec3(0, 0, 0), size=vec2(1, 1))
+            b = context.addPatch(center=vec3(2, 0, 0), size=vec2(1, 1))
+            for label, uuid in (("one", a), ("two", b)):
+                context.addMaterial(label)
+                context.assignMaterialToPrimitive(uuid, label)
+                context.setMaterialNormalMap(label, normal_png)
+            parsed = _parse(context.packGPUBuffers([a, b], include_normal_maps=True))
+            assert len(parsed['groups']) == 1
+
+    def test_a_textured_mapped_patch_without_uvs_takes_the_whole_image(self, tmp_path, normal_png):
+        tex = _write_rgba_png(tmp_path / "leaf.png", 4, 4, (0, 180, 0, 255))
+        with Context() as context:
+            uuid = context.addPatch(center=vec3(0, 0, 0), size=vec2(1, 1))
+            context.addMaterial("leaf")
+            context.setMaterialTexture("leaf", tex)
+            context.assignMaterialToPrimitive(uuid, "leaf")
+            context.setMaterialNormalMap("leaf", normal_png)
+            parsed = _parse(context.packGPUBuffers([uuid], include_normal_maps=True))
+            g = parsed['groups'][0]
+            assert g['path'] == tex and g['flags'] == 0x02
+            # The patch has no (u,v) of its own: the texture and the map both cover it whole
+            expected = [(uv.x, 1.0 - uv.y) for uv in context.getPrimitiveNormalMapUV(uuid)]
+            np.testing.assert_allclose(parsed['uvs'][_vertices_of(parsed, uuid)], expected, atol=1e-6)
+
+    def test_non_bool_include_normal_maps_raises(self):
+        with Context() as context:
+            with pytest.raises(ValueError, match="include_normal_maps must be a bool"):
+                context.packGPUBuffers([], include_normal_maps=1)
+
+    def test_a_textured_patch_without_uvs_takes_the_whole_image(self, tmp_path):
+        """Not only with a map: a material texture on a bare patch covers it whole, as Helios draws it."""
+        tex = _write_rgba_png(tmp_path / "leaf.png", 4, 4, (0, 180, 0, 255))
+        with Context() as context:
+            uuid = context.addPatch(center=vec3(0, 0, 0), size=vec2(1, 1))
+            context.addMaterial("leaf")
+            context.setMaterialTexture("leaf", tex)
+            context.assignMaterialToPrimitive(uuid, "leaf")
+            parsed = _parse(context.packGPUBuffers([uuid]))
+            np.testing.assert_allclose(parsed['uvs'][_vertices_of(parsed, uuid)],
+                                       [(0, 1), (1, 1), (1, 0), (0, 0)], atol=1e-6)

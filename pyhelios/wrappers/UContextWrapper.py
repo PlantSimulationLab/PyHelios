@@ -4915,6 +4915,25 @@ try:
 except AttributeError:
     _GPU_OPTIONS_AVAILABLE = False
 
+# And its own again, for a library built before normal maps were packed.
+_GPU_NORMAL_MAPS_AVAILABLE = False
+try:
+    helios_lib.packGPUBuffersWithNormalMaps.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint),
+        ctypes.c_uint,
+        ctypes.c_bool,
+        ctypes.c_float,
+        ctypes.c_bool,
+        ctypes.c_bool,
+        ctypes.POINTER(ctypes.c_uint),
+    ]
+    helios_lib.packGPUBuffersWithNormalMaps.restype = ctypes.POINTER(ctypes.c_ubyte)
+    helios_lib.packGPUBuffersWithNormalMaps.errcheck = _check_error
+    _GPU_NORMAL_MAPS_AVAILABLE = True
+except AttributeError:
+    _GPU_NORMAL_MAPS_AVAILABLE = False
+
 
 def _offsets_to_numpy(offsets):
     """Convert a ctypes offset array to uint32 numpy without boxing each element.
@@ -5052,7 +5071,8 @@ def resolveMaterialTextures(context, uuids: List[int], colors_np):
 
 def packGPUBuffers(context, uuids: List[int], include_normals: bool = False,
                    crease_angle_degrees: float = 30.0,
-                   include_material_params: bool = False) -> bytes:
+                   include_material_params: bool = False,
+                   include_normal_maps: bool = False) -> bytes:
     """Pack GPU-ready geometry buffers for a set of primitives in a single C++ pass.
 
     Returns the raw binary blob containing header, group descriptors, and
@@ -5062,7 +5082,9 @@ def packGPUBuffers(context, uuids: List[int], include_normals: bool = False,
     header flag bit 0 is set (see packGPUBuffersWithNormals in the C++ header).
     With ``include_material_params``, a float32[group_count * 4] array of lighting
     parameters is appended last and header flag bit 1 is set (see
-    packGPUBuffersWithOptions).
+    packGPUBuffersWithOptions). With ``include_normal_maps``, one normal map record
+    per group is appended after that and header flag bit 2 is set (see
+    packGPUBuffersWithNormalMaps).
     """
     if not _BATCH_FUNCTIONS_AVAILABLE:
         raise NotImplementedError("Batch functions not available. Rebuild with updated C++ wrapper.")
@@ -5070,6 +5092,11 @@ def packGPUBuffers(context, uuids: List[int], include_normals: bool = False,
         raise NotImplementedError(
             "packGPUBuffers(include_normals=True) is not available in this native library. "
             "Rebuild with build_scripts/build_helios to pick up packGPUBuffersWithNormals."
+        )
+    if include_normal_maps and not _GPU_NORMAL_MAPS_AVAILABLE:
+        raise NotImplementedError(
+            "packGPUBuffers(include_normal_maps=True) is not available in this native library. "
+            "Rebuild with build_scripts/build_helios to pick up packGPUBuffersWithNormalMaps."
         )
     if include_material_params and not _GPU_OPTIONS_AVAILABLE:
         raise NotImplementedError(
@@ -5081,7 +5108,13 @@ def packGPUBuffers(context, uuids: List[int], include_normals: bool = False,
         return b''
     uuids_array = _make_uuid_array(uuids)
     out_size = ctypes.c_uint()
-    if include_material_params:
+    if include_normal_maps:
+        ptr = helios_lib.packGPUBuffersWithNormalMaps(
+            context, uuids_array, count, ctypes.c_bool(include_normals),
+            ctypes.c_float(crease_angle_degrees), ctypes.c_bool(include_material_params),
+            ctypes.c_bool(True), ctypes.byref(out_size)
+        )
+    elif include_material_params:
         ptr = helios_lib.packGPUBuffersWithOptions(
             context, uuids_array, count, ctypes.c_bool(include_normals),
             ctypes.c_float(crease_angle_degrees), ctypes.c_bool(True), ctypes.byref(out_size)

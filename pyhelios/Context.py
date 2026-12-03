@@ -4402,7 +4402,8 @@ class Context:
 
     def packGPUBuffers(self, uuids, include_normals: bool = False,
                        crease_angle_degrees: float = 30.0,
-                       include_material_params: bool = False):
+                       include_material_params: bool = False,
+                       include_normal_maps: bool = False):
         """Pack GPU-ready geometry buffers for a set of primitives in a single C++ pass.
 
         Produces a binary blob containing contiguous typed arrays (positions,
@@ -4431,6 +4432,15 @@ class Context:
         different parameters are packed into different groups; a scene in which no
         material sets any parameter keeps the same groups.
 
+        With ``include_normal_maps=True``, header flag bit 2 is set and one record
+        per group is appended after that, in descriptor order: ``uint8`` kind
+        (:class:`NormalMapKind`, 0 = no map), ``uint8`` flip_green, ``uint16`` path
+        length, ``float32`` strength, then the map file's path, each record padded
+        to a multiple of 4 bytes. Primitives whose materials carry different maps
+        are packed into different groups. An untextured group with a map gets the
+        (u,v) coordinates the map is sampled with (:meth:`getPrimitiveNormalMapUV`,
+        V-flipped like texture coordinates) and the has-UVs descriptor flag.
+
         Args:
             uuids: List of primitive UUIDs
             include_normals: Append per-vertex normals to the buffer
@@ -4438,13 +4448,14 @@ class Context:
                 normals have to be computed. Ignored unless ``include_normals``.
             include_material_params: Append the per-group material lighting
                 parameters
+            include_normal_maps: Append the per-group normal map records
 
         Returns:
             bytes: Binary blob of the typed arrays described above
 
         Raises:
-            ValueError: If ``include_normals`` or ``include_material_params`` is not
-                a bool, or ``crease_angle_degrees`` is not a number in [0, 180]
+            ValueError: If ``include_normals``, ``include_material_params`` or
+                ``include_normal_maps`` is not a bool, or ``crease_angle_degrees`` is not a number in [0, 180]
         """
         self._check_context_available()
         if not isinstance(include_normals, bool):
@@ -4452,6 +4463,10 @@ class Context:
         if not isinstance(include_material_params, bool):
             raise ValueError(
                 f"include_material_params must be a bool, got {type(include_material_params).__name__}"
+            )
+        if not isinstance(include_normal_maps, bool):
+            raise ValueError(
+                f"include_normal_maps must be a bool, got {type(include_normal_maps).__name__}"
             )
         if isinstance(crease_angle_degrees, bool) or not isinstance(crease_angle_degrees, (int, float)):
             raise ValueError(
@@ -4465,7 +4480,7 @@ class Context:
             return b''
         return context_wrapper.packGPUBuffers(
             self.context, uuids, include_normals, float(crease_angle_degrees),
-            include_material_params
+            include_material_params, include_normal_maps
         )
 
     def setPrimitiveTextureFile(self, uuid: int, texture_file: str) -> None:

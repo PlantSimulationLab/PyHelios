@@ -6773,6 +6773,12 @@ extern "C" {
     //    faceToUuid when there are no normals), four per group in GPU_LIGHTING_PARAM_LABELS order.
     //    Primitives whose materials carry different parameters are split into separate groups so each
     //    group has one set; a reader that ignores the array simply sees more groups.
+    //  - normal maps (flag bit 2): one record per group after that, in descriptor order:
+    //    uint8 kind (helios::NormalMapKind, 0 = none) | uint8 flip_green | uint16 path_length |
+    //    float32 strength | path bytes, each record padded to a multiple of 4 bytes. Primitives whose
+    //    materials carry different maps are split into separate groups, and an untextured group with a
+    //    map gets the (u,v) coordinates the map is sampled with (Context::getPrimitiveNormalMapUV(),
+    //    V-flipped like texture coordinates) and the has-UVs descriptor flag.
     static unsigned char* packGPUBuffersImpl(
         void* context_ptr,
         unsigned int* uuids,
@@ -6780,6 +6786,7 @@ extern "C" {
         bool include_normals,
         float crease_angle_degrees,
         bool include_material_params,
+        bool include_normal_maps,
         unsigned int* out_size,
         const char* api_name
     ) {
@@ -6816,6 +6823,13 @@ extern "C" {
                 // different parameters land in different groups. Empty otherwise, which keeps the grouping of a
                 // scene without lighting parameters exactly what it was.
                 std::string lighting_key;
+                // The material's normal or bump map; read only with include_normal_maps, otherwise none.
+                helios::NormalMapKind normal_map_kind;
+                bool normal_map_flip_green;
+                float normal_map_strength;
+                std::string normal_map_file;
+                // Appended to the group key when the material has a map, like lighting_key.
+                std::string normal_map_key;
             };
             std::unordered_map<unsigned int, MatInfo> mat_cache;
 
@@ -6827,6 +6841,7 @@ extern "C" {
                 std::string group_key;  // "" = untextured, "mask:path" = mask, "path" = textured (+ lighting key)
                 bool has_texture;
                 bool mask_mode;
+                bool has_normal_map;
                 unsigned int matID;
             };
 
@@ -6847,7 +6862,7 @@ extern "C" {
                 unsigned int matID = context->getPrimitiveMaterialID(m.uuid);
                 auto it = mat_cache.find(matID);
                 if (it == mat_cache.end()) {
-                    MatInfo info = {false, false, 0.0f, 0.0f, 0.0f, "", {0.f, 0.f, 0.f, 0.f}, ""};
+                    MatInfo info = {false, false, 0.0f, 0.0f, 0.0f, "", {0.f, 0.f, 0.f, 0.f}, "", helios::NORMAL_MAP_NONE, false, 1.f, "", ""};
                     const helios::Material& mat = context->getMaterial(matID);
                     info.texture_file = mat.texture_file;
                     info.has_texture = !mat.texture_file.empty();
@@ -6872,6 +6887,20 @@ extern "C" {
                             info.lighting_key += hex;
                         }
                     }
+                    if (include_normal_maps && mat.normal_map_kind != helios::NORMAL_MAP_NONE) {
+                        info.normal_map_kind = mat.normal_map_kind;
+                        info.normal_map_flip_green = mat.normal_map_flip_green;
+                        info.normal_map_strength = mat.normal_map_strength;
+                        info.normal_map_file = mat.normal_map_file;
+                        // A separator the lighting key never writes, then the exact strength bits and the file.
+                        uint32_t bits;
+                        memcpy(&bits, &info.normal_map_strength, sizeof(bits));
+                        char head[16];
+                        snprintf(head, sizeof(head), "%u%u%08x", unsigned(info.normal_map_kind), info.normal_map_flip_green ? 1u : 0u, bits);
+                        info.normal_map_key.push_back('\x1E');
+                        info.normal_map_key += head;
+                        info.normal_map_key += info.normal_map_file;
+                    }
                     auto inserted = mat_cache.emplace(matID, std::move(info));
                     it = inserted.first;
                 }
@@ -6894,6 +6923,8 @@ extern "C" {
                     m.has_texture = false;
                 }
                 m.group_key += mat.lighting_key;
+                m.group_key += mat.normal_map_key;
+                m.has_normal_map = !mat.normal_map_key.empty();
 
                 total_verts += m.vert_count;
                 total_tris += m.tri_count;
@@ -6915,6 +6946,10 @@ extern "C" {
                 bool has_uvs;
                 bool has_colors;
                 float lighting[4];
+                helios::NormalMapKind normal_map_kind;
+                bool normal_map_flip_green;
+                float normal_map_strength;
+                std::string normal_map_file;
                 unsigned int vertex_start;
                 unsigned int vertex_count;
                 unsigned int triangle_start;
@@ -6933,11 +6968,16 @@ extern "C" {
                     GroupDesc gd;
                     gd.group_key = key;
                     gd.mask_mode = first.mask_mode;
-                    gd.has_uvs = first.has_texture;  // textured or mask both have UVs
+                    // Textured and mask groups have UVs, and so does a group with a normal map (its own frame)
+                    gd.has_uvs = first.has_texture || first.has_normal_map;
                     gd.has_colors = !first.has_texture || gd.mask_mode;  // untextured and mask have vertex colors
                     gd.vertex_start = v_offset;
                     gd.triangle_start = t_offset;
                     for (int k = 0; k < 4; k++) gd.lighting[k] = first_mat.lighting[k];
+                    gd.normal_map_kind = first_mat.normal_map_kind;
+                    gd.normal_map_flip_green = first_mat.normal_map_flip_green;
+                    gd.normal_map_strength = first_mat.normal_map_strength;
+                    gd.normal_map_file = first_mat.normal_map_file;
 
                     // From the material rather than parsed back out of the key, which may now end in a lighting key.
                     if (first.has_texture) {
@@ -6982,10 +7022,17 @@ extern "C" {
             unsigned int faceToUuid_size = total_tris * sizeof(uint32_t);
             unsigned int normals_size = include_normals ? total_verts * 3 * sizeof(float) : 0;
             unsigned int lighting_size = include_material_params ? group_count * 4 * sizeof(float) : 0;
+            // One 8-byte record head plus the path per group, each padded to 4 bytes
+            unsigned int normal_maps_size = 0;
+            if (include_normal_maps) {
+                for (const auto& g : groups) {
+                    normal_maps_size += (8 + (unsigned int)g.normal_map_file.size() + 3) & ~3u;
+                }
+            }
 
             unsigned int total_size = aligned_desc_end +
                 positions_size + colors_size + uvs_size +
-                indices_size + faceToUuid_size + normals_size + lighting_size;
+                indices_size + faceToUuid_size + normals_size + lighting_size + normal_maps_size;
 
             // ---- Allocate output buffer ----
             static thread_local std::vector<unsigned char> buffer;
@@ -6994,8 +7041,9 @@ extern "C" {
 
             // ---- Write header ----
             buf[0] = 2;  // version
-            // flags: bit 0 = normals array appended, bit 1 = lighting parameter array appended
-            buf[1] = (include_normals ? 0x01 : 0) | (include_material_params ? 0x02 : 0);
+            // flags: bit 0 = normals array appended, bit 1 = lighting parameter array appended,
+            // bit 2 = normal map records appended
+            buf[1] = (include_normals ? 0x01 : 0) | (include_material_params ? 0x02 : 0) | (include_normal_maps ? 0x04 : 0);
             buf[2] = group_count & 0xFF;
             buf[3] = (group_count >> 8) & 0xFF;
             *reinterpret_cast<uint32_t*>(buf + 4) = total_verts;
@@ -7051,6 +7099,26 @@ extern "C" {
                 float* lighting_ptr = reinterpret_cast<float*>(buf + lighting_offset);
                 for (unsigned int gi = 0; gi < group_count; gi++) {
                     memcpy(lighting_ptr + gi * 4, groups[gi].lighting, 4 * sizeof(float));
+                }
+            }
+
+            // Normal map records, one per group, in descriptor order
+            if (include_normal_maps) {
+                unsigned int nm_offset = lighting_offset + lighting_size;
+                memset(buf + nm_offset, 0, normal_maps_size);
+                for (const auto& g : groups) {
+                    // A group without a map is a record of zeros
+                    if (g.normal_map_kind == helios::NORMAL_MAP_NONE) {
+                        nm_offset += 8;
+                        continue;
+                    }
+                    const uint16_t path_len = (uint16_t)g.normal_map_file.size();
+                    buf[nm_offset + 0] = (uint8_t)g.normal_map_kind;
+                    buf[nm_offset + 1] = g.normal_map_flip_green ? 1 : 0;
+                    memcpy(buf + nm_offset + 2, &path_len, sizeof(path_len));
+                    memcpy(buf + nm_offset + 4, &g.normal_map_strength, sizeof(float));
+                    if (path_len > 0) memcpy(buf + nm_offset + 8, g.normal_map_file.data(), path_len);
+                    nm_offset += (8 + (unsigned int)path_len + 3) & ~3u;
                 }
             }
 
@@ -7120,9 +7188,12 @@ extern "C" {
                     }
                 }
 
-                // Write UVs (if textured or mask)
-                if (m.has_texture || m.mask_mode) {
-                    std::vector<helios::vec2> uvs = context->getPrimitiveTextureUV(m.uuid);
+                // Write UVs (if textured or mask, or else the frame a normal map is sampled with)
+                if (m.has_texture || m.mask_mode || m.has_normal_map) {
+                    std::vector<helios::vec2> uvs = (m.has_texture || m.mask_mode) ? context->getPrimitiveTextureUV(m.uuid) : context->getPrimitiveNormalMapUV(m.uuid);
+                    // A patch without (u,v) coordinates of its own takes the whole image, as Helios draws it
+                    // (Context::getPrimitiveNormalMapUV gives those corners); zeros would sample one texel.
+                    if (uvs.empty() && nv == 4) uvs = context->getPrimitiveNormalMapUV(m.uuid);
                     for (unsigned int vi = 0; vi < std::min((unsigned int)uvs.size(), nv); vi++) {
                         uvs_ptr[v_cursor * 2 + vi * 2 + 0] = uvs[vi].x;
                         uvs_ptr[v_cursor * 2 + vi * 2 + 1] = 1.0f - uvs[vi].y;  // V-flip for Three.js
@@ -7234,7 +7305,7 @@ extern "C" {
         unsigned int count,
         unsigned int* out_size
     ) {
-        return packGPUBuffersImpl(context_ptr, uuids, count, false, 0.f, false, out_size, "packGPUBuffers");
+        return packGPUBuffersImpl(context_ptr, uuids, count, false, 0.f, false, false, out_size, "packGPUBuffers");
     }
 
     PYHELIOS_API unsigned char* packGPUBuffersWithNormals(
@@ -7244,7 +7315,7 @@ extern "C" {
         float crease_angle_degrees,
         unsigned int* out_size
     ) {
-        return packGPUBuffersImpl(context_ptr, uuids, count, true, crease_angle_degrees, false, out_size, "packGPUBuffersWithNormals");
+        return packGPUBuffersImpl(context_ptr, uuids, count, true, crease_angle_degrees, false, false, out_size, "packGPUBuffersWithNormals");
     }
 
     PYHELIOS_API unsigned char* packGPUBuffersWithOptions(
@@ -7256,7 +7327,23 @@ extern "C" {
         bool include_material_params,
         unsigned int* out_size
     ) {
-        return packGPUBuffersImpl(context_ptr, uuids, count, include_normals, crease_angle_degrees, include_material_params, out_size, "packGPUBuffersWithOptions");
+        return packGPUBuffersImpl(context_ptr, uuids, count, include_normals, crease_angle_degrees, include_material_params, false, out_size, "packGPUBuffersWithOptions");
+    }
+
+    // Its own entry point rather than another parameter on packGPUBuffersWithOptions: a Python layer
+    // that finds this symbol knows the library packs normal maps, and one built against an older library
+    // finds it missing and says so, instead of calling a function whose arguments no longer line up.
+    PYHELIOS_API unsigned char* packGPUBuffersWithNormalMaps(
+        void* context_ptr,
+        unsigned int* uuids,
+        unsigned int count,
+        bool include_normals,
+        float crease_angle_degrees,
+        bool include_material_params,
+        bool include_normal_maps,
+        unsigned int* out_size
+    ) {
+        return packGPUBuffersImpl(context_ptr, uuids, count, include_normals, crease_angle_degrees, include_material_params, include_normal_maps, out_size, "packGPUBuffersWithNormalMaps");
     }
 
     // ==================== Visibility Functions ====================

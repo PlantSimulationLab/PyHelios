@@ -2132,8 +2132,8 @@ PYHELIOS_API const char* resolveMaterialTextures(
  * Wire format (all little-endian):
  *   Header (16 bytes):
  *     uint8  version (2)
- *     uint8  flags (bit 0: has_normals, bit 1: has_lighting_params; set only by
- *            packGPUBuffersWithNormals / packGPUBuffersWithOptions)
+ *     uint8  flags (bit 0: has_normals, bit 1: has_lighting_params, bit 2: has_normal_maps;
+ *            set only by packGPUBuffersWithNormals / packGPUBuffersWithOptions)
  *     uint16 group_count
  *     uint32 total_vertices
  *     uint32 total_triangles
@@ -2152,6 +2152,9 @@ PYHELIOS_API const char* resolveMaterialTextures(
  *     uint32[total_triangles]       faceToUuid
  *     float32[total_vertices * 3]   normals (only when header bit 0 is set)
  *     float32[group_count * 4]      lighting parameters (only when header bit 1 is set)
+ *     normal map records            one per group (only when header bit 2 is set):
+ *                                   uint8 kind | uint8 flip_green | uint16 path_length |
+ *                                   float32 strength | path bytes, padded to 4 bytes
  *
  * @param context Context pointer
  * @param uuids Array of primitive UUIDs to pack
@@ -2200,6 +2203,14 @@ PYHELIOS_API unsigned char* packGPUBuffersWithNormals(
  * value". Primitives whose materials carry different parameters are packed into different groups, so
  * every group has one set; a scene in which no material sets any parameter keeps the same groups.
  *
+ * packGPUBuffersWithNormalMaps() adds include_normal_maps, which sets header flag bit 2 and appends one
+ * record per group after that, in descriptor
+ * order: uint8 kind (helios::NormalMapKind; 0 = the group has no map), uint8 flip_green, uint16
+ * path_length, float32 strength, then the map file's path, the record padded to a multiple of 4 bytes.
+ * Primitives whose materials carry different maps are packed into different groups. An untextured group
+ * with a map is given the (u,v) coordinates the map is sampled with (Context::getPrimitiveNormalMapUV(),
+ * V-flipped like texture coordinates) and the has-UVs descriptor flag.
+ *
  * @param context Context pointer
  * @param uuids Array of primitive UUIDs to pack
  * @param count Number of UUIDs
@@ -2213,6 +2224,19 @@ PYHELIOS_API unsigned char* packGPUBuffersWithOptions(
     void* context, unsigned int* uuids, unsigned int count,
     bool include_normals, float crease_angle_degrees, bool include_material_params,
     unsigned int* out_size);
+
+/**
+ * @brief packGPUBuffersWithOptions() plus the per-group normal map records.
+ *
+ * With include_normal_maps off the buffer is exactly what packGPUBuffersWithOptions() produces with the
+ * other arguments. See packGPUBuffersWithOptions() for the record layout (header flag bit 2).
+ *
+ * @param include_normal_maps Append a normal map record for every group
+ */
+PYHELIOS_API unsigned char* packGPUBuffersWithNormalMaps(
+    void* context, unsigned int* uuids, unsigned int count,
+    bool include_normals, float crease_angle_degrees, bool include_material_params,
+    bool include_normal_maps, unsigned int* out_size);
 
 // ==================== Visibility Functions ====================
 
