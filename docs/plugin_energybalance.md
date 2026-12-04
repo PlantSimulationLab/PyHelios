@@ -272,6 +272,7 @@ model's default values.
 | `enableCanopyAirspaceModel(canopy_UUIDs, canopy_height_m, reference_height_m, leaf_area_index, num_layers=1, ground_UUIDs=None)` | Enable the model. `reference_height_m` must exceed `canopy_height_m`; `num_layers=1` gives a single within-canopy node |
 | `disableCanopyAirspaceModel()` | Return to a single surface energy balance pass using the current 'air_temperature' and 'air_humidity' |
 | `setCanopyAirspaceConvergence(tolerance_K=0.01, max_iterations=50)` | Temperature tolerance (K) and iteration cap of the coupled solution |
+| `setCanopyAirspaceGroundHeight(ground_height_m)` | Height of the ground from which all canopy heights are measured (see below) |
 | `enableCanopyAirspaceStabilityCorrection()` | Correct turbulent transport above and at the top of the canopy for atmospheric stability (the default) |
 | `disableCanopyAirspaceStabilityCorrection()` | Assume neutral stability throughout |
 
@@ -327,6 +328,30 @@ conductance is the bare-soil relation of Kustas and Norman (1999),
 \f$U_s\f$, rather than the flat-plate relation used for other primitives. This is the same relation
 as the "Ground" model of the boundary-layer conductance plug-in. A conductance set by the user or by
 that plug-in is used unchanged.
+
+Each canopy primitive exchanges with the airspace in proportion to its one-sided leaf area, which is
+its surface area unless it carries the primitive data 'represented_leaf_area' (m², float). This lets
+one primitive stand in for many leaves, as the sunlit and shaded proxy leaves of the
+\ref pyhelios.SimpleCanopy.SimpleCanopyModel "SimpleCanopyModel" do: each proxy then exchanges with
+the airspace as the leaf area it represents rather than as its own small surface area. Either every
+canopy primitive or none must carry the label; mixing the two is an error, as is a negative value or
+a total of zero. The label is read on every call to `run()`, so it may change between calls.
+
+All heights are measured from the ground: the canopy height and reference height given to
+`enableCanopyAirspaceModel()`, and the primitive heights in the wind profile and the layer
+boundaries. The ground height is the area-weighted mean height of the ground primitives. Without
+ground primitives it is taken as the height of the lowest canopy primitive, which is the ground only
+when the foliage reaches it; for a tree canopy, or for primitives that represent leaves rather than
+resolve them, set it with
+\ref pyhelios.EnergyBalance.EnergyBalanceModel::setCanopyAirspaceGroundHeight "setCanopyAirspaceGroundHeight()".
+The value takes precedence over the ground primitives and persists until `disableCanopyAirspaceModel()`.
+Representative primitives do not describe the vertical distribution of the leaves, so a single layer
+should be used with them.
+
+> **Note:** Before helios-core 1.3.100 the within-canopy wind speed and layer heights were measured
+> from the lowest canopy primitive while the canopy height was measured from the ground, so a canopy
+> whose lowest leaves are above the ground, such as a tree canopy, under-predicted boundary-layer
+> conductance.
 
 Every primitive given to `enableCanopyAirspaceModel()`, canopy and ground alike, must also be
 included in the primitives passed to `run()`. The within-canopy wind speeds are written during

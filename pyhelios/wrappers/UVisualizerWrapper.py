@@ -1243,25 +1243,25 @@ def get_exposure(visualizer: ctypes.POINTER(UVisualizer)) -> float:
 
 
 def set_phong_material(visualizer: ctypes.POINTER(UVisualizer), ambient: float,
-                       diffuse: float, specular: float, shininess: float) -> None:
-    """Set the Phong material parameters used to shade Context primitives."""
+                       diffuse: float, specular_roughness: float, specular_n: float) -> None:
+    """Set the material parameters used to shade Context primitives."""
     _require_visualizer(visualizer)
     helios_lib.setPhongMaterial(visualizer, ctypes.c_float(ambient), ctypes.c_float(diffuse),
-                                ctypes.c_float(specular), ctypes.c_float(shininess))
+                                ctypes.c_float(specular_roughness), ctypes.c_float(specular_n))
     _check_for_helios_error()
 
 
 def get_phong_material(visualizer: ctypes.POINTER(UVisualizer)) -> Tuple[float, float, float, float]:
-    """Get the Phong material parameters as (ambient, diffuse, specular, shininess)."""
+    """Get the material parameters as (ambient, diffuse, specular_roughness, specular_n)."""
     _require_visualizer(visualizer)
     ambient = ctypes.c_float()
     diffuse = ctypes.c_float()
-    specular = ctypes.c_float()
-    shininess = ctypes.c_float()
+    specular_roughness = ctypes.c_float()
+    specular_n = ctypes.c_float()
     helios_lib.getPhongMaterial(visualizer, ctypes.byref(ambient), ctypes.byref(diffuse),
-                                ctypes.byref(specular), ctypes.byref(shininess))
+                                ctypes.byref(specular_roughness), ctypes.byref(specular_n))
     _check_for_helios_error()
-    return (ambient.value, diffuse.value, specular.value, shininess.value)
+    return (ambient.value, diffuse.value, specular_roughness.value, specular_n.value)
 
 
 def set_ambient_colors(visualizer: ctypes.POINTER(UVisualizer),

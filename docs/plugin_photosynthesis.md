@@ -266,7 +266,7 @@ The \ref pyhelios.PhotosynthesisModel.PhotosynthesisModel "PhotosynthesisModel" 
 
  \f[W_p=\dfrac{3\,TPU\,C_i}{C_i-\Gamma^*}\f]
 
- is the rate limited by triose phosphate utilization. Note that if the TPU parameter is not set by the user, this state is ignored.
+ is the rate limited by triose phosphate utilization. Note that if the TPU parameter is not set by the user, this state is ignored. In PyHelios, TPU is set with \ref pyhelios.types.photosynthesis.FarquharModelCoefficients::setTPU "setTPU()", which takes the same one to four arguments as the other rate setters and turns the TPU limitation on.
 
  The intercellular CO<sub>2</sub> concentration \f$C_i\f$ is determined from the relation
 
@@ -437,7 +437,7 @@ with Context() as context:
         fmc.setVcmax(74.5, 76.1)                    # standard Arrhenius
         fmc.setJmax(180.2, 23.0, 40.65, 502.3)      # Arrhenius with optimum
         fmc.setRd(1.3)                              # No temperature response
-        # Note: TPU is set via fmc.TPU_flag = 1 in PyHelios
+        fmc.setTPU(7.7, 24.0, 41.45, 496.4)         # TPU limitation with optimum (turns TPU_flag on)
         # Setting both alpha and theta, so will use non-rectangular hyperbola light response
         fmc.setQuantumEfficiency_alpha(0.304)       # No temperature response
         fmc.setLightResponseCurvature_theta(0.601)  # No temperature response

@@ -798,6 +798,7 @@ nlohmann::json shootParametersToJSON(const ShootParameters& params) {
     j["flowers_require_dormancy"] = params.flowers_require_dormancy;
     j["growth_requires_dormancy"] = params.growth_requires_dormancy;
     j["determinate_shoot_growth"] = params.determinate_shoot_growth;
+    j["terminal_inflorescence_follows_phenology"] = params.terminal_inflorescence_follows_phenology;
 
     // Child shoot types. Readable since helios-core 1.3.84 via ShootParameters::getChildShootTypeLabels()
     // and getChildShootTypeProbabilities(); an empty list is meaningful (the shoot reproduces its own type).
@@ -852,6 +853,7 @@ ShootParameters jsonToShootParameters(const nlohmann::json& j, std::minstd_rand0
     if (j.contains("flowers_require_dormancy")) params.flowers_require_dormancy = j["flowers_require_dormancy"];
     if (j.contains("growth_requires_dormancy")) params.growth_requires_dormancy = j["growth_requires_dormancy"];
     if (j.contains("determinate_shoot_growth")) params.determinate_shoot_growth = j["determinate_shoot_growth"];
+    if (j.contains("terminal_inflorescence_follows_phenology")) params.terminal_inflorescence_follows_phenology = j["terminal_inflorescence_follows_phenology"];
 
     // Child shoot types. An empty list is a meaningful state -- the shoot reproduces its own type --
     // but ShootParameters::defineChildShootTypes() rejects empty input, so only call it when non-empty.

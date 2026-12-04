@@ -10,6 +10,7 @@
 #define PYHELIOS_WRAPPER_LIDAR_H
 
 #include "pyhelios_wrapper_common.h"
+#include <stdint.h>
 
 // Forward declarations for LiDAR interface
 class LiDARcloud;
@@ -1920,6 +1921,245 @@ PYHELIOS_API bool getLiDARScanRecordPartialMisses(LiDARcloud* cloud, unsigned in
  *        each fully transmitted pulse when miss recording is on
  */
 PYHELIOS_API void setLiDARScanRecordPartialMisses(LiDARcloud* cloud, unsigned int scanID, bool recordPartialMisses);
+
+// ===== helios-core 1.3.100 additions =====
+
+/**
+ * @brief Callback supplying a range of a scan's returns to a streamed operation (LiDARcloud::ScanReturnSource::read)
+ * @param source Index of the source being read (the scan's position in the list passed to the streamed call)
+ * @param first First return of the range
+ * @param n Number of returns in the range
+ * @param xyz Output: x,y,z per return (3*n doubles), or null on a pass that needs only the values
+ * @param values Output: one value per label per return, row-major (n*nLabels doubles), pre-filled with NaN; null when there are no labels
+ * @param user_data Opaque pointer passed through from the streamed call
+ * @return 0 on success; any other value aborts the streamed operation with an error
+ */
+typedef int (*LiDARScanReturnReadCallback)(unsigned int source, size_t first, size_t n, double* xyz, double* values, void* user_data);
+
+/**
+ * @brief Triangulate scans whose returns are read through a callback instead of being stored (LiDARcloud::triangulateHitPointsStreamed)
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param nSources Number of sources, one per scan in scan order
+ * @param counts Number of returns of each source (nSources entries)
+ * @param labels All sources' labels, concatenated in source order
+ * @param labelCounts Number of labels of each source (nSources entries)
+ * @param read Callback supplying returns; called with the source index
+ * @param user_data Passed through to the callback
+ * @param Lmax Maximum allowable length of triangle sides
+ * @param max_aspect_ratio Maximum allowable aspect ratio of triangles
+ * @param scalar_field Scalar label to filter on, or null for no filter
+ * @param threshold Filter threshold (ignored when scalar_field is null)
+ * @param comparator One of ">", "<", "=" (ignored when scalar_field is null)
+ */
+PYHELIOS_API void triangulateLiDARHitPointsStreamed(LiDARcloud* cloud, unsigned int nSources, const size_t* counts,
+                                                    const char* const* labels, const unsigned int* labelCounts,
+                                                    LiDARScanReturnReadCallback read, void* user_data,
+                                                    float Lmax, float max_aspect_ratio,
+                                                    const char* scalar_field, float threshold, const char* comparator);
+
+/**
+ * @brief Estimate the memory triangulating one scan needs, in bytes (LiDARcloud::estimateTriangulationMemory)
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param point_count Number of returns of the scan that are triangulated
+ * @param triangles_held Whether the scan's triangles are held while it is triangulated
+ * @return Approximate bytes
+ */
+PYHELIOS_API size_t estimateLiDARTriangulationMemory(LiDARcloud* cloud, size_t point_count, bool triangles_held);
+
+/**
+ * @brief Limit the memory a triangulation may need before it is refused (LiDARcloud::setMaxTriangulationMemory)
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param max_bytes Limit in bytes, or 0 to disable the check
+ */
+PYHELIOS_API void setLiDARMaxTriangulationMemory(LiDARcloud* cloud, size_t max_bytes);
+
+/**
+ * @brief Current limit on the memory a triangulation may need; 0 if there is none (LiDARcloud::getMaxTriangulationMemory)
+ * @param cloud Pointer to the LiDARcloud instance
+ */
+PYHELIOS_API size_t getLiDARMaxTriangulationMemory(LiDARcloud* cloud);
+
+/**
+ * @brief Gap-fill a scan whose returns are read through a callback (LiDARcloud::gapfillMissesStreamed)
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param scanID Scan to gap-fill; it must hold no stored hit points
+ * @param count Number of returns in the scan
+ * @param labels Labels the callback supplies per return
+ * @param nLabels Number of labels
+ * @param read Callback supplying returns (called with source index 0)
+ * @param user_data Passed through to the callback
+ * @param gapfill_grid_only Fill only the rows whose beams can reach the voxel grid (timestamp route only)
+ * @param add_flags Report gapfillMisses_code = 1 on the misses
+ * @return Number of misses synthesized
+ */
+PYHELIOS_API size_t gapfillLiDARMissesStreamed(LiDARcloud* cloud, unsigned int scanID, size_t count,
+                                               const char* const* labels, unsigned int nLabels,
+                                               LiDARScanReturnReadCallback read, void* user_data,
+                                               bool gapfill_grid_only, bool add_flags);
+
+/**
+ * @brief Number of gap-filled misses one scan holds in virtualized form (LiDARcloud::getVirtualMissCount(uint))
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param scanID Scan to count
+ */
+PYHELIOS_API size_t getLiDARVirtualMissCountScan(LiDARcloud* cloud, unsigned int scanID);
+
+/**
+ * @brief Sizes of the variable-length parts of a scan's virtual-miss record (see getLiDARVirtualMisses)
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param scanID Scan whose record to size; it must hold virtualized misses
+ * @param n_vacant Output: number of 64-bit words in the vacancy bitset
+ * @param n_zenith_per_row Output: length of the per-row zenith table
+ * @param n_azimuth_per_row Output: length of the per-row azimuth table
+ */
+PYHELIOS_API void getLiDARVirtualMissesSizes(LiDARcloud* cloud, unsigned int scanID, size_t* n_vacant,
+                                             size_t* n_zenith_per_row, size_t* n_azimuth_per_row);
+
+/**
+ * @brief Read a scan's virtualized gap-filled misses as a compact record (LiDARcloud::getVirtualMisses)
+ *
+ * The record is flattened into fixed arrays:
+ * dims = [Ntheta, Nphi];
+ * scalars = [zenith_offset, zenith_step, azimuth_offset, azimuth_column_step, azimuth_row_step, zenith_residual, t0, pulse_period, line_period];
+ * flags = [tilted_frame, add_flags, has_timestamps, moving];
+ * vectors = [frame_x(3), frame_y(3), frame_z(3), origin(3)].
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param scanID Scan whose misses to read
+ * @param dims Output: 2 unsigned ints
+ * @param scalars Output: 9 doubles
+ * @param flags Output: 4 ints (0 or 1)
+ * @param vectors Output: 12 floats
+ * @param vacant Output: vacancy bitset words
+ * @param n_vacant Capacity of vacant; must equal the size from getLiDARVirtualMissesSizes
+ * @param zenith_per_row Output: per-row zenith table
+ * @param n_zenith_per_row Capacity of zenith_per_row; must equal the size from getLiDARVirtualMissesSizes
+ * @param azimuth_per_row Output: per-row azimuth table
+ * @param n_azimuth_per_row Capacity of azimuth_per_row; must equal the size from getLiDARVirtualMissesSizes
+ */
+PYHELIOS_API void getLiDARVirtualMisses(LiDARcloud* cloud, unsigned int scanID, unsigned int* dims, double* scalars,
+                                        int* flags, float* vectors, uint64_t* vacant, size_t n_vacant,
+                                        double* zenith_per_row, size_t n_zenith_per_row,
+                                        double* azimuth_per_row, size_t n_azimuth_per_row);
+
+/**
+ * @brief Give a scan the virtualized gap-filled misses of a record read by getLiDARVirtualMisses (LiDARcloud::setVirtualMisses)
+ *
+ * Arguments are laid out as for getLiDARVirtualMisses.
+ */
+PYHELIOS_API void setLiDARVirtualMisses(LiDARcloud* cloud, unsigned int scanID, const unsigned int* dims,
+                                        const double* scalars, const int* flags, const float* vectors,
+                                        const uint64_t* vacant, size_t n_vacant,
+                                        const double* zenith_per_row, size_t n_zenith_per_row,
+                                        const double* azimuth_per_row, size_t n_azimuth_per_row);
+
+/**
+ * @brief Compute a range of a scan's virtualized gap-filled misses (LiDARcloud::getVirtualMissRange)
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param scanID Scan whose misses to compute
+ * @param first Index within the scan of the first miss wanted
+ * @param count Number of misses wanted
+ * @param xyz Output: 3*count floats, position of each miss
+ * @param timestamp Output: count doubles, reconstructed time of each miss (NaN where the misses carry no time)
+ * @param row Output: count ints, raster row of each miss
+ * @param column Output: count ints, raster column of each miss
+ * @param origin Output: 3*count floats, emission origin of each miss
+ */
+PYHELIOS_API void getLiDARVirtualMissRange(LiDARcloud* cloud, unsigned int scanID, uint64_t first, uint64_t count,
+                                           float* xyz, double* timestamp, int* row, int* column, float* origin);
+
+/**
+ * @brief Gather the leaf-area channels in the same walk of the beams as the inversion (LiDARcloud::enableLeafAreaChannels)
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param subset_label Hit data label marking the pulses of the subset, or "" for none
+ */
+PYHELIOS_API void enableLiDARLeafAreaChannels(LiDARcloud* cloud, const char* subset_label);
+
+/**
+ * @brief Stop gathering the leaf-area channels and discard their results (LiDARcloud::disableLeafAreaChannels)
+ * @param cloud Pointer to the LiDARcloud instance
+ */
+PYHELIOS_API void disableLiDARLeafAreaChannels(LiDARcloud* cloud);
+
+/**
+ * @brief Whether the leaf-area channels are enabled (LiDARcloud::leafAreaChannelsEnabled)
+ * @param cloud Pointer to the LiDARcloud instance
+ */
+PYHELIOS_API bool getLiDARLeafAreaChannelsEnabled(LiDARcloud* cloud);
+
+/**
+ * @brief Extinction coefficient of every grid cell for one leaf-area channel (LiDARcloud::getLeafAreaChannelExtinction)
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param channel LeafAreaChannel value (0 first return, 1 subset, 2 subset first return)
+ * @param out Output: one value per grid cell
+ * @param n Capacity of out; must equal the grid cell count
+ */
+PYHELIOS_API void getLiDARLeafAreaChannelExtinction(LiDARcloud* cloud, int channel, float* out, size_t n);
+
+/**
+ * @brief Beams that entered each grid cell for one leaf-area channel (LiDARcloud::getLeafAreaChannelBeamCount)
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param channel LeafAreaChannel value
+ * @param out Output: one count per grid cell
+ * @param n Capacity of out; must equal the grid cell count
+ */
+PYHELIOS_API void getLiDARLeafAreaChannelBeamCount(LiDARcloud* cloud, int channel, int* out, size_t n);
+
+/**
+ * @brief Mean path length through each grid cell for one leaf-area channel (LiDARcloud::getLeafAreaChannelMeanPathLength)
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param channel LeafAreaChannel value
+ * @param out Output: one value per grid cell [m]
+ * @param n Capacity of out; must equal the grid cell count
+ */
+PYHELIOS_API void getLiDARLeafAreaChannelMeanPathLength(LiDARcloud* cloud, int channel, float* out, size_t n);
+
+/**
+ * @brief Begin a chunked leaf-area inversion (all six LiDARcloud::beginLeafArea overloads)
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param gtheta_mode 0: G(theta) from the triangulation; 1: one G(theta) for every voxel; 2: one G(theta) per grid cell
+ * @param Gtheta G(theta) in (0,1] for mode 1 (ignored otherwise)
+ * @param Gtheta_per_cell G(theta) per grid cell for mode 2 (ignored otherwise)
+ * @param n_cells Length of Gtheta_per_cell for mode 2
+ * @param min_voxel_hits Minimum number of beams that must have entered a voxel for its leaf area to be inverted
+ * @param element_width Characteristic vegetation element width [m]; <= 0 for sampling-only uncertainty
+ * @param ijk_min Lattice index of the block's first cell (3 ints), or null to invert the whole grid
+ * @param ijk_max Lattice index of the block's last cell, inclusive (3 ints), or null to invert the whole grid
+ */
+PYHELIOS_API void beginLiDARLeafArea(LiDARcloud* cloud, int gtheta_mode, float Gtheta, const float* Gtheta_per_cell,
+                                     size_t n_cells, int min_voxel_hits, float element_width,
+                                     const int* ijk_min, const int* ijk_max);
+
+/**
+ * @brief Add one chunk of a scan's returns to the chunked leaf-area inversion (LiDARcloud::addLeafAreaChunk)
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param scanID Scan the returns belong to
+ * @param n Number of returns in the chunk
+ * @param xyz Positions, x,y,z per return (3*n doubles)
+ * @param labels Names of the per-return values supplied
+ * @param nLabels Number of labels
+ * @param values Per-return values, row-major (n*nLabels doubles), NaN where absent; may be null when nLabels is 0
+ */
+PYHELIOS_API void addLiDARLeafAreaChunk(LiDARcloud* cloud, unsigned int scanID, size_t n, const double* xyz,
+                                        const char* const* labels, unsigned int nLabels, const double* values);
+
+/**
+ * @brief Close a scan of the chunked leaf-area inversion (LiDARcloud::endLeafAreaScan)
+ * @param cloud Pointer to the LiDARcloud instance
+ * @param scanID Scan to close
+ */
+PYHELIOS_API void endLiDARLeafAreaScan(LiDARcloud* cloud, unsigned int scanID);
+
+/**
+ * @brief Finish the chunked leaf-area inversion and store its per-voxel results (LiDARcloud::finishLeafArea)
+ * @param cloud Pointer to the LiDARcloud instance
+ */
+PYHELIOS_API void finishLiDARLeafArea(LiDARcloud* cloud);
+
+/**
+ * @brief Abandon the chunked leaf-area inversion in progress, if any (LiDARcloud::cancelLeafArea)
+ * @param cloud Pointer to the LiDARcloud instance
+ */
+PYHELIOS_API void cancelLiDARLeafArea(LiDARcloud* cloud);
 
 #ifdef __cplusplus
 }

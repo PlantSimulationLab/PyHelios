@@ -116,12 +116,14 @@ except (AttributeError, ImportError):
 try:
     from .BoundaryLayerConductance import (
         BoundaryLayerConductanceModel,
-        BoundaryLayerConductanceModelError
+        BoundaryLayerConductanceModelError,
+        LeafEllipse
     )
 except (AttributeError, ImportError):
     # BoundaryLayerConductanceModel functions not available in current library
     BoundaryLayerConductanceModel = None
     BoundaryLayerConductanceModelError = None
+    LeafEllipse = None
 
 try:
     from .PlantHydraulics import (
@@ -236,6 +238,7 @@ try:
     from .LiDARCloud import (
         LiDARCloud, LiDARError, ScanPattern,
         ScanMode, ReturnMode, SingleReturnSelection, RisleyPrism,
+        LeafAreaChannel, ScanReturnSource, VirtualMissData, VirtualMissRange,
     )
 except (AttributeError, ImportError):
     # LiDARCloud functions not available in current library
@@ -246,6 +249,38 @@ except (AttributeError, ImportError):
     ReturnMode = None
     SingleReturnSelection = None
     RisleyPrism = None
+    LeafAreaChannel = None
+    ScanReturnSource = None
+    VirtualMissData = None
+    VirtualMissRange = None
+
+try:
+    from .SimpleCanopy import (
+        SimpleCanopyModel, SimpleCanopyModelError, EnvelopeShape, EnvelopeSizing, SamplingMode,
+        LateralBC, LeafAngleDistribution, SimpleCanopyBandProperties, CrownEnvelope, CrownResult,
+        ProxyLeaves, PlantLeafExchange, FruitDistribution, FruitProbe, FruitProbeState,
+        PlantFruitTemperature, leafAngleDistributionG, leafAngleBetaDistributionG,
+    )
+except (AttributeError, ImportError):
+    # SimpleCanopyModel functions not available in current library
+    SimpleCanopyModel = None
+    SimpleCanopyModelError = None
+    EnvelopeShape = None
+    EnvelopeSizing = None
+    SamplingMode = None
+    LateralBC = None
+    LeafAngleDistribution = None
+    SimpleCanopyBandProperties = None
+    CrownEnvelope = None
+    CrownResult = None
+    ProxyLeaves = None
+    PlantLeafExchange = None
+    FruitDistribution = None
+    FruitProbe = None
+    FruitProbeState = None
+    PlantFruitTemperature = None
+    leafAngleDistributionG = None
+    leafAngleBetaDistributionG = None
 
 try:
     from .ParameterOptimization import (

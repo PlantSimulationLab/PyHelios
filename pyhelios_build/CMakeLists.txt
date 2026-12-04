@@ -147,6 +147,10 @@ if("parameteroptimization" IN_LIST PLUGINS)
     list(APPEND PYHELIOS_WRAPPER_SOURCES ../native/src/pyhelios_wrapper_parameteroptimization.cpp)
 endif()
 
+if("simplecanopy" IN_LIST PLUGINS)
+    list(APPEND PYHELIOS_WRAPPER_SOURCES ../native/src/pyhelios_wrapper_simplecanopy.cpp)
+endif()
+
 # Only build static library if not building for wheels
 if(NOT DEFINED ENV{CIBUILDWHEEL})
     add_library(pyhelios_interface STATIC ${PYHELIOS_WRAPPER_SOURCES})
@@ -304,6 +308,19 @@ if(NOT DEFINED ENV{CIBUILDWHEEL})
 endif()
 
 if(NOT DEFINED ENV{CIBUILDWHEEL})
+    if("simplecanopy" IN_LIST PLUGINS)
+        # SimpleCanopyModel.h includes the PlantArchitecture, CollisionDetection and
+        # BoundaryLayerConductanceModel headers.
+        target_include_directories(pyhelios_interface PRIVATE
+            ${BASE_DIRECTORY}/plugins/simplecanopy/include
+            ${BASE_DIRECTORY}/plugins/plantarchitecture/include
+            ${BASE_DIRECTORY}/plugins/collisiondetection/include
+            ${BASE_DIRECTORY}/plugins/boundarylayerconductance/include
+        )
+    endif()
+endif()
+
+if(NOT DEFINED ENV{CIBUILDWHEEL})
     # Add platform-specific OptiX include directories for radiation plugin
     if("radiation" IN_LIST PLUGINS)
         if(WIN32)
@@ -450,6 +467,15 @@ endif()
 if("parameteroptimization" IN_LIST PLUGINS)
     target_include_directories(pyhelios_shared PRIVATE
         ${BASE_DIRECTORY}/plugins/parameteroptimization/include
+    )
+endif()
+
+if("simplecanopy" IN_LIST PLUGINS)
+    target_include_directories(pyhelios_shared PRIVATE
+        ${BASE_DIRECTORY}/plugins/simplecanopy/include
+        ${BASE_DIRECTORY}/plugins/plantarchitecture/include
+        ${BASE_DIRECTORY}/plugins/collisiondetection/include
+        ${BASE_DIRECTORY}/plugins/boundarylayerconductance/include
     )
 endif()
 

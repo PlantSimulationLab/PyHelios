@@ -673,6 +673,7 @@ def detect_available_plugins() -> List[str]:
             'lidar': ['createLiDARcloud', 'addLiDARScan'],
             'aeriallidar': ['createAerialLiDARmodel'],
             'plantarchitecture': ['createPlantArchitecture'],
+            'simplecanopy': ['createSimpleCanopyModel'],
             'voxelintersection': ['voxelIntersection'],
             'syntheticannotation': ['createSyntheticAnnotation'],
             'parameteroptimization': ['createParameterOptimization'],

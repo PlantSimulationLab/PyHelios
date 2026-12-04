@@ -164,6 +164,37 @@ extern "C" {
         }
     }
 
+    PYHELIOS_API void getBoundaryLayerLeafEllipse(helios::Context* context, const unsigned int* uuids, unsigned int uuid_count, float* length, float* width, float* long_axis) {
+        try {
+            clearError();
+            if (!context) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Context pointer is null");
+                return;
+            }
+            if (!uuids || uuid_count == 0) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "At least one leaf UUID must be given");
+                return;
+            }
+            if (!length || !width || !long_axis) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Output pointer is null");
+                return;
+            }
+
+            const std::vector<uint> uuid_vector(uuids, uuids + uuid_count);
+            const BLConductanceModel::LeafEllipse ellipse = BLConductanceModel::getLeafEllipse(context, uuid_vector);
+            *length = ellipse.length;
+            *width = ellipse.width;
+            long_axis[0] = ellipse.long_axis.x;
+            long_axis[1] = ellipse.long_axis.y;
+            long_axis[2] = ellipse.long_axis.z;
+
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (BLConductanceModel::getLeafEllipse): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (BLConductanceModel::getLeafEllipse): Unknown error computing the leaf ellipse.");
+        }
+    }
+
     PYHELIOS_API void runBoundaryLayerModelForUUIDs(BLConductanceModel* model, const unsigned int* uuids, unsigned int uuid_count) {
         try {
             clearError();

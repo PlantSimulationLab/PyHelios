@@ -414,6 +414,23 @@ extern "C" {
         }
     }
 
+    PYHELIOS_API void setCanopyAirspaceGroundHeight(EnergyBalanceModel* energy_model, float ground_height_m) {
+        try {
+            clearError();
+            if (!energy_model) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "EnergyBalanceModel pointer is null");
+                return;
+            }
+
+            energy_model->setCanopyAirspaceGroundHeight(ground_height_m);
+
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (EnergyBalanceModel::setCanopyAirspaceGroundHeight): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (EnergyBalanceModel::setCanopyAirspaceGroundHeight): Unknown error setting canopy airspace ground height.");
+        }
+    }
+
     PYHELIOS_API void enableCanopyAirspaceStabilityCorrection(EnergyBalanceModel* energy_model) {
         try {
             clearError();

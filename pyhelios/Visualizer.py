@@ -1320,55 +1320,67 @@ class Visualizer:
         except Exception as e:
             raise VisualizerError(f"Failed to get exposure: {e}")
 
-    def setPhongMaterial(self, ambient: float, diffuse: float, specular: float,
-                         shininess: float) -> None:
+    def setPhongMaterial(self, ambient: float, diffuse: float, specular_roughness: float,
+                         specular_n: float) -> None:
         """
-        Set the Phong material parameters used to shade Context primitives.
+        Set the material parameters used to shade Context primitives.
 
-        Surfaces are shaded as ``ambient*A + diffuse*max(0, N.L) +
-        specular*max(0, N.H)^shininess``, where ``A`` is the hemispheric ambient term set
-        by :meth:`setAmbientColors`. Setting ``specular`` to zero removes the highlight,
-        recovering the appearance of helios-core versions before 1.3.83. Has no effect
-        under ``LIGHTING_NONE``.
+        Surfaces are shaded as ``ambient*A*albedo + diffuse*max(0, N.L)*albedo +
+        pi*f_s*max(0, N.L)``, where ``A`` is the hemispheric ambient term set by
+        :meth:`setAmbientColors` and ``f_s`` is a GGX microfacet specular lobe with the
+        given roughness and the Fresnel reflectance of a dielectric of refractive index
+        ``specular_n``. The highlight takes the color of the light, not of the surface.
+        Has no effect under ``LIGHTING_NONE``.
+
+        The two specular parameters mean the same as the ``specular_roughness`` and
+        ``specular_n`` material data of the radiation plug-in's specular surface layer, so
+        a render previews what a radiation camera shows. A Blinn-Phong exponent ``k``
+        corresponds roughly to a roughness of ``sqrt(2/(k+2))``.
 
         Individual materials can override any of these parameters by attaching
-        ``phong_ambient``, ``phong_diffuse``, ``phong_specular`` or ``phong_shininess``
+        ``phong_ambient``, ``phong_diffuse``, ``specular_roughness`` or ``specular_n``
         material data with :meth:`Context.setMaterialDataFloat`; each parameter falls
-        back individually to the value set here.
+        back individually to the value set here. The ``phong_specular`` and
+        ``phong_shininess`` material data of earlier versions are no longer supported and
+        raise an error when the geometry is built.
 
         Args:
-            ambient: Ambient reflectance weight
-            diffuse: Diffuse reflectance weight
-            specular: Specular highlight strength
-            shininess: Specular exponent controlling highlight tightness
+            ambient: Ambient reflectance weight (non-negative)
+            diffuse: Diffuse reflectance weight (non-negative)
+            specular_roughness: GGX roughness of the highlight, from 0.05 (glossy, a small
+                bright highlight) to 1 (a broad, faint sheen)
+            specular_n: Refractive index of the surface, from 1 to 3; 1.5 reflects 4% at
+                normal incidence, and 1 removes the highlight
 
         Raises:
-            VisualizerError: If the operation fails
+            VisualizerError: If a value is out of range or the operation fails
 
         Example:
-            >>> vis.setPhongMaterial(1.0, 0.8, 0.0, 32.0)  # no specular highlight
+            >>> vis.setPhongMaterial(1.0, 0.8, 0.12, 1.5)  # glossier, wet-looking leaves
+            >>> vis.setPhongMaterial(1.0, 0.8, 0.25, 1.0)  # no specular highlight
         """
         if not self.visualizer:
             raise VisualizerError("Visualizer not initialized")
         try:
             visualizer_wrapper.set_phong_material(self.visualizer, float(ambient),
-                                                  float(diffuse), float(specular),
-                                                  float(shininess))
+                                                  float(diffuse), float(specular_roughness),
+                                                  float(specular_n))
         except Exception as e:
             raise VisualizerError(f"Failed to set Phong material: {e}")
 
     def getPhongMaterial(self) -> Tuple[float, float, float, float]:
         """
-        Get the Phong material parameters used to shade Context primitives.
+        Get the material parameters used to shade Context primitives.
 
         Returns:
-            Tuple of (ambient, diffuse, specular, shininess)
+            Tuple of (ambient, diffuse, specular_roughness, specular_n). The defaults are
+            (1.0, 0.8, 0.25, 1.5).
 
         Raises:
             VisualizerError: If the operation fails
 
         Example:
-            >>> ambient, diffuse, specular, shininess = vis.getPhongMaterial()
+            >>> ambient, diffuse, specular_roughness, specular_n = vis.getPhongMaterial()
         """
         if not self.visualizer:
             raise VisualizerError("Visualizer not initialized")

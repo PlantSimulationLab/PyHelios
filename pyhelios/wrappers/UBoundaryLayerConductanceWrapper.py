@@ -6,7 +6,7 @@ the native Helios BoundaryLayerConductanceModel plugin via the C++ wrapper layer
 """
 
 import ctypes
-from typing import List, Union
+from typing import List, Tuple, Union
 
 from ..plugins import helios_lib
 from ..exceptions import check_helios_error
@@ -194,6 +194,44 @@ def runBoundaryLayerModelForUUIDs(model: ctypes.POINTER(UBoundaryLayerConductanc
     # Convert to ctypes array
     uuid_array = (ctypes.c_uint * len(uuids))(*uuids)
     helios_lib.runBoundaryLayerModelForUUIDs(model, uuid_array, len(uuids))
+
+
+# Leaf ellipse (helios-core 1.3.100+), probed separately so an older library keeps the rest of the API.
+_LEAF_ELLIPSE_AVAILABLE = False
+try:
+    helios_lib.getBoundaryLayerLeafEllipse.argtypes = [
+        ctypes.POINTER(UContext),
+        ctypes.POINTER(ctypes.c_uint),
+        ctypes.c_uint,
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_float),
+    ]
+    helios_lib.getBoundaryLayerLeafEllipse.restype = None
+    helios_lib.getBoundaryLayerLeafEllipse.errcheck = _check_error
+    _LEAF_ELLIPSE_AVAILABLE = True
+except AttributeError:
+    _LEAF_ELLIPSE_AVAILABLE = False
+
+
+def getLeafEllipse(context: ctypes.POINTER(UContext), uuids: List[int]) -> Tuple[float, float, Tuple[float, float, float]]:
+    """Equivalent ellipse of a leaf as (length, width, (long_axis_x, long_axis_y, long_axis_z))"""
+    if not _BOUNDARYLAYER_FUNCTIONS_AVAILABLE or not _LEAF_ELLIPSE_AVAILABLE:
+        raise NotImplementedError(
+            "getLeafEllipse is not available in the current native library. "
+            "It requires helios-core v1.3.100 or newer; rebuild with 'build_scripts/build_helios --clean'.")
+    if not context:
+        raise ValueError("Context pointer is None.")
+    if not uuids:
+        raise ValueError("At least one leaf UUID must be given.")
+
+    uuid_array = (ctypes.c_uint * len(uuids))(*uuids)
+    length = ctypes.c_float()
+    width = ctypes.c_float()
+    axis = (ctypes.c_float * 3)()
+    helios_lib.getBoundaryLayerLeafEllipse(context, uuid_array, len(uuids),
+                                           ctypes.byref(length), ctypes.byref(width), axis)
+    return length.value, width.value, (axis[0], axis[1], axis[2])
 
 
 # Mock mode functions

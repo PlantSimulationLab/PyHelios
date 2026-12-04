@@ -645,6 +645,35 @@ with Context() as context:
             print(f"Cell {i}: LA={leaf_area:.4f} m^2, LAD={lad:.4f} m^2/m^3")
 ```
 
+Each voxel's leaf area density \f$a\f$ is the root of \f$\frac{1}{N}\sum_j e^{-a\,dr_j\,G(\theta)} = P\f$, over the path lengths \f$dr_j\f$ of the \f$N\f$ beams that entered it, with \f$P\f$ its transmission probability. The left side is decreasing and convex in \f$a\f$, so the root is unique and Newton's method, started from the mean-path value \f$-\ln P/(\overline{dr}\,G(\theta))\f$, reaches it at any density. No upper limit is placed on \f$a\f$. A voxel that stopped every beam has no finite root, and \f$N\f$ beams cannot resolve a transmission much below \f$1/(2N+2)\f$ in any case (Pimont et al. 2018), so \f$P\f$ is floored there.
+
+Because \f$P\f$ is estimated from a finite number of beams and the root is a convex function of the intercepted fraction \f$I = 1-P\f$, the root alone reads high on average when few beams are transmitted (Pimont et al. 2018). The inversion subtracts that bias, \f$\tfrac{1}{2}h''(I)\,\mathrm{var}(I)\f$, where \f$h\f$ is the root as a function of \f$I\f$ and \f$\mathrm{var}(I)\f$ is the variance of the beams' transmitted fractions over \f$N\f$. It is below 1% once a voxel transmits a few dozen beams, and removes most of a bias of several percent in voxels crossed by 30 to 100 beams; with fewer than about ten it over-corrects. A voxel with \f$P\f$ at the floor takes their value for \f$I = 1\f$, \f$\ln(2N+2)/(\overline{dr}\,G)\f$, uncorrected.
+
+> **Note:** Since helios-core 1.3.100, dense voxels read higher than before (the earlier solver replaced a leaf area density above 5 with a linear approximation that read a fraction of the Beer's-law value), and every voxel has the finite-sample bias above subtracted.
+
+### Gathering First-Return and Subset Inversions in the Same Pass {#LiDARleafareachannels}
+
+\ref pyhelios.LiDARCloud.LiDARCloud.enableLeafAreaChannels "enableLeafAreaChannels()" makes every leaf-area inversion that follows -- whole-grid, block or chunked -- gather three more inversions in the same walk of the beams, each solved at \f$G(\theta)=1\f$ so that it reports an extinction coefficient (leaf area density times \f$G\f$). The channels are named by \ref pyhelios.LiDARCloud.LeafAreaChannel "LeafAreaChannel":
+
+- `LeafAreaChannel.FIRST_RETURN`: every beam's first return alone, as an inversion of a cloud holding only first returns and misses would read it;
+- `LeafAreaChannel.SUBSET`: every return of the beams in a subset, equally weighted, as the main inversion of a cloud holding only those pulses would read it;
+- `LeafAreaChannel.SUBSET_FIRST_RETURN`: the first returns of that subset.
+
+The subset is named per return by a hit data label (nonzero puts the return's pulse in the subset). Every stored return must carry it, with one value per pulse, and virtualized misses, which carry no data, are refused. A beam's first return is the return numbered first when the returns carry `target_index`, and its nearest return otherwise. The main inversion's results are unchanged, and the channels are read per grid cell with `getLeafAreaChannelExtinction()`, `getLeafAreaChannelBeamCount()` and `getLeafAreaChannelMeanPathLength()`, which return numpy arrays in grid-cell order.
+
+The channels exist to correct the multi-return bias of equal weighting. With a beam of finite width, a leaf that blocks part of a pulse leaves the rest of its energy to travel on; where nothing lies behind the voxel that energy returns no echo, and the pulse counts as fully intercepted. First returns are biased the same way everywhere, by footprint dilation. Taking as the subset the pulses whose ray meets a surface beyond the grid (the ground, say), where equal weighting is reliable, the ratio of the subset's first-return to equal-weighting extinction measures that dilation, and the first-return channel divided by it is free of the bias wherever the ratio holds.
+
+```python
+from pyhelios import LeafAreaChannel
+
+pointcloud.enableLeafAreaChannels("ground_backed")   # per-hit data, 1 for pulses whose ray meets the ground
+pointcloud.calculateLeafArea(context, min_voxel_hits=5, element_width=0.05, Gtheta=0.5)
+first = pointcloud.getLeafAreaChannelExtinction(LeafAreaChannel.FIRST_RETURN)
+sub_equal = pointcloud.getLeafAreaChannelExtinction(LeafAreaChannel.SUBSET)
+sub_first = pointcloud.getLeafAreaChannelExtinction(LeafAreaChannel.SUBSET_FIRST_RETURN)
+pointcloud.disableLeafAreaChannels()
+```
+
 ### Leaf area inversion uncertainty (confidence intervals) {#LiDARleafareauncertainty}
 
 In addition to the leaf-area point estimate, the plugin can quantify the **statistical sampling uncertainty** of the per-voxel leaf area density (LAD), following [Pimont et al. (2018)](https://doi.org/10.1016/j.rse.2018.06.024). Each voxel is sampled by a finite number \f$N\f$ of beams, so the transmittance statistic used in the inversion has sampling variance that depends on \f$N\f$, the optical depth, the spread of beam path lengths, and the size of the vegetation elements.
@@ -1019,6 +1048,11 @@ with LiDARCloud() as pointcloud:
 | [setMaxHitPoints(max_hits)](pyhelios.LiDARCloud.LiDARCloud.setMaxHitPoints) | Cap on stored hit points; 0 disables the check |
 | [getMaxHitPoints()](pyhelios.LiDARCloud.LiDARCloud.getMaxHitPoints) | Current cap |
 | [getDefaultMaxHitPoints()](pyhelios.LiDARCloud.LiDARCloud.getDefaultMaxHitPoints) | Default cap (100 million) |
+| [estimateTriangulationMemory(point_count, triangles_held=True)](pyhelios.LiDARCloud.LiDARCloud.estimateTriangulationMemory) | Estimated peak bytes of triangulating one scan |
+| [setMaxTriangulationMemory(max_bytes)](pyhelios.LiDARCloud.LiDARCloud.setMaxTriangulationMemory) | Limit on the memory a triangulation may need; 0 disables the check |
+| [getMaxTriangulationMemory()](pyhelios.LiDARCloud.LiDARCloud.getMaxTriangulationMemory) | Current triangulation limit |
+
+Triangulation needs working memory on top of the stored hit points: about 190 bytes per triangulated return for the Delaunay tessellation, and about as much again while a scan's triangles are held (a mesh retained in the cloud is added to both). Since helios-core 1.3.100, `triangulateHitPoints()` and `triangulateHitPointsStreamed()` add up what each scan will need before triangulating and raise an error naming the scan and the amounts if it exceeds `setMaxTriangulationMemory()`, leaving the previous triangulation in place, instead of exhausting the machine part-way through. The limit defaults to four fifths of the machine's physical memory; set it by hand inside a container or under any other per-process memory limit, which the default cannot see.
 
 ## Virtualized Gap-Filled Misses {#LiDARvirtualmisses}
 
@@ -1043,7 +1077,7 @@ scan_ids = pointcloud.getHitScanIDColumn()
 | Method | Description |
 |---|---|
 | [gapfillMissesCount(scanID=None, ...)](pyhelios.LiDARCloud.LiDARCloud.gapfillMissesCount) | Gapfill and return only how many points were added |
-| [getVirtualMissCount()](pyhelios.LiDARCloud.LiDARCloud.getVirtualMissCount) | Misses currently held in virtualized form |
+| [getVirtualMissCount(scanID=None)](pyhelios.LiDARCloud.LiDARCloud.getVirtualMissCount) | Misses currently held in virtualized form, in every scan or in one |
 | [hasVirtualMisses()](pyhelios.LiDARCloud.LiDARCloud.hasVirtualMisses) | Whether any virtualized miss exists |
 | [materializeMisses()](pyhelios.LiDARCloud.LiDARCloud.materializeMisses) | Convert virtualized misses into stored hit points |
 | [getHitXYZColumn()](pyhelios.LiDARCloud.LiDARCloud.getHitXYZColumn) | Every hit position in index order, in one pass |
@@ -1071,6 +1105,92 @@ row, column = pointcloud.getNominalScanGridCell(0, vec3(1.2, 3.4, 0.5))
 |---|---|
 | [deleteHitData(label)](pyhelios.LiDARCloud.LiDARCloud.deleteHitData) | Remove a per-hit data column from every hit |
 | [getNominalScanGridCell(scanID, point)](pyhelios.LiDARCloud.LiDARCloud.getNominalScanGridCell) | Static-raster `(row, column)` cell a point lies in |
+
+## Scans That Are Never Stored {#LiDARlargestreamed}
+
+Storing a scan's returns in the cloud costs 44 bytes a return plus its data columns; 100 million returns is about 6 GB before any processing. Since helios-core 1.3.100 the steps that lead to leaf area can be run without storing a single hit point: the gap-fill and the triangulation read the scan's returns from a callback, and the inversion takes them in chunks. For the gap-fill and the inversion the memory used is then that of the voxel grid, the scan's raster (one bit per cell) and one chunk, whatever the number of returns; the triangulation still needs memory in proportion to the returns inside the grid. All three give the results of their whole-cloud counterparts: the same gap-filled misses bit for bit as a cloud that stores the scan's returns in the order they are supplied, and the same per-voxel leaf area to the last bit or two of a float.
+
+### Streamed gap-filling {#LiDARstreamedgapfill}
+
+\ref pyhelios.LiDARCloud.LiDARCloud.gapfillMissesStreamed "gapfillMissesStreamed()" gives a scan the misses `gapfillMisses()` would, reading the returns through a \ref pyhelios.LiDARCloud.ScanReturnSource "ScanReturnSource": the number of returns, the labels supplied for each, and a function `read(first, n)` returning `(xyz, values)` for any requested range. The function is called many times over, so the data behind it must be re-readable -- a `numpy.memmap` of a file is the natural fit, and `ScanReturnSource.from_arrays()` builds a source from such arrays.
+
+```python
+import numpy as np
+from pyhelios import ScanReturnSource
+
+xyz = np.load("scan_xyz.npy", mmap_mode="r")           # (N, 3), sorted by timestamp
+timestamps = np.load("scan_time.npy", mmap_mode="r")   # (N,)
+source = ScanReturnSource(len(timestamps), ["timestamp"],
+                          lambda first, n: (xyz[first:first + n], timestamps[first:first + n, None]))
+misses = pointcloud.gapfillMissesStreamed(scanID, source)
+```
+
+The route is chosen as for a stored scan: row/column indices where the source supplies them, otherwise timestamps, and a moving-platform scan always by its timestamps (add `origin_x`, `origin_y`, `origin_z` labels). For the timestamp route the returns must be supplied sorted by timestamp. A scan with row/column indices, or one whose timestamps lie on its declared pulse clock, is read once or twice; a real scanner's timestamped scan, whose pulse period and raster are measured from the returns, about thirty times, most passes reading only the timestamps. A source that supplies neither timestamps nor row/column indices is refused (store the scan and use `gapfillMisses()`), as is a scan that also has hit points stored. An exception raised by `read` aborts the call and is re-raised.
+
+### Keeping a gap-fill result {#LiDARvirtualmissrecord}
+
+The misses are held as a compact record -- which raster cells returned nothing, the fitted angular model and the pulse clock -- a few megabytes for a raster of a hundred million pulses. \ref pyhelios.LiDARCloud.LiDARCloud.getVirtualMisses "getVirtualMisses()" reads that record as a \ref pyhelios.LiDARCloud.VirtualMissData "VirtualMissData" and `setVirtualMisses()` attaches it to a scan again, in the same or another cloud, without the scan's returns, so a gap-fill need not be repeated. \ref pyhelios.LiDARCloud.LiDARCloud.getVirtualMissRange "getVirtualMissRange()" computes the positions, times, raster cells and origins of any range of a scan's misses, for display or export in blocks, and `getVirtualMissCount(scanID)` gives the count per scan.
+
+```python
+record = pointcloud.getVirtualMisses(scanID)       # a dataclass; pickle it with the scan's data
+other.setVirtualMisses(scanID, record)             # same misses in another cloud
+block = other.getVirtualMissRange(scanID, 0, 100_000)
+print(block.xyz.shape, block.timestamp[:3], block.row[:3], block.column[:3])
+```
+
+### Chunked leaf-area inversion {#LiDARchunkedleafarea}
+
+\ref pyhelios.LiDARCloud.LiDARCloud.beginLeafArea "beginLeafArea()" starts an inversion whose returns arrive through `addLeafAreaChunk()`, a scan at a time; `endLeafAreaScan()` closes each scan and `finishLeafArea()` writes the per-voxel results that `calculateLeafArea()` writes. Every option of the whole-cloud inversion is available: G(theta) from the triangulation (`Gtheta=None`), as one value or per voxel; a block of the grid (`ijk_min`, `ijk_max`); `min_voxel_hits` and the element width; multi-return pulses, recorded and gap-filled misses, hidden returns inferred from `target_count`, and moving-platform scans.
+
+```python
+labels = ["timestamp", "target_index", "target_count", "is_miss"]
+pointcloud.beginLeafArea(min_voxel_hits=1, element_width=0.05, Gtheta=0.5)
+for scanID in range(pointcloud.getScanCount()):
+    for xyz, values in read_chunks(scanID):        # in time order, cut between pulses
+        pointcloud.addLeafAreaChunk(scanID, xyz, labels, values)
+    pointcloud.endLeafAreaScan(scanID)
+pointcloud.finishLeafArea()
+```
+
+The chunk arrays follow `addHitPointsBulk()`: `(N, 3)` float64 positions and `(N, len(labels))` float64 values, `NaN` where a return lacks a value. The labels read are `timestamp`, `target_index`, `target_count`, `is_miss` and, for a moving-platform scan, `origin_x`, `origin_y`, `origin_z`. The rules a caller must keep to, each of which is checked:
+
+- **One scan at a time, each closed once.** A scan's gap-filled misses are traced with it; a scan that holds gap-filled misses but has no returns to supply is traced by closing it alone. Every scan with gap-filled misses must be closed. A scan with no gap-filled misses that is never supplied contributes nothing, so leaving out a scan that crosses the grid biases the result exactly as leaving its hit points out of a stored cloud would.
+- **Chunks in time order, cut between pulses.** When every return of a scan's first chunk carries a timestamp, returns are grouped into pulses by shared timestamp, and each later chunk must begin after every timestamp already received. Within a chunk the order is free. Recorded misses must be merged into that order, not appended after the scan.
+- **Timestamps for every return of a scan, or for none.** Without timestamps every return is its own pulse and chunks may come in any order.
+- **The same labels in every chunk of a scan.**
+- **Nothing else changes the cloud meanwhile.** Adding, deleting or transforming hit points, gap-filling a scan or changing the grid while an inversion is in progress is an error.
+
+An error from any of the calls cancels the inversion and leaves the grid's earlier results in place, as does `cancelLeafArea()`. The per-voxel sums cost three doubles and the path lengths of the voxel's beams (up to a 3 kB histogram) per voxel for each thread -- about 100 MB per thread for a grid of 32,000 voxels once every voxel has been crossed often. This is the memory that does not shrink with the chunk size; a block inversion sizes it to the block.
+
+### G(theta) from a streamed triangulation {#LiDARstreamedtri}
+
+\ref pyhelios.LiDARCloud.LiDARCloud.triangulateHitPointsStreamed "triangulateHitPointsStreamed()" gives each voxel the leaf-angle sums `triangulateHitPoints()` gives it, reading every scan from a `ScanReturnSource`, and `beginLeafArea()` with `Gtheta=None` then takes G(theta) from them. It is given one source per scan, in scan order, and triangulates every scan in the one call. A source supplies each return's position and, for multi-return data, its `target_index`, `target_count` and `timestamp`, with `is_miss` if it includes misses. The result is that of a cloud that stores every return of every scan in the order the sources supply them, bit for bit. With `scalar_field`, `threshold` and `comparator`, a return is not triangulated if "scalar (comparator) threshold" (one of `">"`, `"<"`, `"="`); a return whose value is NaN is kept, as is every return when the source does not list the label.
+
+This step is not bounded by a chunk: a Delaunay tessellation needs all of a scan's triangulated returns at once, about 190 bytes per triangulated return (`estimateTriangulationMemory()`), so 50 million triangulated returns take 8 to 10 GB. A scan that would need more than `setMaxTriangulationMemory()` allows is refused before anything is changed. The mesh is not retained: set a sink with `setTriangulationSink()` to receive each scan's triangles. The streamed triangulation refuses a cloud that has hit points stored.
+
+```python
+# 1. G(theta): every scan read from its source
+pointcloud.triangulateHitPointsStreamed([source], Lmax=0.05, max_aspect_ratio=5)
+# 2. misses
+pointcloud.gapfillMissesStreamed(scanID, source)   # or pointcloud.setVirtualMisses(scanID, saved_record)
+# 3. leaf area, G(theta) from the triangulation
+pointcloud.beginLeafArea(min_voxel_hits=1, element_width=0.05)
+# ... addLeafAreaChunk() / endLeafAreaScan() for each scan ...
+pointcloud.finishLeafArea()
+```
+
+| Method | Description |
+|---|---|
+| [gapfillMissesStreamed(scanID, source, gapfill_grid_only=False, add_flags=False)](pyhelios.LiDARCloud.LiDARCloud.gapfillMissesStreamed) | Gap-fill a scan read through a callback; returns the miss count |
+| [getVirtualMisses(scanID)](pyhelios.LiDARCloud.LiDARCloud.getVirtualMisses) | A scan's gap-filled misses as a compact `VirtualMissData` record |
+| [setVirtualMisses(scanID, data)](pyhelios.LiDARCloud.LiDARCloud.setVirtualMisses) | Attach a recorded set of misses to a scan |
+| [getVirtualMissRange(scanID, first, count)](pyhelios.LiDARCloud.LiDARCloud.getVirtualMissRange) | Positions, times, raster cells and origins of a range of misses |
+| [beginLeafArea(min_voxel_hits, element_width, Gtheta=None, ijk_min=None, ijk_max=None)](pyhelios.LiDARCloud.LiDARCloud.beginLeafArea) | Begin a chunked inversion |
+| [addLeafAreaChunk(scanID, xyz, labels=None, values=None)](pyhelios.LiDARCloud.LiDARCloud.addLeafAreaChunk) | Add a chunk of a scan's returns |
+| [endLeafAreaScan(scanID)](pyhelios.LiDARCloud.LiDARCloud.endLeafAreaScan) | Close a scan |
+| [finishLeafArea()](pyhelios.LiDARCloud.LiDARCloud.finishLeafArea) | Invert every voxel and store the results |
+| [cancelLeafArea()](pyhelios.LiDARCloud.LiDARCloud.cancelLeafArea) | Abandon the inversion in progress |
+| [triangulateHitPointsStreamed(sources, Lmax, max_aspect_ratio=4.0, ...)](pyhelios.LiDARCloud.LiDARCloud.triangulateHitPointsStreamed) | Triangulate scans read through callbacks |
 
 ## Cropped Clouds and target_count {#LiDARcroppedreturns}
 
@@ -1114,7 +1234,7 @@ pointcloud.calculateLeafAreaGPU()
 
 ## PyHelios API Coverage
 
-The PyHelios `LiDARCloud` binding covers the full standard workflow — scan definition (raster, spinning multibeam, moving-platform, and physical-parameter spinning/moving-raster, with noise and tilt), scan-mode introspection (`getScanMode()`, `getScanStepsPerRev()`, `getScanRotationRate()`, `getScanRevolutions()`), analytic-waveform return-mode configuration (`setScanReturnMode()`/`setScanMaxReturns()`/`setScanSingleReturnSelection()`/`setScanPulseWidth()`/`setScanDetectionThreshold()` and the `syntheticScan(return_mode=...)` override), hit-point import/bulk-add, columnar bulk reads (`getHitDataColumn()`/`getHitDataColumnArray()`), miss handling (`gapfillMisses()`, `gapfillMissesCount()`, virtualized-miss introspection, synthetic `record_misses`), memory budgeting (`reserveHitPoints()`, `estimateHitPointMemory()`, `setMaxHitPoints()`), one-pass columnar hit readers (`getHitXYZColumn()`, `getHitScanIDColumn()`), path-length accumulation mode (`setExactPathLengths()`), grid definition including terrain-following columns (`addGrid(column_z_offsets=...)`) and cell queries (`getCellCenter()`, `getCellSize()`, `getCellRotation()`), triangulation, leaf-area inversion with uncertainty/confidence intervals, G(theta), GPU control, and all of the file-export routines above.
+The PyHelios `LiDARCloud` binding covers the full standard workflow — scan definition (raster, spinning multibeam, moving-platform, and physical-parameter spinning/moving-raster, with noise and tilt), scan-mode introspection (`getScanMode()`, `getScanStepsPerRev()`, `getScanRotationRate()`, `getScanRevolutions()`), analytic-waveform return-mode configuration (`setScanReturnMode()`/`setScanMaxReturns()`/`setScanSingleReturnSelection()`/`setScanPulseWidth()`/`setScanDetectionThreshold()` and the `syntheticScan(return_mode=...)` override), hit-point import/bulk-add, columnar bulk reads (`getHitDataColumn()`/`getHitDataColumnArray()`), miss handling (`gapfillMisses()`, `gapfillMissesCount()`, virtualized-miss introspection, synthetic `record_misses`), memory budgeting (`reserveHitPoints()`, `estimateHitPointMemory()`, `setMaxHitPoints()`, `setMaxTriangulationMemory()`), processing scans that are never stored (`gapfillMissesStreamed()`, `triangulateHitPointsStreamed()`, the chunked `beginLeafArea()` inversion, `getVirtualMisses()`/`setVirtualMisses()`), first-return and subset leaf-area channels (`enableLeafAreaChannels()`), one-pass columnar hit readers (`getHitXYZColumn()`, `getHitScanIDColumn()`), path-length accumulation mode (`setExactPathLengths()`), grid definition including terrain-following columns (`addGrid(column_z_offsets=...)`) and cell queries (`getCellCenter()`, `getCellSize()`, `getCellRotation()`), triangulation, leaf-area inversion with uncertainty/confidence intervals, G(theta), GPU control, and all of the file-export routines above.
 
 The following C++ features are documented in the native LiDAR plugin but **not yet wrapped** in PyHelios. For these, use the C++ API:
 

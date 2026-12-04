@@ -31,6 +31,18 @@ PYHELIOS_API void setBoundaryLayerModelForUUIDs(BLConductanceModel* model, const
 PYHELIOS_API void runBoundaryLayerModel(BLConductanceModel* model);
 PYHELIOS_API void runBoundaryLayerModelForUUIDs(BLConductanceModel* model, const unsigned int* uuids, unsigned int uuid_count);
 
+// Leaf geometry (helios-core 1.3.100)
+/**
+ * @brief Equivalent ellipse the "Graefe" model takes for a leaf (wraps the static BLConductanceModel::getLeafEllipse)
+ * @param context Pointer to the Helios Context
+ * @param uuids Primitives making up one leaf
+ * @param uuid_count Number of UUIDs (must be > 0)
+ * @param length Output: length of the ellipse, its longer dimension (m)
+ * @param width Output: width of the ellipse (m)
+ * @param long_axis Output: 3 floats, unit vector along the long axis of the leaf
+ */
+PYHELIOS_API void getBoundaryLayerLeafEllipse(helios::Context* context, const unsigned int* uuids, unsigned int uuid_count, float* length, float* width, float* long_axis);
+
 #ifdef __cplusplus
 }
 #endif

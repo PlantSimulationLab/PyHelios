@@ -48,6 +48,7 @@ INTEGRATED_PLUGINS = [
     "boundarylayerconductance",
     "photosynthesis",
     "plantarchitecture",
+    "simplecanopy",
     "leafoptics",
     "lidar",
     "parameteroptimization",

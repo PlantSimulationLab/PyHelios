@@ -65,6 +65,10 @@ SPECIES_ALIASES = {
 # C4_NO_OPTIMUM_TOPT_C in native/src/pyhelios_wrapper_photosynthesis.cpp.
 _NO_OPTIMUM_TOPT_C = 200.0
 
+# The TPU (umol/m^2/s) a helios-core FarquharModelCoefficients holds until setTPU() is called
+# (PhotosynthesisModel.h, TPUTempResponse). It applies only when TPU_flag is set.
+_DEFAULT_TPU = 2.0
+
 
 @dataclass
 class PhotosyntheticTemperatureResponseParameters:
@@ -106,6 +110,36 @@ class PhotosyntheticTemperatureResponseParameters:
                 f"ln(dHd/dHa - 1), which is undefined when dHd <= dHa. Increase dHd "
                 f"(a typical value is 10*dHa, or 200-600 kJ/mol) or omit dHd to use the default."
             )
+
+
+def _temperature_response(value_at_25c: float, dha: Optional[float] = None, topt: Optional[float] = None,
+                          dhd: Optional[float] = None) -> PhotosyntheticTemperatureResponseParameters:
+    """The temperature response each C++ overload of a Farquhar rate setter builds.
+
+    Mirrors the constructors of the C++ ``PhotosyntheticTemperatureResponseParameters``:
+
+    - ``(value)``: a constant, dHa = 0 (the response then returns ``value`` at every temperature);
+    - ``(value, dHa)``: Arrhenius, with dHd = 10*dHa (600 when dHa is not positive) and no optimum;
+    - ``(value, dHa, Topt)``: peaked at ``Topt`` in Celsius, dHd as above;
+    - ``(value, dHa, Topt, dHd)``: peaked, with the given dHd.
+
+    ``Topt`` is in Celsius and must lie in 0..100 C, as the C++ requires.
+    """
+    if dha is None:
+        if topt is not None or dhd is not None:
+            raise ValueError("topt and dhd need dha: give the activation energy dHa as well")
+        return PhotosyntheticTemperatureResponseParameters(value_at_25c, dHa=0.0, dHd=600.0, Topt=10000.0)
+    default_dhd = 10.0 * dha if dha > 0 else 600.0
+    if topt is None:
+        if dhd is not None:
+            raise ValueError("dhd needs topt: give the optimum temperature in Celsius as well")
+        return PhotosyntheticTemperatureResponseParameters(value_at_25c, dHa=dha, dHd=default_dhd, Topt=10000.0)
+    if not 0.0 <= topt <= 100.0:
+        raise ValueError(
+            f"Optimal temperature must be in Celsius, between 0 and 100 C; received topt = {topt}. "
+            f"A value above 100 is most likely in Kelvin: subtract 273.15.")
+    return PhotosyntheticTemperatureResponseParameters(
+        value_at_25c, dHa=dha, dHd=default_dhd if dhd is None else dhd, Topt=273.15 + topt)
 
 
 @dataclass
@@ -214,8 +248,13 @@ class FarquharModelCoefficients:
         alpha: Quantum efficiency of photosystem II (μmol electrons/μmol photons)
         Rd: Dark respiration rate (μmol/m²/s, -1 = uninitialized)
         O: Ambient oxygen concentration (mmol/mol)
-        TPU_flag: Enable triose phosphate utilization limitation (0/1)
-        
+        TPU_flag: Enable triose phosphate utilization limitation (0/1). Set it through
+            :meth:`setTPU`, which also gives the TPU rate; with the flag set and no rate given,
+            Helios uses its own default TPU of 2 umol/m²/s.
+
+    Rates set with one argument (``setVcmax(80)``) are constants, as in C++; give ``dha`` (and
+    ``topt`` in Celsius, and ``dhd``) for a temperature response.
+
     Temperature Response Parameters:
         c_*: Scaling factor for Arrhenius equation
         dH_*: Activation energy for temperature response
@@ -260,7 +299,8 @@ class FarquharModelCoefficients:
     _rd_temp_response: Optional[PhotosyntheticTemperatureResponseParameters] = field(default=None, init=False)
     _alpha_temp_response: Optional[PhotosyntheticTemperatureResponseParameters] = field(default=None, init=False)
     _theta_temp_response: Optional[PhotosyntheticTemperatureResponseParameters] = field(default=None, init=False)
-    
+    _tpu_temp_response: Optional[PhotosyntheticTemperatureResponseParameters] = field(default=None, init=False)
+
     def __post_init__(self):
         """Validate parameter values after initialization."""
         if self.O <= 0:
@@ -281,90 +321,50 @@ class FarquharModelCoefficients:
     def setVcmax(self, vcmax_at_25c: float, dha: Optional[float] = None, 
                  topt: Optional[float] = None, dhd: Optional[float] = None) -> None:
         """Set Vcmax with temperature response (mimics C++ overloads)."""
-        if dha is None:
-            # 1-parameter version
-            self._vcmax_temp_response = PhotosyntheticTemperatureResponseParameters(vcmax_at_25c)
-        elif topt is None:
-            # 2-parameter version
-            self._vcmax_temp_response = PhotosyntheticTemperatureResponseParameters(vcmax_at_25c, dha)
-        elif dhd is None:
-            # 3-parameter version
-            # C++ defaults dHd to 10*dHa for the 3-argument peaked form.
-            self._vcmax_temp_response = PhotosyntheticTemperatureResponseParameters(
-                vcmax_at_25c, dHa=dha, dHd=10.0 * dha, Topt=273.15 + topt)
-        else:
-            # 4-parameter version
-            self._vcmax_temp_response = PhotosyntheticTemperatureResponseParameters(
-                vcmax_at_25c, dHa=dha, dHd=dhd, Topt=273.15 + topt)
-        
+        self._vcmax_temp_response = _temperature_response(vcmax_at_25c, dha, topt, dhd)
         self.Vcmax = vcmax_at_25c
-    
+
     def setJmax(self, jmax_at_25c: float, dha: Optional[float] = None,
                 topt: Optional[float] = None, dhd: Optional[float] = None) -> None:
         """Set Jmax with temperature response (mimics C++ overloads)."""
-        if dha is None:
-            self._jmax_temp_response = PhotosyntheticTemperatureResponseParameters(jmax_at_25c)
-        elif topt is None:
-            self._jmax_temp_response = PhotosyntheticTemperatureResponseParameters(jmax_at_25c, dha)
-        elif dhd is None:
-            # C++ defaults dHd to 10*dHa for the 3-argument peaked form.
-            self._jmax_temp_response = PhotosyntheticTemperatureResponseParameters(
-                jmax_at_25c, dHa=dha, dHd=10.0 * dha, Topt=273.15 + topt)
-        else:
-            self._jmax_temp_response = PhotosyntheticTemperatureResponseParameters(
-                jmax_at_25c, dHa=dha, dHd=dhd, Topt=273.15 + topt)
-        
+        self._jmax_temp_response = _temperature_response(jmax_at_25c, dha, topt, dhd)
         self.Jmax = jmax_at_25c
-    
+
     def setRd(self, rd_at_25c: float, dha: Optional[float] = None,
               topt: Optional[float] = None, dhd: Optional[float] = None) -> None:
         """Set dark respiration with temperature response (mimics C++ overloads)."""
-        if dha is None:
-            self._rd_temp_response = PhotosyntheticTemperatureResponseParameters(rd_at_25c)
-        elif topt is None:
-            self._rd_temp_response = PhotosyntheticTemperatureResponseParameters(rd_at_25c, dha)
-        elif dhd is None:
-            # C++ defaults dHd to 10*dHa for the 3-argument peaked form.
-            self._rd_temp_response = PhotosyntheticTemperatureResponseParameters(
-                rd_at_25c, dHa=dha, dHd=10.0 * dha, Topt=273.15 + topt)
-        else:
-            self._rd_temp_response = PhotosyntheticTemperatureResponseParameters(
-                rd_at_25c, dHa=dha, dHd=dhd, Topt=273.15 + topt)
-        
+        self._rd_temp_response = _temperature_response(rd_at_25c, dha, topt, dhd)
         self.Rd = rd_at_25c
-    
+
     def setQuantumEfficiency_alpha(self, alpha_at_25c: float, dha: Optional[float] = None,
                                    topt: Optional[float] = None, dhd: Optional[float] = None) -> None:
-        """Set quantum efficiency with temperature response (mimics C++ overloads).""" 
-        if dha is None:
-            self._alpha_temp_response = PhotosyntheticTemperatureResponseParameters(alpha_at_25c)
-        elif topt is None:
-            self._alpha_temp_response = PhotosyntheticTemperatureResponseParameters(alpha_at_25c, dha)
-        elif dhd is None:
-            # C++ defaults dHd to 10*dHa for the 3-argument peaked form.
-            self._alpha_temp_response = PhotosyntheticTemperatureResponseParameters(
-                alpha_at_25c, dHa=dha, dHd=10.0 * dha, Topt=273.15 + topt)
-        else:
-            self._alpha_temp_response = PhotosyntheticTemperatureResponseParameters(
-                alpha_at_25c, dHa=dha, dHd=dhd, Topt=273.15 + topt)
-        
+        """Set quantum efficiency with temperature response (mimics C++ overloads)."""
+        self._alpha_temp_response = _temperature_response(alpha_at_25c, dha, topt, dhd)
         self.alpha = alpha_at_25c
-    
+
     def setLightResponseCurvature_theta(self, theta_at_25c: float, dha: Optional[float] = None,
                                         topt: Optional[float] = None, dhd: Optional[float] = None) -> None:
         """Set light response curvature with temperature response (mimics C++ overloads)."""
-        if dha is None:
-            self._theta_temp_response = PhotosyntheticTemperatureResponseParameters(theta_at_25c)
-        elif topt is None:
-            self._theta_temp_response = PhotosyntheticTemperatureResponseParameters(theta_at_25c, dha)
-        elif dhd is None:
-            # C++ defaults dHd to 10*dHa for the 3-argument peaked form.
-            self._theta_temp_response = PhotosyntheticTemperatureResponseParameters(
-                theta_at_25c, dHa=dha, dHd=10.0 * dha, Topt=273.15 + topt)
-        else:
-            self._theta_temp_response = PhotosyntheticTemperatureResponseParameters(
-                theta_at_25c, dHa=dha, dHd=dhd, Topt=273.15 + topt)
-    
+        self._theta_temp_response = _temperature_response(theta_at_25c, dha, topt, dhd)
+
+    def setTPU(self, tpu_at_25c: float, dha: Optional[float] = None,
+               topt: Optional[float] = None, dhd: Optional[float] = None) -> None:
+        """Limit photosynthesis by triose-phosphate utilization (mimics C++ overloads).
+
+        Sets the TPU rate (umol/m²/s at 25 C) and its temperature response, and turns the
+        limitation on (``TPU_flag = 1``), as every C++ ``setTPU`` overload does.
+
+        Args:
+            tpu_at_25c: TPU at 25 C (umol/m²/s); must be positive.
+            dha: Activation energy (kJ/mol). Omit for a constant TPU.
+            topt: Optimum temperature in Celsius (0-100). Omit for a monotonic Arrhenius response.
+            dhd: Deactivation energy (kJ/mol). Omit for the default 10*dha.
+        """
+        if not math.isfinite(tpu_at_25c) or tpu_at_25c <= 0:
+            raise ValueError(f"TPU at 25 C must be a positive number (umol/m²/s), got {tpu_at_25c}")
+        self._tpu_temp_response = _temperature_response(tpu_at_25c, dha, topt, dhd)
+        self.TPU_flag = 1
+
     def getVcmaxTempResponse(self) -> PhotosyntheticTemperatureResponseParameters:
         """Get Vcmax temperature response parameters."""
         if self._vcmax_temp_response is None:
@@ -394,7 +394,17 @@ class FarquharModelCoefficients:
         if self._theta_temp_response is None:
             return PhotosyntheticTemperatureResponseParameters(0.7)
         return self._theta_temp_response
-    
+
+    def getTPUTempResponse(self) -> PhotosyntheticTemperatureResponseParameters:
+        """Get the TPU temperature response parameters.
+
+        Before :meth:`setTPU` this is Helios's default, a constant 2 umol/m²/s, which applies only
+        if ``TPU_flag`` is set.
+        """
+        if self._tpu_temp_response is None:
+            return _temperature_response(_DEFAULT_TPU)
+        return self._tpu_temp_response
+
     def _temp_response_block(self, response: PhotosyntheticTemperatureResponseParameters,
                              fallback_value: float) -> List[float]:
         """Pack a temperature response into its 4-float (value, dHa, Topt_C, dHd) block.
@@ -418,8 +428,9 @@ class FarquharModelCoefficients:
         conductance gm temperature response: (gm_at_25C, dHa, Topt_C, dHd) using the
         -1 sentinel convention (dHa < 0 → constant, Topt_C < 0 → monotonic Arrhenius,
         dHd < 0 → default deactivation energy). Slots 22..37 carry the same 4-float block
-        for Vcmax, Jmax, Rd and alpha in that order, and slots 38..41 the same block for the
-        light response curvature theta.
+        for Vcmax, Jmax, Rd and alpha in that order, slots 38..41 the same block for the
+        light response curvature theta, and slots 42..45 the same block for TPU, which Helios
+        applies only when ``TPU_flag`` is set.
         """
         return [
             self.Vcmax, self.Jmax, self.alpha, self.Rd, self.O, float(self.TPU_flag),
@@ -437,7 +448,23 @@ class FarquharModelCoefficients:
             # Light response curvature theta temperature response (slots 38..41). Theta has no
             # legacy scalar slot, so this block is the only representation that crosses.
             *self._temp_response_block(self._theta_temp_response, 0.7),
+            # TPU temperature response (slots 42..45), applied by Helios only when TPU_flag is set.
+            *self._temp_response_block(self.getTPUTempResponse(), _DEFAULT_TPU),
         ]
+
+    @staticmethod
+    def _apply_block(setter, block: List[float]) -> None:
+        """Apply a (value, dHa, Topt_C, dHd) block through ``setter``, choosing the overload by
+        the -1 sentinels, as ``applyTempResponse`` does in the native wrapper."""
+        value, dha, topt, dhd = block
+        if dha < 0:
+            setter(value)
+        elif topt < 0:
+            setter(value, dha)
+        elif dhd < 0:
+            setter(value, dha, topt)
+        else:
+            setter(value, dha, topt, dhd)
 
     @classmethod
     def from_array(cls, coefficients: List[float]) -> 'FarquharModelCoefficients':
@@ -446,8 +473,10 @@ class FarquharModelCoefficients:
         Accepts the legacy 18-float layout (pre-1.3.72), the 22-float layout with mesophyll
         conductance gm in slots 18..21, and the 38-float layout (1.3.80+) that additionally
         carries the Vcmax/Jmax/Rd/alpha temperature responses in slots 22..37, and the
-        42-float layout that adds the light response curvature theta in slots 38..41. Shorter
-        arrays leave the corresponding responses unset, reproducing the earlier behaviour.
+        42-float layout that adds the light response curvature theta in slots 38..41, and the
+        46-float layout that adds the TPU temperature response in slots 42..45 (read only when
+        ``TPU_flag`` is set). Shorter arrays leave the corresponding responses unset, reproducing
+        the earlier behaviour.
         """
         if len(coefficients) < 18:
             raise ValueError("Need at least 18 coefficients for Farquhar model")
@@ -472,26 +501,13 @@ class FarquharModelCoefficients:
         if len(coefficients) >= 38:
             for offset, setter in ((22, instance.setVcmax), (26, instance.setJmax),
                                    (30, instance.setRd), (34, instance.setQuantumEfficiency_alpha)):
-                value, dha, topt, dhd = coefficients[offset:offset + 4]
-                if dha < 0:
-                    setter(value)
-                elif topt < 0:
-                    setter(value, dha)
-                elif dhd < 0:
-                    setter(value, dha, topt)
-                else:
-                    setter(value, dha, topt, dhd)
+                cls._apply_block(setter, coefficients[offset:offset + 4])
 
         if len(coefficients) >= 42:
-            value, dha, topt, dhd = coefficients[38:42]
-            if dha < 0:
-                instance.setLightResponseCurvature_theta(value)
-            elif topt < 0:
-                instance.setLightResponseCurvature_theta(value, dha)
-            elif dhd < 0:
-                instance.setLightResponseCurvature_theta(value, dha, topt)
-            else:
-                instance.setLightResponseCurvature_theta(value, dha, topt, dhd)
+            cls._apply_block(instance.setLightResponseCurvature_theta, coefficients[38:42])
+
+        if len(coefficients) >= 46 and instance.TPU_flag == 1:
+            cls._apply_block(instance.setTPU, coefficients[42:46])
 
         return instance
 

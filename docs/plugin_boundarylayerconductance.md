@@ -58,7 +58,7 @@ None.
 
 ## Introduction {#BLCIntro}
 
-The boundary-layer conductance to heat describes the rate of energy transfer across the primitive boundary-layer for a given driving temperature difference. Currently, four different boundary-layer conductance models are available as part of this plug-in.
+The boundary-layer conductance to heat describes the rate of energy transfer across the primitive boundary-layer for a given driving temperature difference. Currently, five different boundary-layer conductance models are available as part of this plug-in.
 
 ## BLConductanceModel Class Constructor {#BLCConstructor}
 
@@ -97,11 +97,11 @@ Inputs to the model are set by creating primitive variable data in the usual way
 
 ### Boundary-layer Conductance Models {#BLCModels}
 
-There are four different built-in models for the boundary-layer conductance. The boundary-layer conductance model is set using the \ref pyhelios.BoundaryLayerConductance.BoundaryLayerConductanceModel::setBoundaryLayerModel "setBoundaryLayerModel()" function, which takes as arguments the UUID(s) of primitives for which the model is to be set, and a string referencing the chosen model. Possible models are summarized in the table below and described in further detail below. If the \ref pyhelios.BoundaryLayerConductance.BoundaryLayerConductanceModel::setBoundaryLayerModel "setBoundaryLayerModel()" is called for some UUIDs but not others, the plug-in will assume the default model (Pohlhausen) for any primitives for which no model was explicitly set.
+There are five different built-in models for the boundary-layer conductance. The boundary-layer conductance model is set using the \ref pyhelios.BoundaryLayerConductance.BoundaryLayerConductanceModel::setBoundaryLayerModel "setBoundaryLayerModel()" function, which takes as arguments the UUID(s) of primitives for which the model is to be set, and a string referencing the chosen model. Possible models are summarized in the table below and described in further detail below. If the \ref pyhelios.BoundaryLayerConductance.BoundaryLayerConductanceModel::setBoundaryLayerModel "setBoundaryLayerModel()" is called for some UUIDs but not others, the plug-in will assume the default model (Pohlhausen) for any primitives for which no model was explicitly set.
 
 It is also important to note that, by default, the length scale used to calculate the boundary-layer conductance is taken to be the square root of the primitive surface area. If the size of the object is different from the size of the primitive, then it is important to manually set the length scale to be the size of the object, as this is the relevant scale for boundary-layer development. This is usually necesary when using the boundary-layer conductance model for a sphere, for example.
 
-The four available models are described in detail below:
+The five available models are described in detail below:
 
 <table>
 <tr><th>Model</th><th>string argument</th></tr>
@@ -109,6 +109,7 @@ The four available models are described in detail below:
 <tr><td>2. Inclined Plate</td><td>"InclinedPlate"</td></tr>
 <tr><td>3. Laminar Sphere</td><td>"Sphere"</td></tr>
 <tr><td>4. Ground Surface</td><td>"Ground"</td></tr>
+<tr><td>5. Inclined Elliptical Leaf, Mixed Free-Forced Convection, Per Face</td><td>"Graefe"</td></tr>
 </table>
 
 #### 1. The Pohlhausen Equation (Laminar Flat Plate, Forced Convection) {#BLC1}
@@ -162,6 +163,39 @@ Chen et al. (1986) mention that the equation for \f$\theta_L\leq 75^\circ\f$ is 
  \f$g_H = 0.166+0.5U,\f$
 
  where \f$U\f$ is the wind speed at a height above the soil surface where the effect of the soil surface roughness is minimal; typically 0.05 to 0.2 m.
+
+#### 5. Inclined Elliptical Leaf, Mixed Free-Forced Convection, Per Face {#BLC5}
+
+ This model is a C++ port of the general model of the <a href="https://github.com/Code4Plants/Leaf-Boundary-Layer">leaf-boundary-layer</a> package by Jan Graefe (Leibniz Institute of Vegetable and Ornamental Crops, v1.1.0, LGPL-2.1-or-later). Its free-convection core is the model of <a href="https://doi.org/10.1016/j.agrformet.2022.108884">Graefe, Grosch and Bitterlich (2022)</a> for inclined elliptical leaves, and the forced and mixed convection, laminar-turbulent transition, angle-of-attack and scalar-conductance extensions are those of the package. As its author requests, please cite both the paper and the package (Graefe, J., 2026, leaf-conductance: boundary-layer conductance of leaves under free, forced and mixed convection, version 1.1.0) when using this model. It gives the conductances of the upper and lower faces of a flat elliptical leaf of length \f$L\f$ and width \f$W\f$ (\f$L\geq W\f$) separately, for heat, water vapor and CO2. The upper face is the one facing up, which is the front face if the primitive normal points up.
+
+ <b>Free convection.</b> The flux-proportional Nusselt numbers (m<sup>-1</sup>) of the upper (U) and lower (L) face of a leaf warmer than the air are (Eq. 3 of Graefe et al. 2022)
+
+ \f$Nu_{i,U}=p_3L_i^{-1/4}\sin^{p_4}\theta\,Ra^{1/4},\quad Nu_{i,L}=p_3L_i^{-1/4}\sin^{1/4}\theta\,Ra^{1/4},\quad Nu_{h,U}=p_5L_h^{-1/4}\cos^{1/4}\theta\,Ra^{1/4},\quad Nu_{h,L}=p_6L_h^{-0.4}\cos^{0.2}\theta\,Ra^{0.2},\f$
+
+ \f$Nu_c=5.3\sin(0.0338\,L/W+0.607)/\sqrt{S},\qquad Nu_F=\left\{\left[Nu_i^{p_1}+Nu_h^{p_1}\right]^{p_2/p_1}+Nu_c^{p_2}\right\}^{1/p_2},\f$
+
+ where \f$\theta\f$ is the angle of the leaf normal from vertical, \f$S=\pi LW/4\f$ is the leaf area, \f$L_h=S/P\f$ is the characteristic length of a horizontal leaf with the perimeter \f$P\f$ implied by the dissection index of the ellipse, \f$L_i\f$ is the characteristic length of an inclined leaf, from the mean chord length along the direction of steepest ascent, \f$Ra=g|\Delta T|Pr/(T_a\nu^2)\f$ is a Rayleigh number without length scale, and \f$p_1\ldots p_6\f$ = 6, 1.42, 0.513, 0.4, 0.202, 0.492. For a leaf cooler than the air the upper and lower faces exchange expressions. Note that for a nearly horizontal leaf the fitted parameters give the stably stratified face (the lower face of a warm leaf) a larger conductance than the unstable face, unlike the classical correlations for large heated plates. The conduction limit \f$Nu_c\f$ makes small leaves exchange heat even in still air. On the unstable face, a turbulent free-convection contribution \f$0.14Ra^{1/3}\f$ is blended in as \f$(Nu_F^6+Nu_{turb}^6)^{1/6}\f$, which matters only for leaves of decimeter size and large temperature differences.
+
+ <b>Forced convection.</b> The forced convection of each face is the flat-plate average Nusselt number of <a href="https://doi.org/10.1115/1.4046795">Lienhard (2020)</a>, laminar \f$0.664Re^{1/2}Pr^{1/3}\f$ up to a transition onset \f$Re_l=3.63\times 10^5\,TI^{-1.25}\f$ (bounded to \f$[2\times10^3, 5\times10^5]\f$, with the turbulence intensity \f$TI\f$ in %), then transitional and turbulent. The Reynolds number is based on the streamline length: the horizontal wind is projected onto the leaf plane, and the length of the leaf along that direction is weighted as in Eq. 4 of Graefe et al. (2022). If the wind direction is not given, or the wind is normal to the leaf, the orientation-averaged chord length is used. A finite-plate enhancement (1.161) and factors for the windward face, \f$1+0.226\sin\beta\f$, and the leeward face, \f$w(1+0.574\sin 2\beta)+0.833(1-w)\f$ with \f$w=\exp[-(\beta/31.2^\circ)^2]\f$, account for the angle of attack \f$\beta\f$ of the wind on the leaf; these were fitted by the package author to 815 thin-plate and leaf measurements.
+
+ <b>Mixed convection and scalars.</b> Free and forced convection are combined on each face as \f$Nu=(Nu_{F,free}^3+Nu_{F,forced}^3)^{1/3}\f$, and the conductance to heat is \f$\kappa Nu\f$ with the thermal diffusivity \f$\kappa\f$ of air at the film temperature, converted to mol/m<sup>2</sup>-s with the molar density of air. The conductances to water vapor and CO2 are \f$g_s=g_H(D_s/\kappa)^k\f$, where \f$D_s\f$ is the molecular diffusivity and the exponent \f$k\f$ is weighted between the transport regimes (1 for conduction, 0.75 for laminar and 2/3 for turbulent free convection, 2/3 for laminar and 0.4 for turbulent forced convection).
+
+ <b>Leaf shape.</b> The length, width and long axis of the leaf are those of an equivalent ellipse of the primitive's parent object, which is taken to be the whole leaf: the ellipse has the aspect ratio of the object's principal second moments of area and the object's area. The same ellipse is available for any set of primitives from \ref pyhelios.BoundaryLayerConductance.BoundaryLayerConductanceModel::getLeafEllipse "getLeafEllipse()", for example to give a primitive that stands in for many leaves their dimensions. For a primitive without a parent object the primitive itself is used. The primitive data "leaf_length" and "leaf_width" override the size. The inclination and the angle of attack are those of the primitive's own normal, and the long axis is projected onto the primitive's plane. A primitive whose plane contains no part of the leaf's long axis, as can occur for strongly folded or rolled leaves, is an error, as are voxels.
+
+```python
+from pyhelios import Context, BoundaryLayerConductanceModel
+from pyhelios.types import *
+
+with Context() as context:
+    leaf_object = context.addTileObject(center=vec3(0, 0, 1), size=vec2(0.1, 0.04),
+                                        rotation=SphericalCoord(1, 0, 0), subdiv=int2(4, 4))
+    leaf = context.getObjectPrimitiveUUIDs(leaf_object)
+
+    with BoundaryLayerConductanceModel(context) as blc:
+        blc.setBoundaryLayerModel("Graefe")
+        ellipse = blc.getLeafEllipse(leaf)   # LeafEllipse(length, width, long_axis)
+        blc.run()
+```
 
 ### Setting the Boundary-layer Conductance Model To Be Used {#BLCSet}
 

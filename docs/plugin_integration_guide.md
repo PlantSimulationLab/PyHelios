@@ -2453,7 +2453,7 @@ The code reviewer should verify completion of all integration phases:
    - Asset copying implemented in build system
    - **Plugin added to plugin_asset_dirs in prepare_wheel.py for wheel distribution**
    - Assets available at expected locations
-   - Working directory handling if needed
+   - Every shipped asset opened through `helios::resolveFilePath()` (resolved via `HELIOS_BUILD`, never `os.chdir`)
 
 ✅ Phase 7: Testing Integration
    - Test file named to match plugin exactly
@@ -2510,7 +2510,7 @@ Based on previous integrations, watch for these frequent issues:
 - Missing errcheck callbacks causing cryptic ctypes errors
 - Incomplete parameter validation allowing invalid inputs
 - Memory management issues causing segmentation faults
-- Asset paths hardcoded instead of using proper working directories
+- Asset paths hardcoded relative to the working directory instead of resolved through `helios::resolveFilePath()`
 
 **Testing Issues**:
 - **🚨 CRITICAL**: Plugin tests skipping with "Plugin not available" (INTEGRATION FAILED)

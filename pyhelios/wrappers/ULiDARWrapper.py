@@ -35,6 +35,12 @@ LiDARTriangulationSinkCallback = ctypes.CFUNCTYPE(
     None, ctypes.c_uint, ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_int),
     ctypes.c_uint, ctypes.c_void_p)
 
+# Read callback of a streamed scan source (helios-core 1.3.100):
+# int(unsigned source, size_t first, size_t n, double* xyz, double* values, void* user_data); nonzero aborts.
+LiDARScanReturnReadCallback = ctypes.CFUNCTYPE(
+    ctypes.c_int, ctypes.c_uint, ctypes.c_size_t, ctypes.c_size_t,
+    ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_void_p)
+
 # Streaming sink fired after each chunk of a synthetic scan lands in the cloud (helios-core 1.3.86):
 # void(size_t first, size_t count, void* user_data).
 LiDARSyntheticScanHitSinkCallback = ctypes.CFUNCTYPE(
@@ -3221,3 +3227,388 @@ def setLiDARScanRecordPartialMisses(cloud_ptr, scanID: int, record_partial_misse
     _require_lidar_1392()
     helios_lib.setLiDARScanRecordPartialMisses(cloud_ptr, ctypes.c_uint(int(scanID)),
                                                bool(record_partial_misses))
+
+
+# helios-core 1.3.100 additions, probed separately for the same reason as the blocks above.
+# NOTE: every wrapper function below must guard with _require_lidar_13100(); guarding with an
+# older flag would skip the RuntimeError and call a symbol with no argtypes set.
+_LIDAR_13100_AVAILABLE = False
+try:
+    _P_cloud = ctypes.POINTER(ULiDARcloud)
+    _P_char_p = ctypes.POINTER(ctypes.c_char_p)
+
+    helios_lib.triangulateLiDARHitPointsStreamed.argtypes = [
+        _P_cloud, ctypes.c_uint, ctypes.POINTER(ctypes.c_size_t), _P_char_p, ctypes.POINTER(ctypes.c_uint),
+        LiDARScanReturnReadCallback, ctypes.c_void_p, ctypes.c_float, ctypes.c_float,
+        ctypes.c_char_p, ctypes.c_float, ctypes.c_char_p,
+    ]
+    helios_lib.triangulateLiDARHitPointsStreamed.restype = None
+    helios_lib.triangulateLiDARHitPointsStreamed.errcheck = _check_error
+
+    helios_lib.estimateLiDARTriangulationMemory.argtypes = [_P_cloud, ctypes.c_size_t, ctypes.c_bool]
+    helios_lib.estimateLiDARTriangulationMemory.restype = ctypes.c_size_t
+    helios_lib.estimateLiDARTriangulationMemory.errcheck = _check_error
+
+    helios_lib.setLiDARMaxTriangulationMemory.argtypes = [_P_cloud, ctypes.c_size_t]
+    helios_lib.setLiDARMaxTriangulationMemory.restype = None
+    helios_lib.setLiDARMaxTriangulationMemory.errcheck = _check_error
+
+    helios_lib.getLiDARMaxTriangulationMemory.argtypes = [_P_cloud]
+    helios_lib.getLiDARMaxTriangulationMemory.restype = ctypes.c_size_t
+    helios_lib.getLiDARMaxTriangulationMemory.errcheck = _check_error
+
+    helios_lib.gapfillLiDARMissesStreamed.argtypes = [
+        _P_cloud, ctypes.c_uint, ctypes.c_size_t, _P_char_p, ctypes.c_uint,
+        LiDARScanReturnReadCallback, ctypes.c_void_p, ctypes.c_bool, ctypes.c_bool,
+    ]
+    helios_lib.gapfillLiDARMissesStreamed.restype = ctypes.c_size_t
+    helios_lib.gapfillLiDARMissesStreamed.errcheck = _check_error
+
+    helios_lib.getLiDARVirtualMissCountScan.argtypes = [_P_cloud, ctypes.c_uint]
+    helios_lib.getLiDARVirtualMissCountScan.restype = ctypes.c_size_t
+    helios_lib.getLiDARVirtualMissCountScan.errcheck = _check_error
+
+    helios_lib.getLiDARVirtualMissesSizes.argtypes = [
+        _P_cloud, ctypes.c_uint, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    helios_lib.getLiDARVirtualMissesSizes.restype = None
+    helios_lib.getLiDARVirtualMissesSizes.errcheck = _check_error
+
+    helios_lib.getLiDARVirtualMisses.argtypes = [
+        _P_cloud, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
+    ]
+    helios_lib.getLiDARVirtualMisses.restype = None
+    helios_lib.getLiDARVirtualMisses.errcheck = _check_error
+
+    helios_lib.setLiDARVirtualMisses.argtypes = list(helios_lib.getLiDARVirtualMisses.argtypes)
+    helios_lib.setLiDARVirtualMisses.restype = None
+    helios_lib.setLiDARVirtualMisses.errcheck = _check_error
+
+    helios_lib.getLiDARVirtualMissRange.argtypes = [
+        _P_cloud, ctypes.c_uint, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_float),
+    ]
+    helios_lib.getLiDARVirtualMissRange.restype = None
+    helios_lib.getLiDARVirtualMissRange.errcheck = _check_error
+
+    helios_lib.enableLiDARLeafAreaChannels.argtypes = [_P_cloud, ctypes.c_char_p]
+    helios_lib.enableLiDARLeafAreaChannels.restype = None
+    helios_lib.enableLiDARLeafAreaChannels.errcheck = _check_error
+
+    helios_lib.disableLiDARLeafAreaChannels.argtypes = [_P_cloud]
+    helios_lib.disableLiDARLeafAreaChannels.restype = None
+    helios_lib.disableLiDARLeafAreaChannels.errcheck = _check_error
+
+    helios_lib.getLiDARLeafAreaChannelsEnabled.argtypes = [_P_cloud]
+    helios_lib.getLiDARLeafAreaChannelsEnabled.restype = ctypes.c_bool
+    helios_lib.getLiDARLeafAreaChannelsEnabled.errcheck = _check_error
+
+    for _name, _ctype in (("getLiDARLeafAreaChannelExtinction", ctypes.c_float),
+                          ("getLiDARLeafAreaChannelBeamCount", ctypes.c_int),
+                          ("getLiDARLeafAreaChannelMeanPathLength", ctypes.c_float)):
+        _f = getattr(helios_lib, _name)
+        _f.argtypes = [_P_cloud, ctypes.c_int, ctypes.POINTER(_ctype), ctypes.c_size_t]
+        _f.restype = None
+        _f.errcheck = _check_error
+    del _name, _ctype, _f
+
+    helios_lib.beginLiDARLeafArea.argtypes = [
+        _P_cloud, ctypes.c_int, ctypes.c_float, ctypes.POINTER(ctypes.c_float), ctypes.c_size_t,
+        ctypes.c_int, ctypes.c_float, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+    ]
+    helios_lib.beginLiDARLeafArea.restype = None
+    helios_lib.beginLiDARLeafArea.errcheck = _check_error
+
+    helios_lib.addLiDARLeafAreaChunk.argtypes = [
+        _P_cloud, ctypes.c_uint, ctypes.c_size_t, ctypes.POINTER(ctypes.c_double),
+        _P_char_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_double),
+    ]
+    helios_lib.addLiDARLeafAreaChunk.restype = None
+    helios_lib.addLiDARLeafAreaChunk.errcheck = _check_error
+
+    for _name in ("finishLiDARLeafArea", "cancelLiDARLeafArea"):
+        _f = getattr(helios_lib, _name)
+        _f.argtypes = [_P_cloud]
+        _f.restype = None
+        _f.errcheck = _check_error
+    del _name, _f
+
+    helios_lib.endLiDARLeafAreaScan.argtypes = [_P_cloud, ctypes.c_uint]
+    helios_lib.endLiDARLeafAreaScan.restype = None
+    helios_lib.endLiDARLeafAreaScan.errcheck = _check_error
+
+    _LIDAR_13100_AVAILABLE = True
+except AttributeError:
+    _LIDAR_13100_AVAILABLE = False
+
+
+def _require_lidar_13100() -> None:
+    """Raise if the native library predates the helios-core 1.3.100 LiDAR additions."""
+    if not _LIDAR_FUNCTIONS_AVAILABLE or not _LIDAR_13100_AVAILABLE:
+        raise RuntimeError(
+            "This LiDAR function is not available in the current native library. "
+            "It requires helios-core v1.3.100 or newer; rebuild with "
+            "'build_scripts/build_helios --clean'."
+        )
+
+
+def _label_array(labels):
+    """ctypes char* array for a list of labels, or None when it is empty."""
+    if not labels:
+        return None
+    return (ctypes.c_char_p * len(labels))(*[str(lbl).encode('utf-8') for lbl in labels])
+
+
+def triangulateLiDARHitPointsStreamed(cloud_ptr, counts: List[int], labels: List[List[str]], read_callback,
+                                      Lmax: float, max_aspect_ratio: float,
+                                      scalar_field: Optional[str] = None, threshold: float = 0.0,
+                                      comparator: Optional[str] = None) -> None:
+    """Triangulate scans read through `read_callback` (a LiDARScanReturnReadCallback), one source per scan.
+
+    The caller keeps `read_callback` alive for the duration of the call.
+    """
+    _require_lidar_13100()
+    n = len(counts)
+    if len(labels) != n:
+        raise ValueError("counts and labels must have one entry per source")
+    counts_arr = (ctypes.c_size_t * n)(*[int(c) for c in counts]) if n else None
+    label_counts = (ctypes.c_uint * n)(*[len(lbls) for lbls in labels]) if n else None
+    flat = [lbl for lbls in labels for lbl in lbls]
+    helios_lib.triangulateLiDARHitPointsStreamed(
+        cloud_ptr, ctypes.c_uint(n), counts_arr, _label_array(flat), label_counts,
+        read_callback, None, ctypes.c_float(float(Lmax)), ctypes.c_float(float(max_aspect_ratio)),
+        scalar_field.encode('utf-8') if scalar_field is not None else None,
+        ctypes.c_float(float(threshold)),
+        comparator.encode('utf-8') if comparator is not None else None)
+
+
+def estimateLiDARTriangulationMemory(cloud_ptr, point_count: int, triangles_held: bool) -> int:
+    """Approximate peak bytes of triangulating one scan of `point_count` triangulated returns."""
+    _require_lidar_13100()
+    return int(helios_lib.estimateLiDARTriangulationMemory(cloud_ptr, ctypes.c_size_t(int(point_count)),
+                                                           bool(triangles_held)))
+
+
+def setLiDARMaxTriangulationMemory(cloud_ptr, max_bytes: int) -> None:
+    """Limit the memory a triangulation may need (0 disables the check)."""
+    _require_lidar_13100()
+    helios_lib.setLiDARMaxTriangulationMemory(cloud_ptr, ctypes.c_size_t(int(max_bytes)))
+
+
+def getLiDARMaxTriangulationMemory(cloud_ptr) -> int:
+    """Current triangulation memory limit in bytes (0 if none)."""
+    _require_lidar_13100()
+    return int(helios_lib.getLiDARMaxTriangulationMemory(cloud_ptr))
+
+
+def gapfillLiDARMissesStreamed(cloud_ptr, scanID: int, count: int, labels: List[str], read_callback,
+                               gapfill_grid_only: bool, add_flags: bool) -> int:
+    """Gap-fill a scan read through `read_callback` (a LiDARScanReturnReadCallback); returns the miss count."""
+    _require_lidar_13100()
+    return int(helios_lib.gapfillLiDARMissesStreamed(
+        cloud_ptr, ctypes.c_uint(int(scanID)), ctypes.c_size_t(int(count)), _label_array(labels),
+        ctypes.c_uint(len(labels)), read_callback, None, bool(gapfill_grid_only), bool(add_flags)))
+
+
+def getLiDARVirtualMissCountScan(cloud_ptr, scanID: int) -> int:
+    """Number of virtualized gap-filled misses one scan holds."""
+    _require_lidar_13100()
+    return int(helios_lib.getLiDARVirtualMissCountScan(cloud_ptr, ctypes.c_uint(int(scanID))))
+
+
+def getLiDARVirtualMisses(cloud_ptr, scanID: int) -> dict:
+    """A scan's virtual-miss record as a dict of plain values (vacant as a uint64 numpy array)."""
+    import numpy as np
+    _require_lidar_13100()
+    nv, nz, na = ctypes.c_size_t(), ctypes.c_size_t(), ctypes.c_size_t()
+    helios_lib.getLiDARVirtualMissesSizes(cloud_ptr, ctypes.c_uint(int(scanID)),
+                                          ctypes.byref(nv), ctypes.byref(nz), ctypes.byref(na))
+    dims = (ctypes.c_uint * 2)()
+    scalars = (ctypes.c_double * 9)()
+    flags = (ctypes.c_int * 4)()
+    vectors = (ctypes.c_float * 12)()
+    vacant = np.zeros(nv.value, dtype=np.uint64)
+    zpr = np.zeros(nz.value, dtype=np.float64)
+    apr = np.zeros(na.value, dtype=np.float64)
+    helios_lib.getLiDARVirtualMisses(
+        cloud_ptr, ctypes.c_uint(int(scanID)), dims, scalars, flags, vectors,
+        vacant.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64)), nv,
+        zpr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), nz,
+        apr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), na)
+    return {
+        "Ntheta": int(dims[0]), "Nphi": int(dims[1]), "vacant": vacant,
+        "zenith_offset": scalars[0], "zenith_step": scalars[1], "azimuth_offset": scalars[2],
+        "azimuth_column_step": scalars[3], "azimuth_row_step": scalars[4],
+        "zenith_residual": scalars[5], "t0": scalars[6], "pulse_period": scalars[7],
+        "line_period": scalars[8],
+        "tilted_frame": bool(flags[0]), "add_flags": bool(flags[1]),
+        "has_timestamps": bool(flags[2]), "moving": bool(flags[3]),
+        "frame_x": tuple(vectors[0:3]), "frame_y": tuple(vectors[3:6]),
+        "frame_z": tuple(vectors[6:9]), "origin": tuple(vectors[9:12]),
+        "zenith_per_row": zpr, "azimuth_per_row": apr,
+    }
+
+
+def setLiDARVirtualMisses(cloud_ptr, scanID: int, record: dict) -> None:
+    """Attach a virtual-miss record (in the dict layout of getLiDARVirtualMisses) to a scan."""
+    import numpy as np
+    _require_lidar_13100()
+    dims = (ctypes.c_uint * 2)(int(record["Ntheta"]), int(record["Nphi"]))
+    scalars = (ctypes.c_double * 9)(*[float(record[k]) for k in (
+        "zenith_offset", "zenith_step", "azimuth_offset", "azimuth_column_step", "azimuth_row_step",
+        "zenith_residual", "t0", "pulse_period", "line_period")])
+    flags = (ctypes.c_int * 4)(*[1 if record[k] else 0 for k in (
+        "tilted_frame", "add_flags", "has_timestamps", "moving")])
+    vecs = []
+    for k in ("frame_x", "frame_y", "frame_z", "origin"):
+        v = [float(x) for x in record[k]]
+        if len(v) != 3:
+            raise ValueError(f"{k} must have 3 components")
+        vecs.extend(v)
+    vectors = (ctypes.c_float * 12)(*vecs)
+    vacant = np.ascontiguousarray(record["vacant"], dtype=np.uint64).ravel()
+    zpr = np.ascontiguousarray(record["zenith_per_row"], dtype=np.float64).ravel()
+    apr = np.ascontiguousarray(record["azimuth_per_row"], dtype=np.float64).ravel()
+    helios_lib.setLiDARVirtualMisses(
+        cloud_ptr, ctypes.c_uint(int(scanID)), dims, scalars, flags, vectors,
+        vacant.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64)), ctypes.c_size_t(vacant.size),
+        zpr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), ctypes.c_size_t(zpr.size),
+        apr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), ctypes.c_size_t(apr.size))
+
+
+def getLiDARVirtualMissRange(cloud_ptr, scanID: int, first: int, count: int):
+    """(xyz (count,3) f32, timestamp (count,) f64, row (count,) i32, column (count,) i32, origin (count,3) f32)."""
+    import numpy as np
+    _require_lidar_13100()
+    xyz = np.zeros((count, 3), dtype=np.float32)
+    origin = np.zeros((count, 3), dtype=np.float32)
+    timestamp = np.zeros(count, dtype=np.float64)
+    row = np.zeros(count, dtype=np.int32)
+    column = np.zeros(count, dtype=np.int32)
+    helios_lib.getLiDARVirtualMissRange(
+        cloud_ptr, ctypes.c_uint(int(scanID)), ctypes.c_uint64(int(first)), ctypes.c_uint64(int(count)),
+        xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        timestamp.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        row.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+        column.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+        origin.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))
+    return xyz, timestamp, row, column, origin
+
+
+def enableLiDARLeafAreaChannels(cloud_ptr, subset_label: str) -> None:
+    """Gather the leaf-area channels during every following inversion."""
+    _require_lidar_13100()
+    helios_lib.enableLiDARLeafAreaChannels(cloud_ptr, subset_label.encode('utf-8'))
+
+
+def disableLiDARLeafAreaChannels(cloud_ptr) -> None:
+    """Stop gathering the leaf-area channels and discard their results."""
+    _require_lidar_13100()
+    helios_lib.disableLiDARLeafAreaChannels(cloud_ptr)
+
+
+def getLiDARLeafAreaChannelsEnabled(cloud_ptr) -> bool:
+    """Whether the leaf-area channels are enabled."""
+    _require_lidar_13100()
+    return bool(helios_lib.getLiDARLeafAreaChannelsEnabled(cloud_ptr))
+
+
+def _get_leaf_area_channel(func, cloud_ptr, channel: int, n: int, dtype, ctype):
+    import numpy as np
+    _require_lidar_13100()
+    out = np.zeros(n, dtype=dtype)
+    func(cloud_ptr, ctypes.c_int(int(channel)), out.ctypes.data_as(ctypes.POINTER(ctype)), ctypes.c_size_t(n))
+    return out
+
+
+def getLiDARLeafAreaChannelExtinction(cloud_ptr, channel: int, n: int):
+    """Per-cell extinction coefficient (float32 array of length n = grid cell count) for one channel."""
+    import numpy as np
+    _require_lidar_13100()
+    return _get_leaf_area_channel(helios_lib.getLiDARLeafAreaChannelExtinction, cloud_ptr, channel, n,
+                                  np.float32, ctypes.c_float)
+
+
+def getLiDARLeafAreaChannelBeamCount(cloud_ptr, channel: int, n: int):
+    """Per-cell beam count (int32 array of length n = grid cell count) for one channel."""
+    import numpy as np
+    _require_lidar_13100()
+    return _get_leaf_area_channel(helios_lib.getLiDARLeafAreaChannelBeamCount, cloud_ptr, channel, n,
+                                  np.int32, ctypes.c_int)
+
+
+def getLiDARLeafAreaChannelMeanPathLength(cloud_ptr, channel: int, n: int):
+    """Per-cell mean path length (float32 array of length n = grid cell count) for one channel."""
+    import numpy as np
+    _require_lidar_13100()
+    return _get_leaf_area_channel(helios_lib.getLiDARLeafAreaChannelMeanPathLength, cloud_ptr, channel, n,
+                                  np.float32, ctypes.c_float)
+
+
+def beginLiDARLeafArea(cloud_ptr, gtheta_mode: int, Gtheta: float, Gtheta_per_cell: Optional[List[float]],
+                       min_voxel_hits: int, element_width: float, ijk_min=None, ijk_max=None) -> None:
+    """Begin a chunked leaf-area inversion (mode 0: triangulation G, 1: one G, 2: per-cell G)."""
+    _require_lidar_13100()
+    per_cell = None
+    n_cells = 0
+    if Gtheta_per_cell is not None:
+        n_cells = len(Gtheta_per_cell)
+        per_cell = (ctypes.c_float * n_cells)(*[float(g) for g in Gtheta_per_cell])
+    lo = _ijk_array(ijk_min, 'ijk_min') if ijk_min is not None else None
+    hi = _ijk_array(ijk_max, 'ijk_max') if ijk_max is not None else None
+    helios_lib.beginLiDARLeafArea(
+        cloud_ptr, ctypes.c_int(int(gtheta_mode)), ctypes.c_float(float(Gtheta)), per_cell,
+        ctypes.c_size_t(n_cells), ctypes.c_int(int(min_voxel_hits)), ctypes.c_float(float(element_width)),
+        lo, hi)
+
+
+def addLiDARLeafAreaChunk(cloud_ptr, scanID: int, xyz, labels: Optional[List[str]], values) -> None:
+    """Add one chunk of a scan's returns to the chunked inversion.
+
+    xyz is (n, 3) float64; values is (n, len(labels)) float64 with NaN marking an absent value.
+    """
+    import numpy as np
+    _require_lidar_13100()
+    xyz = np.ascontiguousarray(xyz, dtype=np.float64)
+    if xyz.ndim != 2 or xyz.shape[1] != 3:
+        raise ValueError("xyz must have shape (N, 3)")
+    n = xyz.shape[0]
+    labels = list(labels or [])
+    values_ptr = None
+    if labels:
+        if values is None:
+            raise ValueError("values is required when labels are supplied")
+        values = np.ascontiguousarray(values, dtype=np.float64)
+        if values.ndim != 2 or values.shape != (n, len(labels)):
+            raise ValueError(f"values must have shape (N, len(labels)) == ({n}, {len(labels)})")
+        values_ptr = values.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+    elif values is not None and np.size(values) > 0:
+        raise ValueError("values were supplied without labels")
+    helios_lib.addLiDARLeafAreaChunk(
+        cloud_ptr, ctypes.c_uint(int(scanID)), ctypes.c_size_t(n),
+        xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        _label_array(labels), ctypes.c_uint(len(labels)), values_ptr)
+
+
+def endLiDARLeafAreaScan(cloud_ptr, scanID: int) -> None:
+    """Close a scan of the chunked leaf-area inversion."""
+    _require_lidar_13100()
+    helios_lib.endLiDARLeafAreaScan(cloud_ptr, ctypes.c_uint(int(scanID)))
+
+
+def finishLiDARLeafArea(cloud_ptr) -> None:
+    """Finish the chunked leaf-area inversion and store its results."""
+    _require_lidar_13100()
+    helios_lib.finishLiDARLeafArea(cloud_ptr)
+
+
+def cancelLiDARLeafArea(cloud_ptr) -> None:
+    """Abandon the chunked leaf-area inversion in progress, if any."""
+    _require_lidar_13100()
+    helios_lib.cancelLiDARLeafArea(cloud_ptr)

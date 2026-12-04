@@ -1,5 +1,77 @@
 # Changelog
 
+# [v0.1.44] 2026-12-04
+
+- Updated helios-core to v1.3.100
+
+## SimpleCanopy
+- Added the `simplecanopy` plug-in as `SimpleCanopyModel`, which computes per-plant absorbed direct and diffuse radiation and sunlit/shaded leaf fractions from envelopes fit to each plant's crown
+- Added crown envelope fitting for every plant of a `PlantArchitecture` (`fitCrownEnvelopes()`) or from primitive UUIDs (`fitCrownEnvelopeFromUUIDs()`)
+- Added shared envelopes for groups of plants whose foliage intermingles (`fitGroupEnvelopes()`, `fitGroupEnvelopeFromUUIDs()`)
+- Added moment-matched envelope sizing as an alternative to percentile trimming (`setEnvelopeSizing()`)
+- Added `setCrownEnvelope()`, which injects an envelope with a given leaf-angle distribution instead of fitting one
+- Added canopy-wide sampling with shading between crowns (`setSamplingMode()`)
+- Added periodic lateral boundaries for row crops (`setLateralBC()`, `setCanopyFootprint()`)
+- Added leaf scattering and soil reflection, set per band with `setBand()`
+- Added uneven terrain that shades crowns and reflects radiation (`setTerrain()`)
+- Added sunlit and shaded proxy leaves (`createProxyLeaves()`), so the leaf-level plug-ins can be run on two primitives per plant
+- Added `runLongwave()`, which writes absorbed longwave radiation to the proxy leaves
+- Added `getPlantLeafExchange()`, which scales the proxy leaves' photosynthesis, transpiration and temperature up to a plant
+- Added fruit probes placed from plant geometry, at given positions or from a fruit distribution (`addFruitProbesFromPlant()`, `addFruitProbes()`, `addFruitProbesFromDistribution()`)
+- Added fruit temperature results (`getFruitProbeStates()`, `getPlantFruitTemperature()`, `getFruitFractionAbove()`)
+
+## Context
+- `loadOBJ()` now reads the "Ks", "Ns" and "illum" lines of a .mtl file as a specular surface layer, so models exported from Blender reflect specularly in radiation simulations; a malformed line now raises an error
+- `writeOBJ()` now writes "Ks" and "Ns" only for materials with a specular layer, instead of "Ks 0.0 0.0 0.0" for every material
+- Added `include_normals` and `crease_angle_degrees` to `packGPUBuffers()`, which append the per-vertex normals the Visualizer shades with to the buffer
+- Added `include_material_params` to `packGPUBuffers()`, which appends each group's per-material lighting parameters to the buffer
+
+## Visualizer
+- **Breaking change:** `setPhongMaterial()` and `getPhongMaterial()` now take and return `(ambient, diffuse, specular_roughness, specular_n)` for the new GGX highlight, instead of the Blinn-Phong `specular` and `shininess`
+- Per-material highlights are now set with the material data "specular_roughness" and "specular_n"; "phong_specular" and "phong_shininess" raise an error when the geometry is built
+
+## LiDAR
+- Added `gapfillMissesStreamed()` and `triangulateHitPointsStreamed()`, which read a scan's returns through a `ScanReturnSource` callback instead of storing them in the cloud
+- Added a chunked leaf-area inversion (`beginLeafArea()`, `addLeafAreaChunk()`, `endLeafAreaScan()`, `finishLeafArea()`, `cancelLeafArea()`) that gives the results of `calculateLeafArea()` without storing the returns
+- Added `getVirtualMisses()` and `setVirtualMisses()`, which save and restore a scan's gap-filled misses as a compact `VirtualMissData` record
+- Added `getVirtualMissRange()`, returning the positions, times, raster cells and origins of a range of a scan's gap-filled misses
+- `getVirtualMissCount()` now also takes a scan ID
+- Added `enableLeafAreaChannels()` and the `getLeafAreaChannel*()` readers, which gather first-return and subset inversions in the same pass as the leaf-area inversion
+- Added `setMaxTriangulationMemory()`, `getMaxTriangulationMemory()` and `estimateTriangulationMemory()`
+- Triangulation now raises an error before it would exceed the memory limit, instead of exhausting the machine's memory
+- `calculateLeafArea()` now reads dense voxels at their Beer's-law value instead of a linear approximation that read them low
+- `calculateLeafArea()` now subtracts the finite-sample bias of the Beer's-law inversion, so leaf area results change slightly
+- Fixed `gapfillMisses()` and `calculateLeafArea()` rejecting real multi-return scans with exact per-pulse timestamps as if their timestamps had been rounded
+- Fixed `calculateLeafArea()` reading too little leaf area in voxels entered by more than 16.8 million beams of one scan
+- Fixed `triangulateHitPoints()` building a wrong mesh for multi-return data with returns in exactly the same direction
+- Fixed `triangulateHitPoints()` leaving a scan out of the triangulation, with no error, when one of its returns lay at the scan origin
+
+## EnergyBalance
+- Added `setCanopyAirspaceGroundHeight()`, giving the ground height for the canopy airspace model when there are no ground primitives
+- The canopy airspace model now reads primitive data "represented_leaf_area", so a primitive can stand in for many leaves
+- Fixed the canopy airspace model measuring within-canopy wind speed and layer heights from the lowest leaf instead of the ground, which under-predicted boundary-layer conductance for tree canopies
+
+## BoundaryLayerConductance
+- Added `getLeafEllipse()`, returning the equivalent leaf ellipse the "Graefe" model takes for a set of primitives
+- Fixed `setBoundaryLayerModel()` rejecting the "Graefe" model
+
+## PlantArchitecture
+- Added `ShootParameters.terminal_inflorescence_follows_phenology`, which lets a grass's terminal inflorescence wait for the phenological thresholds instead of appearing with the last phytomer
+- Fixed `inflorescence_maturity_period` having no effect on axillary floral buds
+- Fixed the "apple", "pistachio" and "walnut" trunks bending over when built tall
+- Fixed flowers and fruit running past the base of their peduncle for shoot types with many flowers per peduncle, such as the "pistachio" model
+
+## Photosynthesis
+- Added `FarquharModelCoefficients.setTPU()` and `getTPUTempResponse()`, which set and read the TPU rate and its temperature response and turn the TPU limitation on
+- The Farquhar coefficient array now carries TPU, so a library species read with `getSpeciesCoefficients()` or `getFarquharModelCoefficients()` and written back keeps its TPU instead of falling to the default of 2 umol/m²/s
+- Fixed the one-argument `FarquharModelCoefficients` setters (`setVcmax()`, `setJmax()`, `setRd()`, `setQuantumEfficiency_alpha()`, `setLightResponseCurvature_theta()`) giving the rate an Arrhenius response with dHa = 60 kJ/mol instead of a constant
+- The two- and three-argument `FarquharModelCoefficients` setters now report dHd = 10·dHa, the deactivation energy Helios uses for them
+- `FarquharModelCoefficients` setters now raise an error for an optimum temperature outside 0-100 °C, or for `dhd` given without `topt`, instead of passing it on or ignoring it
+
+## RadiationModel
+- Fixed the Vulkan backend returning wrong results, or crashing, on GPUs without float atomic add, such as Intel integrated graphics on Windows
+- The Vulkan backend now raises an error naming the device when it supports too few descriptor sets, instead of crashing
+
 # [v0.1.43] 2026-11-26
 
 - Updated helios-core to v1.3.99
