@@ -177,10 +177,17 @@ def add_harvester_geometry(scene, harvester: ThreeLevelHarvester, cup: VacuumCup
 
 
 def servos(harvester: ThreeLevelHarvester) -> list:
-    """(joint, stiffness, damping, force limit, armature) for every driven joint, in the order of the actions' joints"""
+    """
+    (joint, stiffness, damping, force limit, armature) for every driven joint, in the order of the actions' joints. A joint velocity
+    action keeps a servo's target at most its lead ahead of the joint, so its top speed is stiffness * lead / damping: an arm joint's
+    damping is lowered where needed for that to be 1.25 times the arm's max_speed
+    """
     out = [("platform_y",) + SERVOS["platform"]]
     for arm in ARMS:
-        out += [(f"{arm}_{axis}",) + SERVOS[axis] for axis in "zyx"]
+        for axis in "zyx":
+            stiffness, damping, force, armature = SERVOS[axis]
+            lead = harvester.max_extension_lead if axis == "x" else harvester.max_lead
+            out.append((f"{arm}_{axis}", stiffness, min(damping, stiffness * lead / (1.25 * harvester.max_speed)), force, armature))
     return out
 
 

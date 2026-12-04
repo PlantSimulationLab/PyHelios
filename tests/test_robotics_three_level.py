@@ -38,10 +38,12 @@ class TestHarvester:
         on that lead balances its damping, is stiffness * lead / damping: an extension servo damped too hard capped the arms' extension at
         0.25 m/s against their 0.4 m/s, adding about 1.5 s to every pick
         """
-        h = ThreeLevelHarvester()
-        for joint, stiffness, damping, force, armature in servos(h)[1:]:
-            lead = h.max_extension_lead if joint.endswith("_x") else h.max_lead
-            assert stiffness * lead / damping >= 1.25 * h.max_speed, joint
+        for h in (ThreeLevelHarvester(), ThreeLevelHarvester(max_speed=0.6), ThreeLevelHarvester(max_speed=1.0)):
+            for joint, stiffness, damping, force, armature in servos(h)[1:]:
+                lead = h.max_extension_lead if joint.endswith("_x") else h.max_lead
+                assert stiffness * lead / damping >= 1.25 * h.max_speed - 1e-9, (h.max_speed, joint)
+        # The default arms keep the servos' own damping, which already reaches their speed
+        assert [s[2] for s in servos(ThreeLevelHarvester())] == [tl.SERVOS["platform"][1]] + [tl.SERVOS[axis][1] for _ in ARMS for axis in "zyx"]
 
     def test_model_joints_ranges_tendons_and_trays(self):
         h = ThreeLevelHarvester()
