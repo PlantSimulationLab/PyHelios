@@ -7,98 +7,14 @@ time-dependent solar functions for atmospheric physics and plant modeling.
 """
 
 import logging
-from contextlib import contextmanager
-from pathlib import Path
 from typing import List, Tuple, Optional, Union
 from .wrappers import USolarPositionWrapper as solar_wrapper
 from .Context import Context, check_context_alive
 from .plugins.registry import get_plugin_registry
 from .exceptions import HeliosError
-from .assets import get_asset_manager
-from .assets.working_directory import build_working_directory
 from .wrappers.DataTypes import Time, Date, vec3, SphericalCoord
 
 logger = logging.getLogger(__name__)
-
-
-# Runtime data files that the SolarPosition C++ code opens by relative path, given relative to the
-# plugin's asset directory ("plugins/solarposition" under the build directory).
-_PRAGUE_DATASET = 'lib/prague_sky_model/PragueSkyModelReduced.dat'
-_OZONE_CLIMATOLOGY = 'ozone_climatology/sbuv_total_ozone_climatology.txt'
-_EXTRATERRESTRIAL_SPECTRUM = 'ssolar_goa/wehrli85.txt'
-_ATMOSPHERE_LUT = 'atmosphere_lut/atmosphere_lut.bin'
-_THERMAL_ATMOSPHERE_LUT = 'thermal_atmosphere_lut/thermal_atmosphere_lut.bin'
-
-# Files read by the spectral solar irradiance and sensor atmosphere models
-_SPECTRAL_MODEL_ASSETS = (_OZONE_CLIMATOLOGY, _EXTRATERRESTRIAL_SPECTRUM, _ATMOSPHERE_LUT)
-# Files read by the thermal sensor atmosphere model
-_THERMAL_MODEL_ASSETS = (_OZONE_CLIMATOLOGY, _THERMAL_ATMOSPHERE_LUT)
-
-
-@contextmanager
-def _solarposition_working_directory(required_assets: Tuple[str, ...] = (_PRAGUE_DATASET,)):
-    """
-    Context manager that temporarily changes working directory to where SolarPosition assets are located.
-
-    SolarPosition C++ code opens its data files (the Prague sky model dataset, the ozone climatology,
-    the extraterrestrial solar spectrum and the atmospheric look-up tables) through hardcoded relative
-    paths such as "plugins/solarposition/lib/prague_sky_model/PragueSkyModelReduced.dat", so they are
-    only resolvable when the process is running from the build directory. This manager temporarily
-    changes to the build directory where the files actually live.
-
-    Args:
-        required_assets: Paths, relative to the "plugins/solarposition" asset directory, of the data
-                         files the enclosed call reads.
-
-    Raises:
-        RuntimeError: If the build directory or a required data file is not found, indicating a
-                      build system error.
-    """
-    asset_manager = get_asset_manager()
-    working_dir = asset_manager._get_helios_build_path()
-
-    if working_dir and working_dir.exists():
-        solarposition_assets = working_dir / 'plugins' / 'solarposition'
-    else:
-        # For wheel installations, check packaged assets
-        current_dir = Path(__file__).parent
-        packaged_build = current_dir / 'assets' / 'build'
-
-        if packaged_build.exists():
-            working_dir = packaged_build
-            solarposition_assets = working_dir / 'plugins' / 'solarposition'
-        else:
-            # Fallback to development paths
-            repo_root = current_dir.parent
-            build_lib_dir = repo_root / 'pyhelios_build' / 'build' / 'lib'
-            working_dir = build_lib_dir.parent
-            solarposition_assets = working_dir / 'plugins' / 'solarposition'
-
-            if not build_lib_dir.exists():
-                raise RuntimeError(
-                    f"PyHelios build directory not found at {build_lib_dir}. "
-                    f"Run: build_scripts/build_helios --clean"
-                )
-
-    for asset in required_assets:
-        asset_path = solarposition_assets / asset
-        if not asset_path.exists():
-            if asset == _PRAGUE_DATASET:
-                raise RuntimeError(
-                    f"Prague sky model dataset not found at {asset_path}. "
-                    f"This indicates a build system error. The build script should copy the "
-                    f"~26 MB dataset to this location. "
-                    f"Rebuild with: build_scripts/build_helios --clean"
-                )
-            raise RuntimeError(
-                f"SolarPosition data file not found at {asset_path}. "
-                f"This indicates a build system error. The build script should copy the "
-                f"solarposition plugin assets to this location. "
-                f"Rebuild with: build_scripts/build_helios --clean"
-            )
-
-    with build_working_directory(working_dir):
-        yield working_dir
 
 
 def _validate_sensor_arguments(label, direction_to_sensor) -> None:
@@ -544,8 +460,7 @@ class SolarPosition:
             # Legacy API: All parameters provided
             self._check_context_alive()
             try:
-                with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                    return solar_wrapper.getSolarFlux(self._solar_pos, pressure_Pa, temperature_K, humidity_rel, turbidity)
+                return solar_wrapper.getSolarFlux(self._solar_pos, pressure_Pa, temperature_K, humidity_rel, turbidity)
             except Exception as e:
                 raise SolarPositionError(f"Failed to calculate solar flux: {e}")
 
@@ -553,8 +468,7 @@ class SolarPosition:
             # Modern API: No parameters, use atmospheric conditions from Context
             self._check_context_alive()
             try:
-                with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                    return solar_wrapper.getSolarFluxFromState(self._solar_pos)
+                return solar_wrapper.getSolarFluxFromState(self._solar_pos)
             except Exception as e:
                 raise SolarPositionError(
                     f"Failed to calculate solar flux from atmospheric state: {e}\n"
@@ -603,15 +517,13 @@ class SolarPosition:
         if all(params_provided):
             self._check_context_alive()
             try:
-                with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                    return solar_wrapper.getSolarFluxPAR(self._solar_pos, pressure_Pa, temperature_K, humidity_rel, turbidity)
+                return solar_wrapper.getSolarFluxPAR(self._solar_pos, pressure_Pa, temperature_K, humidity_rel, turbidity)
             except Exception as e:
                 raise SolarPositionError(f"Failed to calculate PAR flux: {e}")
         elif not any(params_provided):
             self._check_context_alive()
             try:
-                with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                    return solar_wrapper.getSolarFluxPARFromState(self._solar_pos)
+                return solar_wrapper.getSolarFluxPARFromState(self._solar_pos)
             except Exception as e:
                 raise SolarPositionError(
                     f"Failed to calculate PAR flux from atmospheric state: {e}\n"
@@ -653,15 +565,13 @@ class SolarPosition:
         if all(params_provided):
             self._check_context_alive()
             try:
-                with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                    return solar_wrapper.getSolarFluxNIR(self._solar_pos, pressure_Pa, temperature_K, humidity_rel, turbidity)
+                return solar_wrapper.getSolarFluxNIR(self._solar_pos, pressure_Pa, temperature_K, humidity_rel, turbidity)
             except Exception as e:
                 raise SolarPositionError(f"Failed to calculate NIR flux: {e}")
         elif not any(params_provided):
             self._check_context_alive()
             try:
-                with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                    return solar_wrapper.getSolarFluxNIRFromState(self._solar_pos)
+                return solar_wrapper.getSolarFluxNIRFromState(self._solar_pos)
             except Exception as e:
                 raise SolarPositionError(
                     f"Failed to calculate NIR flux from atmospheric state: {e}\n"
@@ -703,15 +613,13 @@ class SolarPosition:
         if all(params_provided):
             self._check_context_alive()
             try:
-                with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                    return solar_wrapper.getDiffuseFraction(self._solar_pos, pressure_Pa, temperature_K, humidity_rel, turbidity)
+                return solar_wrapper.getDiffuseFraction(self._solar_pos, pressure_Pa, temperature_K, humidity_rel, turbidity)
             except Exception as e:
                 raise SolarPositionError(f"Failed to calculate diffuse fraction: {e}")
         elif not any(params_provided):
             self._check_context_alive()
             try:
-                with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                    return solar_wrapper.getDiffuseFractionFromState(self._solar_pos)
+                return solar_wrapper.getDiffuseFractionFromState(self._solar_pos)
             except Exception as e:
                 raise SolarPositionError(
                     f"Failed to calculate diffuse fraction from atmospheric state: {e}\n"
@@ -748,8 +656,7 @@ class SolarPosition:
         """
         self._check_context_alive()
         try:
-            with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                return solar_wrapper.getDirectDiffuseFluxFromState(self._solar_pos, "getDirectSolarFlux")
+            return solar_wrapper.getDirectDiffuseFluxFromState(self._solar_pos, "getDirectSolarFlux")
         except NotImplementedError:
             raise
         except Exception as e:
@@ -773,8 +680,7 @@ class SolarPosition:
         """
         self._check_context_alive()
         try:
-            with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                return solar_wrapper.getDirectDiffuseFluxFromState(self._solar_pos, "getDirectSolarFluxPAR")
+            return solar_wrapper.getDirectDiffuseFluxFromState(self._solar_pos, "getDirectSolarFluxPAR")
         except NotImplementedError:
             raise
         except Exception as e:
@@ -798,8 +704,7 @@ class SolarPosition:
         """
         self._check_context_alive()
         try:
-            with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                return solar_wrapper.getDirectDiffuseFluxFromState(self._solar_pos, "getDirectSolarFluxNIR")
+            return solar_wrapper.getDirectDiffuseFluxFromState(self._solar_pos, "getDirectSolarFluxNIR")
         except NotImplementedError:
             raise
         except Exception as e:
@@ -827,8 +732,7 @@ class SolarPosition:
         """
         self._check_context_alive()
         try:
-            with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                return solar_wrapper.getDirectDiffuseFluxFromState(self._solar_pos, "getDiffuseSolarFlux")
+            return solar_wrapper.getDirectDiffuseFluxFromState(self._solar_pos, "getDiffuseSolarFlux")
         except NotImplementedError:
             raise
         except Exception as e:
@@ -852,8 +756,7 @@ class SolarPosition:
         """
         self._check_context_alive()
         try:
-            with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                return solar_wrapper.getDirectDiffuseFluxFromState(self._solar_pos, "getDiffuseSolarFluxPAR")
+            return solar_wrapper.getDirectDiffuseFluxFromState(self._solar_pos, "getDiffuseSolarFluxPAR")
         except NotImplementedError:
             raise
         except Exception as e:
@@ -877,8 +780,7 @@ class SolarPosition:
         """
         self._check_context_alive()
         try:
-            with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                return solar_wrapper.getDirectDiffuseFluxFromState(self._solar_pos, "getDiffuseSolarFluxNIR")
+            return solar_wrapper.getDirectDiffuseFluxFromState(self._solar_pos, "getDiffuseSolarFluxNIR")
         except NotImplementedError:
             raise
         except Exception as e:
@@ -1041,8 +943,7 @@ class SolarPosition:
         
         self._check_context_alive()
         try:
-            with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                return solar_wrapper.calibrateTurbidityFromTimeseries(self._solar_pos, timeseries_label)
+            return solar_wrapper.calibrateTurbidityFromTimeseries(self._solar_pos, timeseries_label)
         except Exception as e:
             raise SolarPositionError(f"Failed to calibrate turbidity: {e}")
     
@@ -1111,8 +1012,7 @@ class SolarPosition:
         """
         self._check_context_alive()
         try:
-            with _solarposition_working_directory():
-                solar_wrapper.enablePragueSkyModel(self._solar_pos)
+            solar_wrapper.enablePragueSkyModel(self._solar_pos)
         except Exception as e:
             raise SolarPositionError(f"Failed to enable Prague Sky Model: {e}")
 
@@ -1167,8 +1067,7 @@ class SolarPosition:
         """
         self._check_context_alive()
         try:
-            with _solarposition_working_directory():
-                solar_wrapper.updatePragueSkyModel(self._solar_pos, ground_albedo)
+            solar_wrapper.updatePragueSkyModel(self._solar_pos, ground_albedo)
         except Exception as e:
             raise SolarPositionError(f"Failed to update Prague Sky Model: {e}")
 
@@ -1256,8 +1155,7 @@ class SolarPosition:
 
         self._check_context_alive()
         try:
-            with _solarposition_working_directory(_SPECTRAL_MODEL_ASSETS):
-                solar_wrapper.calculateDirectSolarSpectrum(self._solar_pos, label, resolution_nm)
+            solar_wrapper.calculateDirectSolarSpectrum(self._solar_pos, label, resolution_nm)
         except Exception as e:
             raise SolarPositionError(f"Failed to calculate direct solar spectrum: {e}")
 
@@ -1308,8 +1206,7 @@ class SolarPosition:
 
         self._check_context_alive()
         try:
-            with _solarposition_working_directory(_SPECTRAL_MODEL_ASSETS):
-                solar_wrapper.calculateDiffuseSolarSpectrum(self._solar_pos, label, resolution_nm)
+            solar_wrapper.calculateDiffuseSolarSpectrum(self._solar_pos, label, resolution_nm)
         except Exception as e:
             raise SolarPositionError(f"Failed to calculate diffuse solar spectrum: {e}")
 
@@ -1360,8 +1257,7 @@ class SolarPosition:
 
         self._check_context_alive()
         try:
-            with _solarposition_working_directory(_SPECTRAL_MODEL_ASSETS):
-                solar_wrapper.calculateGlobalSolarSpectrum(self._solar_pos, label, resolution_nm)
+            solar_wrapper.calculateGlobalSolarSpectrum(self._solar_pos, label, resolution_nm)
         except Exception as e:
             raise SolarPositionError(f"Failed to calculate global solar spectrum: {e}")
 
@@ -1421,8 +1317,7 @@ class SolarPosition:
         """
         self._check_context_alive()
         try:
-            with _solarposition_working_directory((_OZONE_CLIMATOLOGY,)):
-                return solar_wrapper.getOzoneColumn(self._solar_pos)
+            return solar_wrapper.getOzoneColumn(self._solar_pos)
         except Exception as e:
             raise SolarPositionError(f"Failed to get ozone column: {e}")
 
@@ -1559,9 +1454,8 @@ class SolarPosition:
 
         self._check_context_alive()
         try:
-            with _solarposition_working_directory(_SPECTRAL_MODEL_ASSETS):
-                solar_wrapper.calculateSensorAtmosphereSpectra(self._solar_pos, label,
-                                                               direction_to_sensor.to_list(), resolution_nm)
+            solar_wrapper.calculateSensorAtmosphereSpectra(self._solar_pos, label,
+                                                           direction_to_sensor.to_list(), resolution_nm)
         except Exception as e:
             raise SolarPositionError(f"Failed to calculate sensor atmosphere spectra: {e}")
 
@@ -1620,9 +1514,8 @@ class SolarPosition:
 
         self._check_context_alive()
         try:
-            with _solarposition_working_directory(_THERMAL_MODEL_ASSETS):
-                solar_wrapper.calculateSensorThermalAtmosphere(self._solar_pos, label,
-                                                               direction_to_sensor.to_list())
+            solar_wrapper.calculateSensorThermalAtmosphere(self._solar_pos, label,
+                                                           direction_to_sensor.to_list())
         except Exception as e:
             raise SolarPositionError(f"Failed to calculate sensor thermal atmosphere: {e}")
 
@@ -1663,8 +1556,7 @@ class SolarPosition:
 
         self._check_context_alive()
         try:
-            with _solarposition_working_directory(_THERMAL_MODEL_ASSETS):
-                return solar_wrapper.getThermalSkyFlux(self._solar_pos, wavelength_min_nm, wavelength_max_nm)
+            return solar_wrapper.getThermalSkyFlux(self._solar_pos, wavelength_min_nm, wavelength_max_nm)
         except Exception as e:
             raise SolarPositionError(f"Failed to calculate thermal sky flux: {e}")
 

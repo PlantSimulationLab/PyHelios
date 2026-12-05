@@ -1163,7 +1163,7 @@ def screen_row(row: int, harvester: Optional[ThreeLevelHarvester] = None, tree_c
     """
     from ...Context import Context
     from ...PlantArchitecture import PlantArchitecture
-    from ...PhysicsEngine import PlantArticulation
+    from ...PhysicsEngine import PlantPhysicsArticulation
     harvester = harvester if harvester is not None else ThreeLevelHarvester()
     hedge_half_width = abs(harvester.plane_x) - 0.08 if hedge_half_width is None else hedge_half_width
     context = Context()
@@ -1178,7 +1178,7 @@ def screen_row(row: int, harvester: Optional[ThreeLevelHarvester] = None, tree_c
             if hedge_half_width > 0:
                 hedge(plants, plant_id, hedge_half_width)
             plants.removePlantLeaves(plant_id)
-            articulations.append(PlantArticulation(plants, plant_id))
+            articulations.append(PlantPhysicsArticulation(plants, plant_id))
         finders = [NearestPlantOrgan(a, PlantArticulationLinkType.INTERNODE) for a in articulations]
         candidates = [row_candidates(a.getLinkPositions(), a.getLinkTypes(), harvester, finders) for a in articulations]
         below = [links_below_ground(a) for a in articulations]

@@ -8,10 +8,40 @@
 #include <exception>
 #include <vector>
 #include <cmath>
+#include <algorithm>
+#include <stdexcept>
 
 #ifdef LIDAR_PLUGIN_AVAILABLE
 #include "../include/pyhelios_wrapper_lidar.h"
 #include "LiDAR.h"
+
+namespace {
+
+// Shared body of the three channel getters: validate the channel and copy one value per grid cell.
+template<typename T, typename Getter>
+void copyLiDARLeafAreaChannel(LiDARcloud* cloud, int channel, T* out, size_t n, const char* caller, Getter getter) {
+    clearError();
+    if (!cloud) {
+        setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+        return;
+    }
+    if (channel < 0 || channel > 2) {
+        setError(PYHELIOS_ERROR_INVALID_PARAMETER, std::string("ERROR (") + caller + "): channel must be 0 (first return), 1 (subset) or 2 (subset first return), got " + std::to_string(channel));
+        return;
+    }
+    if (n > 0 && !out) {
+        setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Output pointer is null");
+        return;
+    }
+    const auto values = getter(static_cast<LeafAreaChannel>(channel));
+    if (values.size() != n) {
+        setError(PYHELIOS_ERROR_INVALID_PARAMETER, std::string("ERROR (") + caller + "): output holds " + std::to_string(n) + " values but the channel has " + std::to_string(values.size()));
+        return;
+    }
+    std::copy(values.begin(), values.end(), out);
+}
+
+} // namespace
 
 extern "C" {
 
@@ -3980,6 +4010,551 @@ extern "C" {
             setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (setLiDARScanRecordPartialMisses): ") + e.what());
         } catch (...) {
             setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (setLiDARScanRecordPartialMisses): Unknown error");
+        }
+    }
+
+    // ===== helios-core 1.3.100 additions =====
+
+    PYHELIOS_API void triangulateLiDARHitPointsStreamed(LiDARcloud* cloud, unsigned int nSources, const size_t* counts,
+                                                        const char* const* labels, const unsigned int* labelCounts,
+                                                        LiDARScanReturnReadCallback read, void* user_data,
+                                                        float Lmax, float max_aspect_ratio,
+                                                        const char* scalar_field, float threshold, const char* comparator) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return;
+            }
+            if (!read) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Read callback is null");
+                return;
+            }
+            if (nSources > 0 && (!counts || !labelCounts)) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Source counts or label counts array is null");
+                return;
+            }
+            if (scalar_field && !comparator) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "A scalar-field filter needs a comparator");
+                return;
+            }
+
+            std::vector<LiDARcloud::ScanReturnSource> sources(nSources);
+            size_t label_offset = 0;
+            for (unsigned int s = 0; s < nSources; s++) {
+                sources[s].count = counts[s];
+                for (unsigned int k = 0; k < labelCounts[s]; k++) {
+                    if (!labels || !labels[label_offset + k]) {
+                        setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Source label is null");
+                        return;
+                    }
+                    sources[s].labels.emplace_back(labels[label_offset + k]);
+                }
+                label_offset += labelCounts[s];
+                sources[s].read = [read, user_data, s](size_t first, size_t n, double* xyz, double* values) {
+                    if (read(s, first, n, xyz, values, user_data) != 0) {
+                        throw std::runtime_error("the read callback of scan source " + std::to_string(s) + " failed");
+                    }
+                };
+            }
+
+            if (scalar_field) {
+                cloud->triangulateHitPointsStreamed(sources, Lmax, max_aspect_ratio, scalar_field, threshold, comparator);
+            } else {
+                cloud->triangulateHitPointsStreamed(sources, Lmax, max_aspect_ratio);
+            }
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (triangulateLiDARHitPointsStreamed): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (triangulateLiDARHitPointsStreamed): Unknown error");
+        }
+    }
+
+    PYHELIOS_API size_t estimateLiDARTriangulationMemory(LiDARcloud* cloud, size_t point_count, bool triangles_held) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return 0;
+            }
+            return cloud->estimateTriangulationMemory(point_count, triangles_held);
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (estimateLiDARTriangulationMemory): ") + e.what());
+            return 0;
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (estimateLiDARTriangulationMemory): Unknown error");
+            return 0;
+        }
+    }
+
+    PYHELIOS_API void setLiDARMaxTriangulationMemory(LiDARcloud* cloud, size_t max_bytes) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return;
+            }
+            cloud->setMaxTriangulationMemory(max_bytes);
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (setLiDARMaxTriangulationMemory): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (setLiDARMaxTriangulationMemory): Unknown error");
+        }
+    }
+
+    PYHELIOS_API size_t getLiDARMaxTriangulationMemory(LiDARcloud* cloud) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return 0;
+            }
+            return cloud->getMaxTriangulationMemory();
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (getLiDARMaxTriangulationMemory): ") + e.what());
+            return 0;
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (getLiDARMaxTriangulationMemory): Unknown error");
+            return 0;
+        }
+    }
+
+    PYHELIOS_API size_t gapfillLiDARMissesStreamed(LiDARcloud* cloud, unsigned int scanID, size_t count,
+                                                   const char* const* labels, unsigned int nLabels,
+                                                   LiDARScanReturnReadCallback read, void* user_data,
+                                                   bool gapfill_grid_only, bool add_flags) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return 0;
+            }
+            if (!read) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Read callback is null");
+                return 0;
+            }
+            LiDARcloud::ScanReturnSource source;
+            source.count = count;
+            for (unsigned int k = 0; k < nLabels; k++) {
+                if (!labels || !labels[k]) {
+                    setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Source label is null");
+                    return 0;
+                }
+                source.labels.emplace_back(labels[k]);
+            }
+            source.read = [read, user_data](size_t first, size_t n, double* xyz, double* values) {
+                if (read(0, first, n, xyz, values, user_data) != 0) {
+                    throw std::runtime_error("the read callback of the scan source failed");
+                }
+            };
+            return cloud->gapfillMissesStreamed(scanID, source, gapfill_grid_only, add_flags);
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (gapfillLiDARMissesStreamed): ") + e.what());
+            return 0;
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (gapfillLiDARMissesStreamed): Unknown error");
+            return 0;
+        }
+    }
+
+    PYHELIOS_API size_t getLiDARVirtualMissCountScan(LiDARcloud* cloud, unsigned int scanID) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return 0;
+            }
+            return cloud->getVirtualMissCount(scanID);
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (getLiDARVirtualMissCountScan): ") + e.what());
+            return 0;
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (getLiDARVirtualMissCountScan): Unknown error");
+            return 0;
+        }
+    }
+
+    PYHELIOS_API void getLiDARVirtualMissesSizes(LiDARcloud* cloud, unsigned int scanID, size_t* n_vacant,
+                                                 size_t* n_zenith_per_row, size_t* n_azimuth_per_row) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return;
+            }
+            if (!n_vacant || !n_zenith_per_row || !n_azimuth_per_row) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Output pointer is null");
+                return;
+            }
+            const LiDARcloud::VirtualMissData data = cloud->getVirtualMisses(scanID);
+            *n_vacant = data.vacant.size();
+            *n_zenith_per_row = data.zenith_per_row.size();
+            *n_azimuth_per_row = data.azimuth_per_row.size();
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (getLiDARVirtualMissesSizes): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (getLiDARVirtualMissesSizes): Unknown error");
+        }
+    }
+
+    PYHELIOS_API void getLiDARVirtualMisses(LiDARcloud* cloud, unsigned int scanID, unsigned int* dims, double* scalars,
+                                            int* flags, float* vectors, uint64_t* vacant, size_t n_vacant,
+                                            double* zenith_per_row, size_t n_zenith_per_row,
+                                            double* azimuth_per_row, size_t n_azimuth_per_row) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return;
+            }
+            if (!dims || !scalars || !flags || !vectors) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Output pointer is null");
+                return;
+            }
+            const LiDARcloud::VirtualMissData data = cloud->getVirtualMisses(scanID);
+            if (data.vacant.size() != n_vacant || data.zenith_per_row.size() != n_zenith_per_row || data.azimuth_per_row.size() != n_azimuth_per_row) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Output buffer sizes do not match the scan's virtual-miss record (call getLiDARVirtualMissesSizes first)");
+                return;
+            }
+            if ((n_vacant > 0 && !vacant) || (n_zenith_per_row > 0 && !zenith_per_row) || (n_azimuth_per_row > 0 && !azimuth_per_row)) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Output array pointer is null");
+                return;
+            }
+            dims[0] = data.Ntheta;
+            dims[1] = data.Nphi;
+            scalars[0] = data.zenith_offset;
+            scalars[1] = data.zenith_step;
+            scalars[2] = data.azimuth_offset;
+            scalars[3] = data.azimuth_column_step;
+            scalars[4] = data.azimuth_row_step;
+            scalars[5] = data.zenith_residual;
+            scalars[6] = data.t0;
+            scalars[7] = data.pulse_period;
+            scalars[8] = data.line_period;
+            flags[0] = data.tilted_frame ? 1 : 0;
+            flags[1] = data.add_flags ? 1 : 0;
+            flags[2] = data.has_timestamps ? 1 : 0;
+            flags[3] = data.moving ? 1 : 0;
+            const helios::vec3 vecs[4] = {data.frame_x, data.frame_y, data.frame_z, data.origin};
+            for (int v = 0; v < 4; v++) {
+                vectors[3 * v] = vecs[v].x;
+                vectors[3 * v + 1] = vecs[v].y;
+                vectors[3 * v + 2] = vecs[v].z;
+            }
+            std::copy(data.vacant.begin(), data.vacant.end(), vacant);
+            std::copy(data.zenith_per_row.begin(), data.zenith_per_row.end(), zenith_per_row);
+            std::copy(data.azimuth_per_row.begin(), data.azimuth_per_row.end(), azimuth_per_row);
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (getLiDARVirtualMisses): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (getLiDARVirtualMisses): Unknown error");
+        }
+    }
+
+    PYHELIOS_API void setLiDARVirtualMisses(LiDARcloud* cloud, unsigned int scanID, const unsigned int* dims,
+                                            const double* scalars, const int* flags, const float* vectors,
+                                            const uint64_t* vacant, size_t n_vacant,
+                                            const double* zenith_per_row, size_t n_zenith_per_row,
+                                            const double* azimuth_per_row, size_t n_azimuth_per_row) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return;
+            }
+            if (!dims || !scalars || !flags || !vectors) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Input pointer is null");
+                return;
+            }
+            if ((n_vacant > 0 && !vacant) || (n_zenith_per_row > 0 && !zenith_per_row) || (n_azimuth_per_row > 0 && !azimuth_per_row)) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Input array pointer is null");
+                return;
+            }
+            LiDARcloud::VirtualMissData data;
+            data.Ntheta = dims[0];
+            data.Nphi = dims[1];
+            data.zenith_offset = scalars[0];
+            data.zenith_step = scalars[1];
+            data.azimuth_offset = scalars[2];
+            data.azimuth_column_step = scalars[3];
+            data.azimuth_row_step = scalars[4];
+            data.zenith_residual = scalars[5];
+            data.t0 = scalars[6];
+            data.pulse_period = scalars[7];
+            data.line_period = scalars[8];
+            data.tilted_frame = flags[0] != 0;
+            data.add_flags = flags[1] != 0;
+            data.has_timestamps = flags[2] != 0;
+            data.moving = flags[3] != 0;
+            data.frame_x = helios::make_vec3(vectors[0], vectors[1], vectors[2]);
+            data.frame_y = helios::make_vec3(vectors[3], vectors[4], vectors[5]);
+            data.frame_z = helios::make_vec3(vectors[6], vectors[7], vectors[8]);
+            data.origin = helios::make_vec3(vectors[9], vectors[10], vectors[11]);
+            if (n_vacant > 0) {
+                data.vacant.assign(vacant, vacant + n_vacant);
+            }
+            if (n_zenith_per_row > 0) {
+                data.zenith_per_row.assign(zenith_per_row, zenith_per_row + n_zenith_per_row);
+            }
+            if (n_azimuth_per_row > 0) {
+                data.azimuth_per_row.assign(azimuth_per_row, azimuth_per_row + n_azimuth_per_row);
+            }
+            cloud->setVirtualMisses(scanID, data);
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (setLiDARVirtualMisses): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (setLiDARVirtualMisses): Unknown error");
+        }
+    }
+
+    PYHELIOS_API void getLiDARVirtualMissRange(LiDARcloud* cloud, unsigned int scanID, uint64_t first, uint64_t count,
+                                               float* xyz, double* timestamp, int* row, int* column, float* origin) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return;
+            }
+            if (count > 0 && (!xyz || !timestamp || !row || !column || !origin)) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Output pointer is null");
+                return;
+            }
+            std::vector<helios::vec3> xyz_v, origin_v;
+            std::vector<double> time_v;
+            std::vector<int> row_v, column_v;
+            cloud->getVirtualMissRange(scanID, first, count, xyz_v, time_v, row_v, column_v, origin_v);
+            if (xyz_v.size() != count || time_v.size() != count || row_v.size() != count || column_v.size() != count || origin_v.size() != count) {
+                setError(PYHELIOS_ERROR_RUNTIME, "ERROR (getLiDARVirtualMissRange): native call returned a different number of misses than requested");
+                return;
+            }
+            for (size_t i = 0; i < count; i++) {
+                xyz[3 * i] = xyz_v[i].x;
+                xyz[3 * i + 1] = xyz_v[i].y;
+                xyz[3 * i + 2] = xyz_v[i].z;
+                origin[3 * i] = origin_v[i].x;
+                origin[3 * i + 1] = origin_v[i].y;
+                origin[3 * i + 2] = origin_v[i].z;
+                timestamp[i] = time_v[i];
+                row[i] = row_v[i];
+                column[i] = column_v[i];
+            }
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (getLiDARVirtualMissRange): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (getLiDARVirtualMissRange): Unknown error");
+        }
+    }
+
+    PYHELIOS_API void enableLiDARLeafAreaChannels(LiDARcloud* cloud, const char* subset_label) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return;
+            }
+            cloud->enableLeafAreaChannels(subset_label ? std::string(subset_label) : std::string());
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (enableLiDARLeafAreaChannels): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (enableLiDARLeafAreaChannels): Unknown error");
+        }
+    }
+
+    PYHELIOS_API void disableLiDARLeafAreaChannels(LiDARcloud* cloud) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return;
+            }
+            cloud->disableLeafAreaChannels();
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (disableLiDARLeafAreaChannels): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (disableLiDARLeafAreaChannels): Unknown error");
+        }
+    }
+
+    PYHELIOS_API bool getLiDARLeafAreaChannelsEnabled(LiDARcloud* cloud) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return false;
+            }
+            return cloud->leafAreaChannelsEnabled();
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (getLiDARLeafAreaChannelsEnabled): ") + e.what());
+            return false;
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (getLiDARLeafAreaChannelsEnabled): Unknown error");
+            return false;
+        }
+    }
+
+    PYHELIOS_API void getLiDARLeafAreaChannelExtinction(LiDARcloud* cloud, int channel, float* out, size_t n) {
+        try {
+            copyLiDARLeafAreaChannel(cloud, channel, out, n, "getLiDARLeafAreaChannelExtinction",
+                                     [cloud](LeafAreaChannel c) { return cloud->getLeafAreaChannelExtinction(c); });
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (getLiDARLeafAreaChannelExtinction): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (getLiDARLeafAreaChannelExtinction): Unknown error");
+        }
+    }
+
+    PYHELIOS_API void getLiDARLeafAreaChannelBeamCount(LiDARcloud* cloud, int channel, int* out, size_t n) {
+        try {
+            copyLiDARLeafAreaChannel(cloud, channel, out, n, "getLiDARLeafAreaChannelBeamCount",
+                                     [cloud](LeafAreaChannel c) { return cloud->getLeafAreaChannelBeamCount(c); });
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (getLiDARLeafAreaChannelBeamCount): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (getLiDARLeafAreaChannelBeamCount): Unknown error");
+        }
+    }
+
+    PYHELIOS_API void getLiDARLeafAreaChannelMeanPathLength(LiDARcloud* cloud, int channel, float* out, size_t n) {
+        try {
+            copyLiDARLeafAreaChannel(cloud, channel, out, n, "getLiDARLeafAreaChannelMeanPathLength",
+                                     [cloud](LeafAreaChannel c) { return cloud->getLeafAreaChannelMeanPathLength(c); });
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (getLiDARLeafAreaChannelMeanPathLength): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (getLiDARLeafAreaChannelMeanPathLength): Unknown error");
+        }
+    }
+
+    PYHELIOS_API void beginLiDARLeafArea(LiDARcloud* cloud, int gtheta_mode, float Gtheta, const float* Gtheta_per_cell,
+                                         size_t n_cells, int min_voxel_hits, float element_width,
+                                         const int* ijk_min, const int* ijk_max) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return;
+            }
+            if ((ijk_min == nullptr) != (ijk_max == nullptr)) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "A block inversion needs both ijk_min and ijk_max");
+                return;
+            }
+            const bool block = ijk_min != nullptr;
+            const helios::int3 lo = block ? helios::make_int3(ijk_min[0], ijk_min[1], ijk_min[2]) : helios::make_int3(0, 0, 0);
+            const helios::int3 hi = block ? helios::make_int3(ijk_max[0], ijk_max[1], ijk_max[2]) : helios::make_int3(0, 0, 0);
+            switch (gtheta_mode) {
+                case 0:
+                    if (block) {
+                        cloud->beginLeafArea(min_voxel_hits, element_width, lo, hi);
+                    } else {
+                        cloud->beginLeafArea(min_voxel_hits, element_width);
+                    }
+                    break;
+                case 1:
+                    if (block) {
+                        cloud->beginLeafArea(Gtheta, min_voxel_hits, element_width, lo, hi);
+                    } else {
+                        cloud->beginLeafArea(Gtheta, min_voxel_hits, element_width);
+                    }
+                    break;
+                case 2: {
+                    if (n_cells > 0 && !Gtheta_per_cell) {
+                        setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Per-cell G(theta) array is null");
+                        return;
+                    }
+                    const std::vector<float> per_cell(Gtheta_per_cell, Gtheta_per_cell + n_cells);
+                    if (block) {
+                        cloud->beginLeafArea(per_cell, min_voxel_hits, element_width, lo, hi);
+                    } else {
+                        cloud->beginLeafArea(per_cell, min_voxel_hits, element_width);
+                    }
+                    break;
+                }
+                default:
+                    setError(PYHELIOS_ERROR_INVALID_PARAMETER, "gtheta_mode must be 0 (triangulation), 1 (one value) or 2 (per cell)");
+                    return;
+            }
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (beginLiDARLeafArea): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (beginLiDARLeafArea): Unknown error");
+        }
+    }
+
+    PYHELIOS_API void addLiDARLeafAreaChunk(LiDARcloud* cloud, unsigned int scanID, size_t n, const double* xyz,
+                                            const char* const* labels, unsigned int nLabels, const double* values) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return;
+            }
+            if (n > 0 && !xyz) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "xyz pointer is null");
+                return;
+            }
+            if (n > 0 && nLabels > 0 && !values) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "values pointer is null while labels were supplied");
+                return;
+            }
+            std::vector<std::string> label_vec;
+            label_vec.reserve(nLabels);
+            for (unsigned int k = 0; k < nLabels; k++) {
+                if (!labels || !labels[k]) {
+                    setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Label is null");
+                    return;
+                }
+                label_vec.emplace_back(labels[k]);
+            }
+            cloud->addLeafAreaChunk(scanID, n, xyz, label_vec, values);
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (addLiDARLeafAreaChunk): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (addLiDARLeafAreaChunk): Unknown error");
+        }
+    }
+
+    PYHELIOS_API void endLiDARLeafAreaScan(LiDARcloud* cloud, unsigned int scanID) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return;
+            }
+            cloud->endLeafAreaScan(scanID);
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (endLiDARLeafAreaScan): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (endLiDARLeafAreaScan): Unknown error");
+        }
+    }
+
+    PYHELIOS_API void finishLiDARLeafArea(LiDARcloud* cloud) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return;
+            }
+            cloud->finishLeafArea();
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (finishLiDARLeafArea): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (finishLiDARLeafArea): Unknown error");
+        }
+    }
+
+    PYHELIOS_API void cancelLiDARLeafArea(LiDARcloud* cloud) {
+        try {
+            clearError();
+            if (!cloud) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LiDAR cloud pointer is null");
+                return;
+            }
+            cloud->cancelLeafArea();
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (cancelLiDARLeafArea): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (cancelLiDARLeafArea): Unknown error");
         }
     }
 

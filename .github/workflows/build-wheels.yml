@@ -15,7 +15,7 @@ jobs:
   build_wheels:
     name: Build wheels on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     # Validation jobs run on the release branch (and testing-v* dry runs) only -- never on a
     # v* tag. The tag run is publish-only: it reuses the artifacts this run produced rather
     # than rebuilding them, so the bytes that were tested are exactly the bytes uploaded.
@@ -115,18 +115,37 @@ jobs:
           # Install LunarG Vulkan SDK via official installer
           # LunarG withdraws old SDK versions from its servers; when this one disappears,
           # pick a replacement from https://vulkan.lunarg.com/sdk/versions/mac.json
-          VULKAN_SDK_VERSION="1.3.296.0"
-          VULKAN_SDK_SHA256="393fd11f65a4001f12fd34fdd009c38045220ca3f735bc686d97822152b0f33c"
+          # The SDK's MoltenVK is linked into the wheel, so this pin decides the MoltenVK users get.
+          # MoltenVK 1.2.11 (SDK 1.3.296.0) zeroed camera pixels on every other primitive (GitHub issue #23).
+          VULKAN_SDK_VERSION="1.4.363.1"
+          VULKAN_SDK_SHA256="a65c707cf0a32bf8c2ca6b9af1985b7af61dbadfc19b352dae51a323f3a547a6"
+          MIN_MOLTENVK_VERSION="1.4.0"
           # -f: a withdrawn version returns an HTML 404 page, which must fail here rather than at unpack
           curl -fL -o vulkansdk.zip "https://sdk.lunarg.com/sdk/download/${VULKAN_SDK_VERSION}/mac/vulkansdk-macos-${VULKAN_SDK_VERSION}.zip"
           echo "${VULKAN_SDK_SHA256}  vulkansdk.zip" | shasum -a 256 -c -
           ditto -x -k vulkansdk.zip vulkansdk-installer
+          # The installer app is InstallVulkan.app in 1.3.x SDKs and vulkansdk-macOS-<version>.app in 1.4.x
+          INSTALLER_APP=$(find vulkansdk-installer -maxdepth 1 -name '*.app' | head -1)
+          INSTALLER_BIN="${INSTALLER_APP}/Contents/MacOS/$(basename "${INSTALLER_APP}" .app)"
+          if [ ! -x "$INSTALLER_BIN" ]; then
+            echo "ERROR: Vulkan SDK installer not found in archive:"; find vulkansdk-installer -maxdepth 3 | head -20; exit 1
+          fi
           # Run the installer to a known location
           export VULKAN_SDK_INSTALL_DIR="$HOME/VulkanSDK/${VULKAN_SDK_VERSION}"
-          sudo vulkansdk-installer/InstallVulkan.app/Contents/MacOS/InstallVulkan \
+          sudo "$INSTALLER_BIN" \
             --root "$VULKAN_SDK_INSTALL_DIR" \
             --accept-licenses --default-answer --confirm-command install
           rm -rf vulkansdk.zip vulkansdk-installer
+          # Fail here if the SDK carries an older MoltenVK than the minimum, rather than shipping it
+          MVK_HEADER="${VULKAN_SDK_INSTALL_DIR}/macOS/include/MoltenVK/mvk_private_api.h"
+          if [ ! -f "$MVK_HEADER" ]; then
+            echo "ERROR: $MVK_HEADER not found; cannot verify the MoltenVK version"; ls "${VULKAN_SDK_INSTALL_DIR}/macOS/include" || true; exit 1
+          fi
+          MVK_VERSION=$(awk '/#define MVK_VERSION_(MAJOR|MINOR|PATCH)[[:space:]]/ {printf "%s%s", sep, $3; sep="."}' "$MVK_HEADER")
+          echo "MoltenVK version in Vulkan SDK ${VULKAN_SDK_VERSION}: ${MVK_VERSION}"
+          if [ "$(printf '%s\n%s\n' "$MIN_MOLTENVK_VERSION" "$MVK_VERSION" | sort -V | head -1)" != "$MIN_MOLTENVK_VERSION" ]; then
+            echo "ERROR: MoltenVK ${MVK_VERSION} is older than ${MIN_MOLTENVK_VERSION}"; exit 1
+          fi
           # Verify installation
           echo "VULKAN_SDK=${VULKAN_SDK_INSTALL_DIR}/macOS"
           ls "${VULKAN_SDK_INSTALL_DIR}/macOS/lib/" | head -5
@@ -271,7 +290,7 @@ jobs:
 
       - name: Build wheels
         run: python -m cibuildwheel --output-dir wheelhouse
-        timeout-minutes: 60  # Increased for LiDAR tests which are comprehensive
+        timeout-minutes: 100  # macOS builds and tests 5 wheels serially, ~11 min each
         env:
           # Build for Python 3.10+ on all platforms
           CIBW_BUILD: cp310-* cp311-* cp312-* cp313-* cp314-*

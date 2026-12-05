@@ -13,10 +13,6 @@ from .loader import load_helios_library, get_library_info, is_native_library_ava
 logger = logging.getLogger(__name__)
 
 
-# Note: WeberPennTree asset syncing is now handled by the build system
-# Assets are copied to pyhelios_build/build/plugins/weberpenntree/ during build
-# and accessed via the working directory context manager in WeberPennTree.py
-
 # Load the appropriate library for this platform
 helios_lib = load_helios_library()
 library_info = get_library_info()

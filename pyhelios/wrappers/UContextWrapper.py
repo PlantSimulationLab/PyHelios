@@ -4881,6 +4881,40 @@ try:
 except AttributeError:
     _BATCH_FUNCTIONS_AVAILABLE = False
 
+# Its own block: a library built before this function existed still has every batch function above.
+_GPU_NORMALS_AVAILABLE = False
+try:
+    helios_lib.packGPUBuffersWithNormals.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint),
+        ctypes.c_uint,
+        ctypes.c_float,
+        ctypes.POINTER(ctypes.c_uint),
+    ]
+    helios_lib.packGPUBuffersWithNormals.restype = ctypes.POINTER(ctypes.c_ubyte)
+    helios_lib.packGPUBuffersWithNormals.errcheck = _check_error
+    _GPU_NORMALS_AVAILABLE = True
+except AttributeError:
+    _GPU_NORMALS_AVAILABLE = False
+
+# Likewise its own block, for a library built before material lighting parameters were packed.
+_GPU_OPTIONS_AVAILABLE = False
+try:
+    helios_lib.packGPUBuffersWithOptions.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint),
+        ctypes.c_uint,
+        ctypes.c_bool,
+        ctypes.c_float,
+        ctypes.c_bool,
+        ctypes.POINTER(ctypes.c_uint),
+    ]
+    helios_lib.packGPUBuffersWithOptions.restype = ctypes.POINTER(ctypes.c_ubyte)
+    helios_lib.packGPUBuffersWithOptions.errcheck = _check_error
+    _GPU_OPTIONS_AVAILABLE = True
+except AttributeError:
+    _GPU_OPTIONS_AVAILABLE = False
+
 
 def _offsets_to_numpy(offsets):
     """Convert a ctypes offset array to uint32 numpy without boxing each element.
@@ -5016,21 +5050,48 @@ def resolveMaterialTextures(context, uuids: List[int], colors_np):
     return [full_str[offsets[i]:offsets[i+1]] for i in range(count)]
 
 
-def packGPUBuffers(context, uuids: List[int]) -> bytes:
+def packGPUBuffers(context, uuids: List[int], include_normals: bool = False,
+                   crease_angle_degrees: float = 30.0,
+                   include_material_params: bool = False) -> bytes:
     """Pack GPU-ready geometry buffers for a set of primitives in a single C++ pass.
 
     Returns the raw binary blob containing header, group descriptors, and
     contiguous typed arrays (positions, colors, uvs, indices, faceToUuid)
     that can be served directly to the frontend for zero-copy BufferGeometry loading.
+    With ``include_normals``, a per-vertex normals array follows faceToUuid and
+    header flag bit 0 is set (see packGPUBuffersWithNormals in the C++ header).
+    With ``include_material_params``, a float32[group_count * 4] array of lighting
+    parameters is appended last and header flag bit 1 is set (see
+    packGPUBuffersWithOptions).
     """
     if not _BATCH_FUNCTIONS_AVAILABLE:
         raise NotImplementedError("Batch functions not available. Rebuild with updated C++ wrapper.")
+    if include_normals and not _GPU_NORMALS_AVAILABLE:
+        raise NotImplementedError(
+            "packGPUBuffers(include_normals=True) is not available in this native library. "
+            "Rebuild with build_scripts/build_helios to pick up packGPUBuffersWithNormals."
+        )
+    if include_material_params and not _GPU_OPTIONS_AVAILABLE:
+        raise NotImplementedError(
+            "packGPUBuffers(include_material_params=True) is not available in this native library. "
+            "Rebuild with build_scripts/build_helios to pick up packGPUBuffersWithOptions."
+        )
     count = len(uuids)
     if count == 0:
         return b''
     uuids_array = _make_uuid_array(uuids)
     out_size = ctypes.c_uint()
-    ptr = helios_lib.packGPUBuffers(context, uuids_array, count, ctypes.byref(out_size))
+    if include_material_params:
+        ptr = helios_lib.packGPUBuffersWithOptions(
+            context, uuids_array, count, ctypes.c_bool(include_normals),
+            ctypes.c_float(crease_angle_degrees), ctypes.c_bool(True), ctypes.byref(out_size)
+        )
+    elif include_normals:
+        ptr = helios_lib.packGPUBuffersWithNormals(
+            context, uuids_array, count, ctypes.c_float(crease_angle_degrees), ctypes.byref(out_size)
+        )
+    else:
+        ptr = helios_lib.packGPUBuffers(context, uuids_array, count, ctypes.byref(out_size))
     if not ptr or out_size.value == 0:
         return b''
     return bytes(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_ubyte * out_size.value)).contents)
@@ -9732,3 +9793,40 @@ def sampleNormalMapTexelsWrapper(handle, uv_flat, count: int, bilinear: bool):
     helios_lib.sampleNormalMapTexels(handle, uv_flat.ctypes.data_as(_P_F), int(count), 1 if bilinear else 0,
                                      out.ctypes.data_as(_P_F))
     return out
+
+
+# ---------------------------------------------------------------------------
+# helios-core 1.3.98: per-label primitive data revision and spectral texture revision
+# NOTE: every wrapper function below must guard with _require_ctx_1398().
+# ---------------------------------------------------------------------------
+_CONTEXT_1398_AVAILABLE = False
+try:
+    helios_lib.getPrimitiveDataRevision.argtypes = [ctypes.POINTER(UContext), ctypes.c_char_p]
+    helios_lib.getPrimitiveDataRevision.restype = ctypes.c_uint64
+    helios_lib.getPrimitiveDataRevision.errcheck = _check_error
+
+    helios_lib.getSpectralTextureRevision.argtypes = [ctypes.POINTER(UContext)]
+    helios_lib.getSpectralTextureRevision.restype = ctypes.c_uint64
+    helios_lib.getSpectralTextureRevision.errcheck = _check_error
+
+    _CONTEXT_1398_AVAILABLE = True
+except AttributeError:
+    _CONTEXT_1398_AVAILABLE = False
+
+
+def _require_ctx_1398():
+    if not _CONTEXT_1398_AVAILABLE:
+        raise NotImplementedError(
+            "getPrimitiveDataRevision and getSpectralTextureRevision are not available in the loaded native "
+            "library. They require helios-core v1.3.98 or newer; rebuild with: build_scripts/build_helios --clean"
+        )
+
+
+def getPrimitiveDataRevisionWrapper(context, label: str) -> int:
+    _require_ctx_1398()
+    return int(helios_lib.getPrimitiveDataRevision(context, label.encode('utf-8')))
+
+
+def getSpectralTextureRevisionWrapper(context) -> int:
+    _require_ctx_1398()
+    return int(helios_lib.getSpectralTextureRevision(context))

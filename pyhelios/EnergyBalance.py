@@ -5,6 +5,7 @@ This module provides a user-friendly interface to the energy balance modeling
 capabilities with graceful plugin handling and informative error messages.
 """
 
+import math
 import logging
 from typing import List, Optional, Union
 from contextlib import contextmanager
@@ -348,7 +349,7 @@ class EnergyBalanceModel:
         The above-canopy boundary condition is read from global data
         ``air_temperature_reference``, ``air_humidity_reference`` and
         ``wind_speed_reference`` when present, otherwise from this model's defaults. Set
-        them with :meth:`Context.setGlobalData` before calling :meth:`run`.
+        them with :meth:`Context.setGlobalDataFloat` before calling :meth:`run`.
 
         After :meth:`run`, primitive data ``air_temperature``, ``air_humidity`` and
         ``wind_speed`` are set on the canopy and ground primitives, and global data
@@ -373,11 +374,26 @@ class EnergyBalanceModel:
         averaged over the area of the ground primitives, which are taken to represent the
         soil surface beneath the whole canopy footprint.
 
+        Each canopy primitive exchanges heat and water vapor with the airspace in proportion
+        to its one-sided leaf area, which is its surface area unless it carries the primitive
+        data ``represented_leaf_area`` (m²). That label lets one primitive stand in for many
+        leaves, such as the sunlit and shaded proxy leaves of :class:`SimpleCanopyModel`.
+        Either every canopy primitive or none must carry it. With such representative
+        primitives and no ground primitives, set the ground height with
+        :meth:`setCanopyAirspaceGroundHeight` and use a single layer, since their heights do
+        not describe the vertical distribution of the leaves.
+
+        All heights are measured from the ground: the canopy height, the reference height,
+        and the primitive heights that set the within-canopy wind profile and the layer
+        boundaries. The ground height is the area-weighted mean height of the ground
+        primitives, or, without ground primitives, the height of the lowest canopy primitive
+        unless it is set with :meth:`setCanopyAirspaceGroundHeight`.
+
         Args:
             canopy_UUIDs: Canopy (leaf) primitives exchanging heat and moisture with the airspace.
-            canopy_height_m: Height of the canopy in meters.
-            reference_height_m: Height at which above-canopy conditions are measured, in
-                meters. Must be greater than ``canopy_height_m``.
+            canopy_height_m: Height of the top of the canopy above the ground, in meters.
+            reference_height_m: Height above the ground at which above-canopy conditions
+                are measured, in meters. Must be greater than ``canopy_height_m``.
             leaf_area_index: One-sided leaf area index on a ground-area basis.
             num_layers: Number of vertical layers of equal leaf area index. 1 gives a
                 single within-canopy node.
@@ -430,6 +446,48 @@ class EnergyBalanceModel:
             energy_wrapper.disableCanopyAirspaceModel(self.energy_model)
         except Exception as e:
             raise EnergyBalanceModelError(f"Failed to disable canopy airspace model: {e}")
+
+    def setCanopyAirspaceGroundHeight(self, ground_height_m: float) -> None:
+        """
+        Set the height of the ground used by the canopy airspace model.
+
+        The canopy airspace model measures all heights from the ground. By default the
+        ground height is the area-weighted mean height of the ground primitives given to
+        :meth:`enableCanopyAirspaceModel`, or, without ground primitives, the height of the
+        lowest canopy primitive, which is the ground only for foliage that reaches it. Set it
+        when there are no ground primitives and the lowest canopy primitive is above the
+        ground, such as for a tree canopy or for primitives that represent leaves rather than
+        resolve them. The value takes precedence over the ground primitives and persists
+        across calls to :meth:`enableCanopyAirspaceModel` until
+        :meth:`disableCanopyAirspaceModel` is called.
+
+        Args:
+            ground_height_m: Height of the ground surface in meters, in the same vertical
+                coordinate as the primitive vertices.
+
+        Raises:
+            ValueError: If ``ground_height_m`` is not finite.
+            NotImplementedError: If the native library predates helios-core v1.3.100.
+            EnergyBalanceModelError: If the operation fails.
+
+        Example:
+            >>> energy_balance.setCanopyAirspaceGroundHeight(0.0)
+            >>> energy_balance.enableCanopyAirspaceModel(
+            ...     canopy_UUIDs=crown_uuids, canopy_height_m=4.0, reference_height_m=6.0,
+            ...     leaf_area_index=2.0)
+        """
+        if not isinstance(ground_height_m, (int, float)) or isinstance(ground_height_m, bool):
+            raise ValueError(f"Ground height must be a number, got {type(ground_height_m).__name__}")
+        if not math.isfinite(ground_height_m):
+            raise ValueError(f"Ground height must be a finite value, got {ground_height_m}")
+
+        self._check_context_alive()
+        try:
+            energy_wrapper.setCanopyAirspaceGroundHeight(self.energy_model, float(ground_height_m))
+        except NotImplementedError:
+            raise
+        except Exception as e:
+            raise EnergyBalanceModelError(f"Failed to set canopy airspace ground height: {e}")
 
     def enableCanopyAirspaceStabilityCorrection(self) -> None:
         """

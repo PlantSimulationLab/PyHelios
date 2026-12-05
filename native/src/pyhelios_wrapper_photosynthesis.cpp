@@ -144,7 +144,12 @@ inline void packC4Coefficients(const C4ModelCoefficients &c, float *out) {
 // Slots 38..41 carry the light response curvature (theta) temperature response. Theta has no
 // legacy scalar slot, so this block is the only way it crosses the interface; a caller passing
 // a 38-float buffer keeps the pre-theta layout.
-constexpr unsigned int FARQUHAR_COEFF_COUNT = 42;
+// Slots 42..45 carry the TPU temperature response, with the same sentinels. Every C++ setTPU()
+// overload also sets TPU_flag, so the block is applied only when slot 5 sets the flag. An array
+// that sets the flag with no TPU block (fewer than 46 floats) keeps the struct's default TPU, as
+// it did before the block existed.
+constexpr unsigned int FARQUHAR_COEFF_COUNT = 46;
+constexpr unsigned int FARQUHAR_COEFF_COUNT_NO_TPU = 42;
 constexpr unsigned int FARQUHAR_COEFF_COUNT_NO_THETA = 38;
 
 // Pack a FarquharModelCoefficients into the flat array. `count` is the caller's buffer size;
@@ -191,13 +196,19 @@ inline void packFarquharCoefficients(FarquharModelCoefficients c, float *out, un
         packTempResponse(alpha, &out[34]);
     }
 
-    if (count >= FARQUHAR_COEFF_COUNT) {
+    if (count >= FARQUHAR_COEFF_COUNT_NO_TPU) {
         packTempResponse(c.getLightResponseCurvatureTempResponse(), &out[38]);
+    }
+
+    if (count >= FARQUHAR_COEFF_COUNT) {
+        packTempResponse(c.getTPUTempResponse(), &out[42]);
     }
 
     unsigned int packed;
     if (count >= FARQUHAR_COEFF_COUNT) {
         packed = FARQUHAR_COEFF_COUNT;
+    } else if (count >= FARQUHAR_COEFF_COUNT_NO_TPU) {
+        packed = FARQUHAR_COEFF_COUNT_NO_TPU;
     } else if (count >= FARQUHAR_COEFF_COUNT_NO_THETA) {
         packed = FARQUHAR_COEFF_COUNT_NO_THETA;
     } else if (count >= 22) {
@@ -250,9 +261,15 @@ inline FarquharModelCoefficients unpackFarquharCoefficients(const float *coeffic
                       extended ? coefficients[31] : -1.f, extended ? coefficients[32] : -1.f, extended ? coefficients[33] : -1.f);
 
     // Theta has no legacy slot, so it is applied only when the caller supplied the block.
-    if (count >= FARQUHAR_COEFF_COUNT) {
+    if (count >= FARQUHAR_COEFF_COUNT_NO_TPU) {
         applyTempResponse([&](auto... a) { c.setLightResponseCurvature_theta(a...); },
                           coefficients[38], coefficients[39], coefficients[40], coefficients[41]);
+    }
+
+    // setTPU() turns the limitation on, so it is called only when the caller set the flag.
+    if (count >= FARQUHAR_COEFF_COUNT && c.TPU_flag == 1) {
+        applyTempResponse([&](auto... a) { c.setTPU(a...); },
+                          coefficients[42], coefficients[43], coefficients[44], coefficients[45]);
     }
 
     return c;

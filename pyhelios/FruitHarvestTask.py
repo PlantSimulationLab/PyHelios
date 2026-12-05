@@ -28,7 +28,6 @@ from .wrappers import URoboticsWrapper as robotics_wrapper
 from .wrappers.DataTypes import vec3
 from .exceptions import HeliosError
 from .assets import get_asset_manager
-from .assets.working_directory import build_working_directory
 
 logger = logging.getLogger(__name__)
 
@@ -312,10 +311,10 @@ class FruitHarvestCameraView:
 
 
 @contextmanager
-def _robotics_working_directory():
+def _robotics_assets():
     """
-    Run native calls from the Helios build directory, where plug-in assets are opened by relative path
-    (the radiation movie cameras open the color board's spectra this way).
+    Check that the build holds the robotics plug-in's assets before a native call that opens them. Helios finds them through
+    HELIOS_BUILD, which PyHelios sets at import, so the process working directory is left alone.
     """
     working_dir = get_asset_manager()._get_helios_build_path()
     if not working_dir or not working_dir.exists():
@@ -325,14 +324,13 @@ def _robotics_working_directory():
     robot_model = working_dir / 'plugins' / 'robotics' / 'assets' / 'harvest_arm.urdf'
     if not robot_model.exists():
         raise FruitHarvestTaskError(f"The harvest arm's robot model was not found at {robot_model}. The build did not copy the robotics plug-in's assets. Run: build_scripts/build_helios --clean")
-    with build_working_directory(working_dir):
-        yield working_dir
+    yield working_dir
 
 
 def _articulation_pointer(articulation):
-    from .PhysicsEngine import PlantArticulation
-    if not isinstance(articulation, PlantArticulation) or articulation._articulation is None:
-        raise ValueError(f"articulation must be a live PlantArticulation, got {type(articulation).__name__}")
+    from .PhysicsEngine import PlantPhysicsArticulation
+    if not isinstance(articulation, PlantPhysicsArticulation) or articulation._articulation is None:
+        raise ValueError(f"articulation must be a live PlantPhysicsArticulation, got {type(articulation).__name__}")
     return articulation._articulation
 
 
@@ -412,7 +410,7 @@ class FruitHarvestTask:
         c_parameters = parameters._to_c()
         _require_plugin()
 
-        with _robotics_working_directory():
+        with _robotics_assets():
             self._task = self._native("FruitHarvestTask()", robotics_wrapper.createFruitHarvestTask, seeds, copies_per_tree, thread_count, seed, c_parameters)
         if not self._task:
             self._task = None
@@ -476,7 +474,7 @@ class FruitHarvestTask:
             raise ValueError(f"parameters must be a FruitHarvestTaskParameters, got {type(parameters).__name__}")
         c_parameters = parameters._to_c()
         _require_plugin()
-        with _robotics_working_directory():
+        with _robotics_assets():
             return FruitHarvestTask._native("treeHasReachableFruit()", robotics_wrapper.treeHasReachableFruit, tree_seed, c_parameters)
 
     @staticmethod
@@ -494,7 +492,7 @@ class FruitHarvestTask:
 
     @staticmethod
     def chooseCandidateFruit(articulation, parameters: Optional[FruitHarvestTaskParameters] = None) -> List[int]:
-        """The candidate fruit of a tree (a PlantArticulation): the reachable fruit nearest the robot, at most candidates_per_tree. Raises if there are none."""
+        """The candidate fruit of a tree (a PlantPhysicsArticulation): the reachable fruit nearest the robot, at most candidates_per_tree. Raises if there are none."""
         _require_plugin()
         parameters = parameters if parameters is not None else FruitHarvestTaskParameters()
         return FruitHarvestTask._native("chooseCandidateFruit()", robotics_wrapper.chooseCandidateFruit, _articulation_pointer(articulation), parameters._to_c())
@@ -595,7 +593,7 @@ class FruitHarvestTask:
         """Add a camera on the robot's wrist to every tree. Call it on the thread that will render. It cannot be used with the movie cameras."""
         _check_number("enableWristCamera", "width", width, minimum=1, integer=True)
         _check_number("enableWristCamera", "height", height, minimum=1, integer=True)
-        with _robotics_working_directory():
+        with _robotics_assets():
             self._call("enableWristCamera()", robotics_wrapper.enableWristCamera, width, height)
         self._claim_render_thread()
         self._wrist_image_size = (int(height), int(width))
@@ -662,14 +660,14 @@ class FruitHarvestTask:
     def addMovieScenery(self, neighbors_each_side: int, trellis: bool) -> None:
         """Draw the rest of the row around each tree, for movies. None of it is simulated. Call it before enabling a camera."""
         _check_number("addMovieScenery", "neighbors_each_side", neighbors_each_side, minimum=0, integer=True)
-        with _robotics_working_directory():
+        with _robotics_assets():
             self._call("addMovieScenery()", robotics_wrapper.addMovieScenery, neighbors_each_side, bool(trellis))
 
     def enableMovieCamera(self, width: int, height: int) -> None:
         """Add a camera for showing each tree from outside (needs the visualizer plug-in). Call it on the thread that will render. It cannot be used with the wrist camera."""
         _check_number("enableMovieCamera", "width", width, minimum=1, integer=True)
         _check_number("enableMovieCamera", "height", height, minimum=1, integer=True)
-        with _robotics_working_directory():
+        with _robotics_assets():
             self._call("enableMovieCamera()", robotics_wrapper.enableMovieCamera, width, height)
         self._claim_render_thread()
         self._movie_image_size = (int(height), int(width))
@@ -719,7 +717,7 @@ class FruitHarvestTask:
             _check_number("enableRadiationMovieCameras", name, value, minimum=1, integer=True)
         for name, value in (("periodic_repeats", periodic_repeats), ("row_repeats", row_repeats)):
             _check_number("enableRadiationMovieCameras", name, value, minimum=0, integer=True)
-        with _robotics_working_directory():
+        with _robotics_assets():
             self._call("enableRadiationMovieCameras()", robotics_wrapper.enableRadiationMovieCameras, width, height, wrist_width, wrist_height, antialiasing_samples, periodic_repeats,
                        row_repeats)
         self._claim_render_thread()
@@ -739,7 +737,7 @@ class FruitHarvestTask:
             raise ValueError(f"Look_at must be a vec3, got {type(look_at).__name__}")
         self._check_render_thread("renderRadiationMovieFrame()")
         directory = str(Path(directory).resolve())
-        with _robotics_working_directory():
+        with _robotics_assets():
             return self._call("renderRadiationMovieFrame()", robotics_wrapper.renderRadiationMovieFrame, copy, link_poses, robot_joints, eye.to_list(), look_at.to_list(), directory)
 
     # ---------------------------------------------------------------- lifetime

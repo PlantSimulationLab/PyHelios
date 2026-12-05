@@ -214,6 +214,10 @@ class LeafPrototype:
     #: negative value (helios-core 1.3.97+) folds the halves down by as much (-1: folded shut
     #: downward).
     midrib_fold_fraction: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
+    #: Angle in radians through which the blade bends along its length, from base to tip
+    #: (+ up, - down); the midrib keeps the blade's length. As of helios-core 1.3.99 the same value
+    #: curls a blade about ``longitudinal_curvature_exponent + 1`` times less than before (it used to
+    #: stretch the blade); multiply older values by that factor to keep their look.
     longitudinal_curvature: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     lateral_curvature: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     petiole_roll: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
@@ -224,6 +228,8 @@ class LeafPrototype:
     roll_fraction: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     wave_period: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     wave_amplitude: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
+    #: How the longitudinal curvature is distributed along the blade: the midrib has turned through
+    #: ``longitudinal_curvature * x**exponent`` at a fraction ``x`` along it.
     longitudinal_curvature_exponent: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(4.0))
     flexibility: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     flexibility_taper: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(1.0))
@@ -633,6 +639,8 @@ class PeduncleParameters:
 @dataclass
 class InflorescenceParameters:
     flowers_per_peduncle: RandomParameterInt = field(default_factory=lambda: RandomParameterInt.constant(1))
+    #: Normalized distance (0-1) between successive flowers along the peduncle, reduced as needed
+    #: so that no flower is placed beyond the base of the peduncle.
     flower_offset: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     pitch: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     roll: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
@@ -645,6 +653,8 @@ class InflorescenceParameters:
     #: value (the default, -1) defers to the plant-level fruit-maturity threshold set by
     #: ``setPlantPhenologicalThresholds()``. Set it where the inflorescence finishes
     #: elongating on a different schedule from the fruit, as a maize tassel does (6 days).
+    #: It applies to axillary and terminal floral buds alike (axillary buds since helios-core
+    #: 1.3.100); each bud takes the value of the phytomer carrying it when it sets fruit.
     inflorescence_maturity_period: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(-1.0))
     #: Class map of the fruit prototype's texture, from which
     #: :meth:`pyhelios.RadiationModel.applySpectralClassMaps` gives the fruit's lighter and darker
@@ -754,6 +764,7 @@ _SHOOT_BOOL_FIELDS = (
     ("flowers_require_dormancy", False),
     ("growth_requires_dormancy", False),
     ("determinate_shoot_growth", True),
+    ("terminal_inflorescence_follows_phenology", False),
 )
 
 
@@ -843,6 +854,18 @@ class ShootParameters:
     flowers_require_dormancy: bool = False
     growth_requires_dormancy: bool = False
     determinate_shoot_growth: bool = True
+    #: Whether the terminal inflorescence formed when the shoot reaches its last node waits for
+    #: the plant's phenological thresholds before it emerges (helios-core 1.3.100). Applies to
+    #: shoot types with ``flowers_require_dormancy`` false and ``max_terminal_floral_buds`` above
+    #: zero, such as grasses, whose panicle, spike or tassel forms at the apex once the shoot has
+    #: made its ``max_nodes`` phytomers. When false (the default), the inflorescence appears in the
+    #: same time step as the last phytomer. When true, the terminal floral bud is created active
+    #: and passes through the stages enabled by :meth:`PlantArchitecture.setPlantPhenologicalThresholds`
+    #: like an axillary floral bud, spread across shoots by the flowering duration of
+    #: :meth:`PlantArchitecture.setPlantPhenologicalSpread`, so there can be a delay between the
+    #: last leaf and heading. The bud is then also subject to ``flower_bud_break_probability``,
+    #: ``fruit_set_probability`` and ``determinate_shoot_growth``.
+    terminal_inflorescence_follows_phenology: bool = False
 
     # Optional child shoot type definition: {"labels": [...], "probabilities": [...]}.
     # Round-trips in both directions since helios-core 1.3.84 added

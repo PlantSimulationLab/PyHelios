@@ -1,5 +1,5 @@
 """
-Tests for the physics engine plug-in: PhysicsEngine, articulations, plants, ContactSensor, PlantArticulation and NearestPlantOrgan.
+Tests for the physics engine plug-in: PhysicsEngine, articulations, plants, ContactSensor, PlantPhysicsArticulation and NearestPlantOrgan.
 """
 
 import ctypes
@@ -29,7 +29,7 @@ from pyhelios import (
     PhysicsLink,
     PhysicsArticulation,
     ContactSensor,
-    PlantArticulation,
+    PlantPhysicsArticulation,
     NearestPlantOrgan,
     plantLinkLabel,
 )
@@ -59,6 +59,19 @@ def make_fruit(center: vec3, radius: float) -> PhysicsArticulation:
 # ----------------------------------------------------------------------------------------------
 # Tests that need no native library
 # ----------------------------------------------------------------------------------------------
+
+@pytest.mark.cross_platform
+def test_the_physics_engine_and_plant_architecture_articulations_are_both_exported():
+    """PlantArchitecture's PlantArticulation (a description of a plant's links and joints) and the physics engine's simulated plant
+    articulation are different classes; exported under one name, the later import hid the other"""
+    import importlib
+    import pyhelios
+    physics = importlib.import_module("pyhelios.PhysicsEngine")  # the modules: pyhelios.PlantArchitecture is also the class's name
+    plants = importlib.import_module("pyhelios.PlantArchitecture")
+    assert pyhelios.PlantArticulation is plants.PlantArticulation
+    assert pyhelios.PlantPhysicsArticulation is physics.PlantPhysicsArticulation
+    assert pyhelios.PlantArticulationLinkType is plants.PlantArticulationLinkType is physics.PlantArticulationLinkType
+
 
 @pytest.mark.cross_platform
 class TestPhysicsEngineStructs:
@@ -369,7 +382,7 @@ class TestPlantPhysicsNative:
 
     def test_plant_articulation_and_organ_queries(self, tomato):
         plants, plant = tomato
-        articulation = PlantArticulation(plants, plant)
+        articulation = PlantPhysicsArticulation(plants, plant)
         n = articulation.getLinkCount()
         assert n > 10
         types = articulation.getLinkTypes()
@@ -395,7 +408,7 @@ class TestPlantPhysicsNative:
 
     def test_plant_in_the_engine(self, context, tomato):
         plants, plant = tomato
-        articulation = PlantArticulation(plants, plant)
+        articulation = PlantPhysicsArticulation(plants, plant)
         fruit = articulation.findLinksInBox(PlantArticulationLinkType.FRUIT, vec3(-5, -5, -5), vec3(5, 5, 5))
         engine = PhysicsEngine(context)
         engine.disableMessages()
@@ -411,7 +424,7 @@ class TestPlantPhysicsNative:
 
     def test_modulus_of_rupture_sets_each_flexible_internodes_rupture_moment(self, context, tomato):
         plants, plant = tomato
-        articulation = PlantArticulation(plants, plant)
+        articulation = PlantPhysicsArticulation(plants, plant)
         types, parents, radii = articulation.getLinkTypes(), articulation.getLinkParents(), articulation.getLinkRadii()
         flexible = max(i for i in range(len(types)) if types[i] == PlantArticulationLinkType.INTERNODE and parents[i] >= 0)
         engine = PhysicsEngine(context)
@@ -426,7 +439,7 @@ class TestPlantPhysicsNative:
         """A stiffness scale multiplies the joint's stiffness and damping in the simulated model"""
         import xml.etree.ElementTree as ET
         plants, plant = tomato
-        articulation = PlantArticulation(plants, plant)
+        articulation = PlantPhysicsArticulation(plants, plant)
         types, parents, names = articulation.getLinkTypes(), articulation.getLinkParents(), articulation.getLinkNames()
         flexible = max(i for i in range(len(types)) if types[i] == PlantArticulationLinkType.INTERNODE and parents[i] >= 0)
 
@@ -449,7 +462,7 @@ class TestPlantPhysicsNative:
     def test_nearest_organ_follows_the_simulated_plant(self, context, tomato):
         """A box pushes the top of the stem aside: the live search finds the moved wood where it is now, the rest-shape search does not"""
         plants, plant = tomato
-        articulation = PlantArticulation(plants, plant)
+        articulation = PlantPhysicsArticulation(plants, plant)
         types, radii, rest = articulation.getLinkTypes(), articulation.getLinkRadii(), articulation.getLinkPositions()
         internodes = [i for i in range(len(types)) if types[i] == PlantArticulationLinkType.INTERNODE]
         top = max(internodes, key=lambda i: rest[i][2])

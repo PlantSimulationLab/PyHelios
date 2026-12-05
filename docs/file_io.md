@@ -183,6 +183,18 @@ Wavefront files are loaded via the [loadOBJ()](pyhelios.Context.Context.loadOBJ)
 
 All aspects of material files are not supported. Helios reads the "Kd" texture map, which colors the primitives, and the normal or bump map of a material (see \ref NormalMaps): a "norm" line gives a tangent-space normal map, and a "map_Bump" or "bump" line gives a bump map if the image is grayscale and a normal map otherwise, with the "-bm" option as the strength. Helios gives OBJ triangles (u,v) coordinates only from a texture, so a material with a normal or bump map must also have a "map_Kd" texture. Since helios-core v1.3.97, a material whose bump image is missing, is not a PNG or JPEG, cannot be classified as a height or normal map, or has no "map_Kd" texture raises an error naming the material instead of loading without the map.
 
+#### Specular Highlights {#OBJspecular}
+
+Since helios-core v1.3.100, the specular lines of a material are read as a specular surface layer, stored on the Context material as the material data "specular_roughness" (GGX roughness) and "specular_n" (refractive index). The Visualizer shades the highlight from them, and the radiation plug-in's specular surface layer simulates it, so **a material whose .mtl entry has these lines reflects specularly in radiation simulations**. Blender writes these lines for every material, so models exported from Blender now reflect specularly, and `RadiationModel.runBand()` raises an error where such a material reflects less than its layer (for example, an emissivity above about 0.96 to 0.98, depending on the roughness). The conversions follow Blender's OBJ importer and exporter:
+
+| .mtl line | Material data | Conversion |
+|-----------|---------------|------------|
+| Ns *e* | specular_roughness | \f$\alpha = r^2\f$ with the perceptual roughness \f$r = 1 - \sqrt{e/1000}\f$ (\f$e\f$ limited to 0 to 1000), limited to the range 0.05 to 1 that a surface layer accepts |
+| Ks *s* (or the mean of an RGB color) | specular_n | the refractive index whose reflectance at normal incidence is \f$0.08\,s\f$, so that 0.5 (Blender's default) gives 1.5 and 0 gives 1, which is no highlight; limited to at most 3 |
+| illum 0 or illum 1 | specular_n = 1 | these illumination models have no highlight, whatever the Ks line says |
+
+Data is set only for lines the material has: without an Ns line it gets no roughness, and without a Ks line no refractive index. A material with no highlight (Ks 0, or illum 0 or 1) gets no roughness, since a refractive index of 1 is no layer at all. A malformed Ks, Ns or illum line raises an error. To load a model without specular reflection, remove its Ks, Ns and illum lines, or remove the material data after loading with [clearMaterialData()](pyhelios.Context.Context.clearMaterialData).
+
 The [loadOBJ()](pyhelios.Context.Context.loadOBJ) function requires inputs that scale the model to achieve a certain size of the model, and apply a rotation to the model. There are multiple overloaded versions of this function (listed below) that allow specification of these aspects differently.
 
 | Function | Description |
@@ -226,6 +238,8 @@ context.writePLY("file.ply")
 Writing Wavefront OBJ files is similar to writing a PLY file, except that it will produce both a .obj file containing the geometry, and a .mtl file defining materials (colors, texture masks). For this reason, only the base file name with no extension is provided to the function.
 
 A material's normal or bump map is written as the normals Helios applies to it (with its strength, green-channel convention and, for a bump map, the conversion to normals), in an image named after the written model (`<name>_normal_<n>.png`) under "norm" and "map_Bump" lines, so that the model reads back with the same relief at a strength of 1. An untextured patch's map is left out with a warning, since its faces are written without (u,v) coordinates.
+
+A material with "specular_n" or "specular_roughness" material data is written with "Ks" and "Ns" lines, by the inverse of the conversions in \ref OBJspecular, so that it reads back with the same specular layer; a material without them gets no Ks or Ns line (before helios-core v1.3.100 every material was written with "Ks 0.0 0.0 0.0").
 
 As with PLY, geometry belonging to a `Polymesh` with retained connectivity is written against the mesh's shared vertices, emitting each vertex once and referencing it by index from every face that uses it. With `write_normals=True` one true per-vertex normal is written per shared vertex, rather than one flattened face normal per primitive, so a smooth mesh survives a load–write–load round trip instead of degrading to a faceted one.
 

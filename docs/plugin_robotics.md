@@ -8,6 +8,8 @@
 <tr><th>Main Classes</th><td>\ref pyhelios.FruitHarvestTask.FruitHarvestTask "FruitHarvestTask", \ref pyhelios.Robotics.Robot "Robot", \ref pyhelios.Robotics.ParallelRobotSimulations "ParallelRobotSimulations"</td></tr>
 </table>
 
+> **Source builds only.** The physics engine and robotics plug-ins are built by default by `build_scripts/build_helios` (which downloads and builds MuJoCo), but the PyPI wheels do not include them yet.
+
 ## Overview
 
 The robotics plug-in simulates robot arms and their tools on the \ref PhysicsEngineDoc "physics engine", working on plants. It has three levels:

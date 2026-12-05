@@ -4698,3 +4698,39 @@ class TestSpectralClassMasksNative:
                     "cam", {2: "bright"}, str(tmp_path / "only2.json"), image)
                 only2 = json.loads((tmp_path / "only2.json").read_text())
                 assert {a["category_id"] for a in only2["annotations"]} == {2}
+
+
+@pytest.mark.native_only
+class TestCameraSeesEveryPrimitive:
+    """GitHub issue #23: with MoltenVK 1.2.11 (bundled in the 0.1.42 macOS wheel), a camera image read
+    zero radiance from every other primitive, so a tile subdivided 2x2 came out with two black quadrants."""
+
+    @pytest.mark.parametrize("subdiv", [(2, 2), (2, 1), (1, 2)])
+    def test_each_subpatch_of_a_tile_shows_its_own_temperature(self, subdiv):
+        from pyhelios import CameraProperties
+        from pyhelios.types import vec2, vec3, int2
+        with Context() as context:
+            # Each sub-patch is 25 m or wider and the camera sees a 0.9 m square about the tile's
+            # centre, so every pixel lies on one of the sub-patches that meet there.
+            ground = context.addTile(center=vec3(0, 0, 0), size=vec2(50, 50), subdiv=int2(*subdiv))
+            temperatures = [300.0 + 10.0 * k for k in range(len(ground))]
+            for uuid, temperature in zip(ground, temperatures):
+                context.setPrimitiveDataFloat(uuid, "temperature", temperature)
+            with radiation_model_or_skip(context) as radiation:
+                radiation.disableMessages()
+                radiation.addRadiationBand("TIR", 8000, 14000)
+                radiation.enableEmission("TIR")
+                radiation.setScatteringDepth("TIR", 1)
+                radiation.setDiffuseRadiationFlux("TIR", 0.0)
+                props = CameraProperties(camera_resolution=(8, 8), exposure="manual",
+                                         lens_diameter=0.0, HFOV=10.0)
+                radiation.addRadiationCamera("thermal", ["TIR"], vec3(0, 0, 5), vec3(0, 0, 0),
+                                             camera_properties=props, antialiasing_samples=10)
+                radiation.updateGeometry()
+                radiation.runBand("TIR")
+                image = np.array(radiation.getCameraPixelBrightnessTemperature("thermal", "TIR")).reshape(8, 8)
+
+        assert np.all(image > 0.0), f"camera read zero radiance from part of the tile:\n{image}"
+        quadrants = [image[r:r + 4, c:c + 4] for r in (0, 4) for c in (0, 4)]
+        seen = sorted({round(float(np.median(q))) for q in quadrants})
+        assert seen == pytest.approx(temperatures, abs=1.0), f"sub-patch temperatures {temperatures}, image:\n{image}"

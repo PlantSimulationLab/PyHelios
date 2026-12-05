@@ -1536,11 +1536,18 @@ class TestVisualizerV1383Native:
 
     def test_phong_material_round_trips(self, visualizer):
         """Defaults match the native PhongMaterial struct, and values survive a set/get."""
-        ambient, diffuse, specular, shininess = visualizer.getPhongMaterial()
-        assert (ambient, diffuse, specular, shininess) == pytest.approx((1.0, 0.8, 0.2, 32.0))
+        ambient, diffuse, specular_roughness, specular_n = visualizer.getPhongMaterial()
+        assert (ambient, diffuse, specular_roughness, specular_n) == pytest.approx((1.0, 0.8, 0.25, 1.5))
 
-        visualizer.setPhongMaterial(0.9, 0.7, 0.0, 16.0)
-        assert visualizer.getPhongMaterial() == pytest.approx((0.9, 0.7, 0.0, 16.0))
+        visualizer.setPhongMaterial(0.9, 0.7, 0.12, 1.0)
+        assert visualizer.getPhongMaterial() == pytest.approx((0.9, 0.7, 0.12, 1.0))
+
+    @pytest.mark.parametrize("roughness, n", [(0.2, 32.0), (0.01, 1.5), (1.5, 1.5), (0.25, 0.5)])
+    def test_phong_material_rejects_out_of_range(self, visualizer, roughness, n):
+        """Out-of-range GGX parameters raise, including an old (specular, shininess) call."""
+        with pytest.raises(VisualizerError):
+            visualizer.setPhongMaterial(1.0, 0.8, roughness, n)
+        assert visualizer.getPhongMaterial() == pytest.approx((1.0, 0.8, 0.25, 1.5))
 
     def test_ambient_colors_round_trip(self, visualizer):
         """Defaults match the native hemispheric ambient colors, and values survive a set/get."""

@@ -179,6 +179,17 @@ PLUGIN_METADATA: Dict[str, PluginMetadata] = {
         test_symbols=["createPlantArchitecture", "loadPlantModelFromLibrary", "buildPlantInstanceFromLibrary"]
     ),
     
+    "simplecanopy": PluginMetadata(
+        name="simplecanopy",
+        description="Per-plant absorbed radiation, sunlit/shaded leaf fractions and leaf exchange from crown envelopes and path-length distributions",
+        system_dependencies=[],
+        plugin_dependencies=["plantarchitecture", "boundarylayerconductance"],  # collisiondetection is linked at the C++ level
+        platforms=["windows", "linux", "macos"],
+        gpu_required=False,
+        optional=True,
+        test_symbols=["createSimpleCanopyModel", "simpleCanopyRun"]
+    ),
+
     "solarposition": PluginMetadata(
         name="solarposition",
         description="Solar position calculations and sun angle modeling",

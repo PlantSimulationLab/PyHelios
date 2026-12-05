@@ -8,6 +8,8 @@
 <tr><th>Main Classes</th><td>\ref pyhelios.robotlearning.task.RobotTask "RobotTask", \ref pyhelios.robotlearning.vec_env.HeliosVecEnv "HeliosVecEnv"</td></tr>
 </table>
 
+> **Experimental.** `pyhelios.robotlearning` and its tasks are new: observation layouts, configs and episode infos may change between releases, so pin the PyHelios version that a trained policy was trained with (`export_policy()` saves the observation layout in the model, and `check_observation_layout()` refuses a mismatched one). It needs the robotics plug-in, which the PyPI wheels do not include yet: build PyHelios from source (`build_scripts/build_helios`).
+
 ## Overview
 
 `pyhelios.robotlearning` turns a robot task written in Python into a vector environment that any Stable-Baselines3 algorithm trains on unchanged, and evaluates, records, films and exports what it learns. A task is one class. The physics and everything that must run every physics step (inverse kinematics, the vacuum cup's seal, the protective stop) stay in native code; the task's Python runs once per control step, on arrays covering every copy.

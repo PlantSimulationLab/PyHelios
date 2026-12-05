@@ -300,16 +300,18 @@ class TestThreeLevelTask:
         assert max(bends) < 3.0, bends
 
     def test_the_platform_drives_at_its_speed(self, env):
-        """Once under way (starting from rest, it settles a few millimetres behind its target over the first two seconds), the platform keeps its speed"""
+        """With the arms holding still, the platform keeps its speed once under way (from rest it settles a few millimetres behind its
+        target). Arms pulling fruit push back on it along the row and can slow it briefly, which is not what this measures."""
         task = env.task
-        obs = env.reset()
-        for _ in range(50):  # 2 s
-            obs, *_ = env.step(scripted_actions(obs))
+        env.reset()
+        still = np.zeros((env.num_envs, env.action_space.shape[0]), np.float32)
+        for _ in range(25):  # 1 s
+            env.step(still)
         y0 = task.robot.joint_positions()[0, 0]
         for _ in range(50):  # 2 s
-            obs, *_ = env.step(scripted_actions(obs))
+            env.step(still)
         y1 = task.robot.joint_positions()[0, 0]
-        assert (y1 - y0) / 2.0 == pytest.approx(0.05, rel=0.02)
+        assert (y1 - y0) / 2.0 == pytest.approx(0.05, rel=0.01)
 
 
 @pytest.mark.native_only

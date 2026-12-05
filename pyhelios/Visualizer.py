@@ -9,8 +9,6 @@ import logging
 import math
 import numbers
 import ctypes
-from pathlib import Path
-from contextlib import contextmanager
 from typing import List, Optional, Union, Tuple
 
 import numpy as np
@@ -21,8 +19,6 @@ from .wrappers import UVisualizerWrapper as visualizer_wrapper
 from .wrappers.DataTypes import vec2, vec3, RGBcolor, SphericalCoord
 from .Context import Context, check_context_alive
 from .validation.plugin_decorators import validate_build_geometry_params, validate_print_window_params
-from .assets import get_asset_manager
-from .assets.working_directory import build_working_directory
 
 logger = logging.getLogger(__name__)
 
@@ -33,16 +29,16 @@ _NUMERIC_TYPES = (int, float)
 
 def _resolve_user_path(path: str) -> str:
     """
-    Resolve a user-provided path to an absolute path before working directory changes.
+    Resolve a user-provided path to an absolute path against the caller's working directory.
 
-    This ensures that user file paths are interpreted relative to their original
-    working directory, not the temporary working directory used for asset discovery.
+    Native file lookup falls back to the HELIOS_BUILD directory when a relative path is not found in
+    the working directory, so a user's file is made absolute first.
 
     Args:
         path: User-provided file path (absolute or relative)
 
     Returns:
-        Absolute path resolved from the user's original working directory
+        Absolute path resolved from the caller's working directory
     """
     from pathlib import Path
 
@@ -52,57 +48,6 @@ def _resolve_user_path(path: str) -> str:
     else:
         # Resolve relative to the user's current working directory
         return str(Path.cwd().resolve() / path_obj)
-
-@contextmanager
-def _visualizer_working_directory():
-    """
-    Context manager that temporarily changes working directory for visualizer operations.
-
-    The C++ visualizer code expects to find assets at 'plugins/visualizer/' relative
-    to the current working directory. This context manager ensures the working directory
-    is set correctly during visualizer initialization and operations.
-
-    Note: This is required because the Helios C++ core prioritizes current working
-    directory for asset resolution over environment variables.
-    """
-    # Find the build directory where assets are located
-    # Try asset manager first (works for both development and wheel installations)
-    asset_manager = get_asset_manager()
-    working_dir = asset_manager._get_helios_build_path()
-    
-    if working_dir and working_dir.exists():
-        visualizer_assets = working_dir / 'plugins' / 'visualizer'
-    else:
-        # For wheel installations, check packaged assets  
-        current_dir = Path(__file__).parent
-        packaged_build = current_dir / 'assets' / 'build'
-        
-        if packaged_build.exists():
-            working_dir = packaged_build
-            visualizer_assets = working_dir / 'plugins' / 'visualizer'
-        else:
-            # Fallback to development paths
-            repo_root = current_dir.parent
-            build_lib_dir = repo_root / 'pyhelios_build' / 'build' / 'lib'
-            working_dir = build_lib_dir.parent
-            visualizer_assets = working_dir / 'plugins' / 'visualizer'
-            
-            if not build_lib_dir.exists():
-                logger.warning(f"Build directory not found: {build_lib_dir}")
-                # Fallback to current directory - may not work but don't break
-                yield
-                return
-    
-    if not (visualizer_assets / 'shaders').exists():
-        # Only warn in development environments, not wheel installations
-        asset_mgr = get_asset_manager()
-        if not asset_mgr._is_wheel_install():
-            logger.warning(f"Visualizer assets not found at: {visualizer_assets}")
-        # Continue anyway - may be using source assets or alternative setup
-    
-    with build_working_directory(working_dir):
-        yield
-
 
 class VisualizerError(Exception):
     """Raised when Visualizer operations fail."""
@@ -222,24 +167,22 @@ class Visualizer:
             
             raise VisualizerError(error_msg)
         
-        # Plugin is available - create visualizer with correct working directory
         try:
-            with _visualizer_working_directory():
-                # Always use the explicit-sample constructor: create_visualizer()
-                # hardcodes 4 samples on the C++ side, so routing through it would
-                # silently ignore the requested count (including a request to disable
-                # antialiasing, which exact color mode depends on).
-                self.visualizer = visualizer_wrapper.create_visualizer_with_antialiasing(
-                    width, height, antialiasing_samples, headless
-                )
+            # Always use the explicit-sample constructor: create_visualizer()
+            # hardcodes 4 samples on the C++ side, so routing through it would
+            # silently ignore the requested count (including a request to disable
+            # antialiasing, which exact color mode depends on).
+            self.visualizer = visualizer_wrapper.create_visualizer_with_antialiasing(
+                width, height, antialiasing_samples, headless
+            )
 
                 
-                if self.visualizer is None:
-                    raise VisualizerError(
-                        "Failed to create Visualizer instance. "
-                        "This may indicate a problem with graphics drivers or OpenGL initialization."
-                    )
-                logger.info(f"Visualizer created successfully ({width}x{height}, AA:{antialiasing_samples}, headless:{headless})")
+            if self.visualizer is None:
+                raise VisualizerError(
+                    "Failed to create Visualizer instance. "
+                    "This may indicate a problem with graphics drivers or OpenGL initialization."
+                )
+            logger.info(f"Visualizer created successfully ({width}x{height}, AA:{antialiasing_samples}, headless:{headless})")
             
         except Exception as e:
             raise VisualizerError(f"Failed to initialize Visualizer: {e}")
@@ -257,8 +200,7 @@ class Visualizer:
         """Context manager exit with proper cleanup."""
         if self.visualizer is not None:
             try:
-                with _visualizer_working_directory():
-                    visualizer_wrapper.destroy_visualizer(self.visualizer)
+                visualizer_wrapper.destroy_visualizer(self.visualizer)
                 logger.debug("Visualizer destroyed successfully")
             except Exception as e:
                 logger.warning(f"Error destroying Visualizer: {e}")
@@ -293,19 +235,18 @@ class Visualizer:
         self._context = context
 
         try:
-            with _visualizer_working_directory():
-                if uuids is None:
-                    # Load all geometry
-                    visualizer_wrapper.build_context_geometry(self.visualizer, context.getNativePtr())
-                    logger.debug("Built all Context geometry in visualizer")
-                else:
-                    # Load specific UUIDs
-                    if not uuids:
-                        raise ValueError("UUIDs list cannot be empty")
-                    visualizer_wrapper.build_context_geometry_uuids(
-                        self.visualizer, context.getNativePtr(), uuids
-                    )
-                    logger.debug(f"Built {len(uuids)} primitives in visualizer")
+            if uuids is None:
+                # Load all geometry
+                visualizer_wrapper.build_context_geometry(self.visualizer, context.getNativePtr())
+                logger.debug("Built all Context geometry in visualizer")
+            else:
+                # Load specific UUIDs
+                if not uuids:
+                    raise ValueError("UUIDs list cannot be empty")
+                visualizer_wrapper.build_context_geometry_uuids(
+                    self.visualizer, context.getNativePtr(), uuids
+                )
+                logger.debug(f"Built {len(uuids)} primitives in visualizer")
                 
         except Exception as e:
             raise VisualizerError(f"Failed to build Context geometry: {e}")
@@ -335,9 +276,8 @@ class Visualizer:
             raise VisualizerError("Visualizer has been destroyed")
         
         try:
-            with _visualizer_working_directory():
-                visualizer_wrapper.plot_interactive(self.visualizer)
-                logger.debug("Interactive visualization completed")
+            visualizer_wrapper.plot_interactive(self.visualizer)
+            logger.debug("Interactive visualization completed")
         except Exception as e:
             raise VisualizerError(f"Interactive visualization failed: {e}")
     
@@ -359,9 +299,8 @@ class Visualizer:
             raise VisualizerError("Visualizer has been destroyed")
 
         try:
-            with _visualizer_working_directory():
-                # In headless mode, hide the window to avoid OpenGL/Metal crashes on macOS
-                visualizer_wrapper.plot_update(self.visualizer, hide_window=self.headless)
+            # In headless mode, hide the window to avoid OpenGL/Metal crashes on macOS
+            visualizer_wrapper.plot_update(self.visualizer, hide_window=self.headless)
             logger.debug("Visualization updated")
         except Exception as e:
             raise VisualizerError(f"Visualization update failed: {e}")
@@ -407,7 +346,7 @@ class Visualizer:
         if not filename:
             raise ValueError("Filename cannot be empty")
 
-        # Resolve filename relative to user's working directory before chdir
+        # Resolve filename relative to user's working directory
         resolved_filename = _resolve_user_path(filename)
 
         # Auto-detect format from extension if not specified
@@ -426,24 +365,23 @@ class Visualizer:
             raise ValueError(f"Image format must be 'jpeg' or 'png', got '{image_format}'")
 
         try:
-            with _visualizer_working_directory():
-                # Try using the new format-aware function (v1.3.53+)
-                try:
-                    visualizer_wrapper.print_window_with_format(
-                        self.visualizer,
-                        resolved_filename,
-                        image_format
+            # Try using the new format-aware function (v1.3.53+)
+            try:
+                visualizer_wrapper.print_window_with_format(
+                    self.visualizer,
+                    resolved_filename,
+                    image_format
+                )
+                logger.debug(f"Visualization saved to {resolved_filename} ({image_format.upper()} format)")
+            except (AttributeError, NotImplementedError):
+                # Fallback to old function for older Helios versions
+                if image_format.lower() != 'jpeg':
+                    logger.warning(
+                        "PNG format requested but not available in current Helios version. "
+                        "Falling back to JPEG format. Update to Helios v1.3.53+ for PNG support."
                     )
-                    logger.debug(f"Visualization saved to {resolved_filename} ({image_format.upper()} format)")
-                except (AttributeError, NotImplementedError):
-                    # Fallback to old function for older Helios versions
-                    if image_format.lower() != 'jpeg':
-                        logger.warning(
-                            "PNG format requested but not available in current Helios version. "
-                            "Falling back to JPEG format. Update to Helios v1.3.53+ for PNG support."
-                        )
-                    visualizer_wrapper.print_window(self.visualizer, resolved_filename)
-                    logger.debug(f"Visualization saved to {resolved_filename} (JPEG format - legacy mode)")
+                visualizer_wrapper.print_window(self.visualizer, resolved_filename)
+                logger.debug(f"Visualization saved to {resolved_filename} (JPEG format - legacy mode)")
         except Exception as e:
             raise VisualizerError(f"Failed to save image: {e}")
     
@@ -565,8 +503,7 @@ class Visualizer:
             raise VisualizerError("Visualizer has been destroyed")
 
         try:
-            with _visualizer_working_directory():
-                visualizer_wrapper.set_background_transparent(self.visualizer)
+            visualizer_wrapper.set_background_transparent(self.visualizer)
             logger.debug("Background set to transparent mode")
         except Exception as e:
             raise VisualizerError(f"Failed to set transparent background: {e}")
@@ -635,13 +572,12 @@ class Visualizer:
         try:
             # resolved_path is already absolute when the caller supplied one; the
             # default sky texture is a packaged asset the native code resolves
-            # relative to the working directory.
-            with _visualizer_working_directory():
-                visualizer_wrapper.set_background_sky_texture(
-                    self.visualizer,
-                    resolved_path,
-                    divisions
-                )
+            # through HELIOS_BUILD.
+            visualizer_wrapper.set_background_sky_texture(
+                self.visualizer,
+                resolved_path,
+                divisions
+            )
             if resolved_path:
                 logger.debug(f"Sky texture background set: {resolved_path}, divisions={divisions}")
             else:
@@ -1384,55 +1320,67 @@ class Visualizer:
         except Exception as e:
             raise VisualizerError(f"Failed to get exposure: {e}")
 
-    def setPhongMaterial(self, ambient: float, diffuse: float, specular: float,
-                         shininess: float) -> None:
+    def setPhongMaterial(self, ambient: float, diffuse: float, specular_roughness: float,
+                         specular_n: float) -> None:
         """
-        Set the Phong material parameters used to shade Context primitives.
+        Set the material parameters used to shade Context primitives.
 
-        Surfaces are shaded as ``ambient*A + diffuse*max(0, N.L) +
-        specular*max(0, N.H)^shininess``, where ``A`` is the hemispheric ambient term set
-        by :meth:`setAmbientColors`. Setting ``specular`` to zero removes the highlight,
-        recovering the appearance of helios-core versions before 1.3.83. Has no effect
-        under ``LIGHTING_NONE``.
+        Surfaces are shaded as ``ambient*A*albedo + diffuse*max(0, N.L)*albedo +
+        pi*f_s*max(0, N.L)``, where ``A`` is the hemispheric ambient term set by
+        :meth:`setAmbientColors` and ``f_s`` is a GGX microfacet specular lobe with the
+        given roughness and the Fresnel reflectance of a dielectric of refractive index
+        ``specular_n``. The highlight takes the color of the light, not of the surface.
+        Has no effect under ``LIGHTING_NONE``.
+
+        The two specular parameters mean the same as the ``specular_roughness`` and
+        ``specular_n`` material data of the radiation plug-in's specular surface layer, so
+        a render previews what a radiation camera shows. A Blinn-Phong exponent ``k``
+        corresponds roughly to a roughness of ``sqrt(2/(k+2))``.
 
         Individual materials can override any of these parameters by attaching
-        ``phong_ambient``, ``phong_diffuse``, ``phong_specular`` or ``phong_shininess``
+        ``phong_ambient``, ``phong_diffuse``, ``specular_roughness`` or ``specular_n``
         material data with :meth:`Context.setMaterialDataFloat`; each parameter falls
-        back individually to the value set here.
+        back individually to the value set here. The ``phong_specular`` and
+        ``phong_shininess`` material data of earlier versions are no longer supported and
+        raise an error when the geometry is built.
 
         Args:
-            ambient: Ambient reflectance weight
-            diffuse: Diffuse reflectance weight
-            specular: Specular highlight strength
-            shininess: Specular exponent controlling highlight tightness
+            ambient: Ambient reflectance weight (non-negative)
+            diffuse: Diffuse reflectance weight (non-negative)
+            specular_roughness: GGX roughness of the highlight, from 0.05 (glossy, a small
+                bright highlight) to 1 (a broad, faint sheen)
+            specular_n: Refractive index of the surface, from 1 to 3; 1.5 reflects 4% at
+                normal incidence, and 1 removes the highlight
 
         Raises:
-            VisualizerError: If the operation fails
+            VisualizerError: If a value is out of range or the operation fails
 
         Example:
-            >>> vis.setPhongMaterial(1.0, 0.8, 0.0, 32.0)  # no specular highlight
+            >>> vis.setPhongMaterial(1.0, 0.8, 0.12, 1.5)  # glossier, wet-looking leaves
+            >>> vis.setPhongMaterial(1.0, 0.8, 0.25, 1.0)  # no specular highlight
         """
         if not self.visualizer:
             raise VisualizerError("Visualizer not initialized")
         try:
             visualizer_wrapper.set_phong_material(self.visualizer, float(ambient),
-                                                  float(diffuse), float(specular),
-                                                  float(shininess))
+                                                  float(diffuse), float(specular_roughness),
+                                                  float(specular_n))
         except Exception as e:
             raise VisualizerError(f"Failed to set Phong material: {e}")
 
     def getPhongMaterial(self) -> Tuple[float, float, float, float]:
         """
-        Get the Phong material parameters used to shade Context primitives.
+        Get the material parameters used to shade Context primitives.
 
         Returns:
-            Tuple of (ambient, diffuse, specular, shininess)
+            Tuple of (ambient, diffuse, specular_roughness, specular_n). The defaults are
+            (1.0, 0.8, 0.25, 1.5).
 
         Raises:
             VisualizerError: If the operation fails
 
         Example:
-            >>> ambient, diffuse, specular, shininess = vis.getPhongMaterial()
+            >>> ambient, diffuse, specular_roughness, specular_n = vis.getPhongMaterial()
         """
         if not self.visualizer:
             raise VisualizerError("Visualizer not initialized")
@@ -1737,11 +1685,9 @@ class Visualizer:
 
         try:
             # The font is read from the visualizer asset directory, which the native
-            # code resolves relative to the current working directory. Without this the
-            # lookup fails for any caller not already sitting in that directory.
-            with _visualizer_working_directory():
-                width, height = visualizer_wrapper.get_textbox_size(
-                    self.visualizer, textstring, int(fontsize), fontname)
+            # code resolves through HELIOS_BUILD.
+            width, height = visualizer_wrapper.get_textbox_size(
+                self.visualizer, textstring, int(fontsize), fontname)
             return vec2(width, height)
         except Exception as e:
             raise VisualizerError(f"Failed to measure text size: {e}")
@@ -1985,10 +1931,9 @@ class Visualizer:
         if not self.visualizer:
             raise VisualizerError("Visualizer not initialized")
         try:
-            with _visualizer_working_directory():
-                if rect is None:
-                    return visualizer_wrapper.get_depth_image(self.visualizer)
-                return (visualizer_wrapper.get_depth_image_region(self.visualizer, *rect), rect[2], rect[3])
+            if rect is None:
+                return visualizer_wrapper.get_depth_image(self.visualizer)
+            return (visualizer_wrapper.get_depth_image_region(self.visualizer, *rect), rect[2], rect[3])
         except NotImplementedError:
             raise
         except Exception as e:
@@ -2047,10 +1992,9 @@ class Visualizer:
         if not self.visualizer:
             raise VisualizerError("Visualizer not initialized")
         try:
-            with _visualizer_working_directory():
-                if rect is None:
-                    return visualizer_wrapper.get_pixel_uuids(self.visualizer)
-                return (visualizer_wrapper.get_pixel_uuids_region(self.visualizer, *rect), rect[2], rect[3])
+            if rect is None:
+                return visualizer_wrapper.get_pixel_uuids(self.visualizer)
+            return (visualizer_wrapper.get_pixel_uuids_region(self.visualizer, *rect), rect[2], rect[3])
         except NotImplementedError:
             raise
         except Exception as e:
@@ -2092,11 +2036,10 @@ class Visualizer:
         if not self.visualizer:
             raise VisualizerError("Visualizer not initialized")
         try:
-            with _visualizer_working_directory():
-                if rect is None:
-                    return visualizer_wrapper.get_pixel_uuids_and_depth(self.visualizer)
-                pixels, depth = visualizer_wrapper.get_pixel_uuids_and_depth_region(self.visualizer, *rect)
-                return (pixels, depth, rect[2], rect[3])
+            if rect is None:
+                return visualizer_wrapper.get_pixel_uuids_and_depth(self.visualizer)
+            pixels, depth = visualizer_wrapper.get_pixel_uuids_and_depth_region(self.visualizer, *rect)
+            return (pixels, depth, rect[2], rect[3])
         except NotImplementedError:
             raise
         except Exception as e:
@@ -2209,10 +2152,9 @@ class Visualizer:
 
         resolved_path = _resolve_user_path(image_path)
         try:
-            with _visualizer_working_directory():
-                visualizer_wrapper.write_image_bounding_boxes(
-                    self.visualizer, labels, class_ids, image_file, classes_txt_file,
-                    resolved_path, use_object_data)
+            visualizer_wrapper.write_image_bounding_boxes(
+                self.visualizer, labels, class_ids, image_file, classes_txt_file,
+                resolved_path, use_object_data)
         except NotImplementedError:
             raise
         except Exception as e:
@@ -2286,10 +2228,9 @@ class Visualizer:
         resolved_json = _resolve_user_path(json_filename)
         resolved_image = _resolve_user_path(image_file)
         try:
-            with _visualizer_working_directory():
-                visualizer_wrapper.write_image_segmentation_masks(
-                    self.visualizer, labels, class_ids, resolved_json, resolved_image,
-                    data_attribute_labels, append_file, use_object_data)
+            visualizer_wrapper.write_image_segmentation_masks(
+                self.visualizer, labels, class_ids, resolved_json, resolved_image,
+                data_attribute_labels, append_file, use_object_data)
         except NotImplementedError:
             raise
         except Exception as e:
@@ -2304,8 +2245,7 @@ class Visualizer:
             raise ValueError("Filename must be a non-empty string")
         resolved = _resolve_user_path(filename)
         try:
-            with _visualizer_working_directory():
-                writer(self.visualizer, resolved, *args)
+            writer(self.visualizer, resolved, *args)
         except NotImplementedError:
             raise
         except Exception as e:
@@ -3094,8 +3034,7 @@ class Visualizer:
             raise VisualizerError("Visualizer not initialized")
 
         try:
-            with _visualizer_working_directory():
-                visualizer_wrapper.hide_navigation_gizmo(self.visualizer)
+            visualizer_wrapper.hide_navigation_gizmo(self.visualizer)
             logger.debug("Navigation gizmo hidden")
         except Exception as e:
             raise VisualizerError(f"Failed to hide navigation gizmo: {e}")
@@ -3116,8 +3055,7 @@ class Visualizer:
             raise VisualizerError("Visualizer not initialized")
 
         try:
-            with _visualizer_working_directory():
-                visualizer_wrapper.show_navigation_gizmo(self.visualizer)
+            visualizer_wrapper.show_navigation_gizmo(self.visualizer)
             logger.debug("Navigation gizmo shown")
         except Exception as e:
             raise VisualizerError(f"Failed to show navigation gizmo: {e}")
@@ -3192,8 +3130,7 @@ class Visualizer:
             raise VisualizerError("Visualizer not initialized")
 
         try:
-            with _visualizer_working_directory():
-                helios_lib.plotUpdateWithVisibility(self.visualizer, hide_window)
+            helios_lib.plotUpdateWithVisibility(self.visualizer, hide_window)
         except Exception as e:
             raise VisualizerError(f"Failed to update plot with visibility control: {e}")
 
@@ -3389,7 +3326,6 @@ class Visualizer:
         """Destructor to ensure proper cleanup."""
         if hasattr(self, 'visualizer') and self.visualizer is not None:
             try:
-                with _visualizer_working_directory():
-                    visualizer_wrapper.destroy_visualizer(self.visualizer)
+                visualizer_wrapper.destroy_visualizer(self.visualizer)
             except Exception:
                 pass  # Ignore errors during destruction

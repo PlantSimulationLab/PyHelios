@@ -2097,15 +2097,15 @@ extern "C" {
     // Phong material (helios-core 1.3.83)
     //=============================================================================
 
-    PYHELIOS_API void setPhongMaterial(Visualizer* visualizer, float ambient, float diffuse, float specular, float shininess) {
+    PYHELIOS_API void setPhongMaterial(Visualizer* visualizer, float ambient, float diffuse, float specular_roughness, float specular_n) {
         try {
             clearError();
             if (!visualizer) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Visualizer pointer is null"); return; }
             Visualizer::PhongMaterial material;
             material.ambient = ambient;
             material.diffuse = diffuse;
-            material.specular = specular;
-            material.shininess = shininess;
+            material.specular_roughness = specular_roughness;
+            material.specular_n = specular_n;
             visualizer->setPhongMaterial(material);
         } catch (const std::exception& e) {
             setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (setPhongMaterial): ") + e.what());
@@ -2114,19 +2114,19 @@ extern "C" {
         }
     }
 
-    PYHELIOS_API void getPhongMaterial(const Visualizer* visualizer, float* ambient, float* diffuse, float* specular, float* shininess) {
+    PYHELIOS_API void getPhongMaterial(const Visualizer* visualizer, float* ambient, float* diffuse, float* specular_roughness, float* specular_n) {
         try {
             clearError();
             if (!visualizer) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Visualizer pointer is null"); return; }
-            if (!ambient || !diffuse || !specular || !shininess) {
+            if (!ambient || !diffuse || !specular_roughness || !specular_n) {
                 setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Output pointer is null");
                 return;
             }
             const Visualizer::PhongMaterial material = visualizer->getPhongMaterial();
             *ambient = material.ambient;
             *diffuse = material.diffuse;
-            *specular = material.specular;
-            *shininess = material.shininess;
+            *specular_roughness = material.specular_roughness;
+            *specular_n = material.specular_n;
         } catch (const std::exception& e) {
             setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (getPhongMaterial): ") + e.what());
         } catch (...) {

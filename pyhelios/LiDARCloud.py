@@ -8,8 +8,9 @@ Provides Python interface to Helios LiDAR plugin for:
 - Leaf area density calculations
 """
 
+from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import List, Tuple, Optional, Union
+from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Tuple, Union
 from .wrappers import ULiDARWrapper as lidar_wrapper
 from .Context import Context, check_context_alive
 from .plugins.registry import get_plugin_registry
@@ -139,6 +140,241 @@ class SingleReturnSelection(IntEnum):
     #: "strongest + last" dual-return mode of real discrete-return scanners.
     #: Intrinsically yields 1 or 2 returns and ignores the per-scan maxReturns.
     STRONGEST_PLUS_LAST = 3
+
+
+
+class LeafAreaChannel(IntEnum):
+    """Additional transmission statistics a leaf-area inversion can gather in the same walk of the
+    beams (see :meth:`LiDARCloud.enableLeafAreaChannels`).
+
+    Each channel is a second Beer's-law inversion over the same voxels, solved at G(theta) = 1, so
+    its result is an extinction coefficient (leaf area density times G).
+    """
+    #: Every beam's first return alone, as if the scan had recorded one return per pulse
+    FIRST_RETURN = 0
+    #: Every return of the beams in the subset, equally weighted
+    SUBSET = 1
+    #: The first return of the beams in the subset
+    SUBSET_FIRST_RETURN = 2
+
+
+class ScanReturnSource:
+    """A scan's returns held outside the point cloud, read in blocks by
+    :meth:`LiDARCloud.gapfillMissesStreamed` and :meth:`LiDARCloud.triangulateHitPointsStreamed`.
+
+    ``read(first, n)`` is called for the returns ``[first, first + n)`` and must return
+    ``(xyz, values)``: ``xyz`` an ``(n, 3)`` array of positions and ``values`` an
+    ``(n, len(labels))`` array with one value per label (NaN where a return does not carry the
+    value). ``values`` may be ``None`` when there are no labels. The same range may be requested any
+    number of times and must give the same returns each time. Some passes need only the values; on
+    those the returned ``xyz`` is ignored.
+
+    Gap-filling reads ``"timestamp"``, or ``"row"`` and ``"column"``, or both, and
+    ``"origin_x"``, ``"origin_y"``, ``"origin_z"`` for a moving-platform scan. Triangulation reads
+    ``"target_index"``, ``"target_count"``, ``"timestamp"`` and ``"is_miss"``, and the scalar field
+    of a filter. Other labels are ignored.
+
+    Use :meth:`from_arrays` for returns already in arrays (including ``numpy.memmap`` arrays of a
+    file too large to load).
+
+    Args:
+        count: Number of returns in the scan
+        labels: Names of the values supplied per return
+        read: Callable ``read(first, n) -> (xyz, values)``
+
+    Example:
+        >>> import numpy as np
+        >>> xyz = np.load("scan_xyz.npy", mmap_mode="r")
+        >>> t = np.load("scan_time.npy", mmap_mode="r")
+        >>> source = ScanReturnSource(len(t), ["timestamp"],
+        ...                           lambda first, n: (xyz[first:first + n], t[first:first + n, None]))
+    """
+
+    def __init__(self, count: int, labels: Sequence[str], read: Callable[[int, int], Tuple[Any, Any]]):
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError(f"count must be a non-negative integer, got {count!r}")
+        if isinstance(labels, str):
+            raise ValueError("labels must be a sequence of strings, not a single string")
+        labels = list(labels or [])
+        for lbl in labels:
+            if not isinstance(lbl, str) or not lbl:
+                raise ValueError(f"every label must be a non-empty string, got {lbl!r}")
+        if not callable(read):
+            raise TypeError("read must be callable as read(first, n) -> (xyz, values)")
+        self.count = count
+        self.labels = labels
+        self.read = read
+
+    @classmethod
+    def from_arrays(cls, xyz, labels: Optional[Sequence[str]] = None, values=None) -> "ScanReturnSource":
+        """
+        Build a source that reads from arrays.
+
+        Args:
+            xyz: ``(N, 3)`` array of positions
+            labels: Names of the columns of ``values``
+            values: ``(N, len(labels))`` array of per-return values, NaN where absent
+
+        Returns:
+            ScanReturnSource reading slices of the arrays
+        """
+        import numpy as np
+        if not hasattr(xyz, 'shape'):
+            xyz = np.asarray(xyz, dtype=np.float64)
+        if len(xyz.shape) != 2 or xyz.shape[1] != 3:
+            raise ValueError("xyz must have shape (N, 3)")
+        labels = list(labels or [])
+        if labels:
+            if values is None:
+                raise ValueError("values is required when labels are supplied")
+            if not hasattr(values, 'shape'):
+                values = np.asarray(values, dtype=np.float64)
+            if values.shape != (xyz.shape[0], len(labels)):
+                raise ValueError(f"values must have shape (N, len(labels)) == ({xyz.shape[0]}, {len(labels)})")
+        elif values is not None:
+            raise ValueError("values were supplied without labels")
+        if labels:
+            return cls(int(xyz.shape[0]), labels, lambda first, n: (xyz[first:first + n], values[first:first + n]))
+        return cls(int(xyz.shape[0]), labels, lambda first, n: (xyz[first:first + n], None))
+
+
+def _make_scan_return_reader(sources: Sequence[ScanReturnSource], errors: list):
+    """ctypes read callback serving `sources`; an exception is appended to `errors` and aborts the native call."""
+    import numpy as np
+
+    def _read(source_index, first, n, xyz_ptr, values_ptr, user_data):
+        try:
+            n = int(n)
+            if n == 0:
+                return 0
+            src = sources[int(source_index)]
+            xyz, values = src.read(int(first), n)
+            if xyz_ptr:
+                arr = np.asarray(xyz, dtype=np.float64)
+                if arr.shape != (n, 3):
+                    raise ValueError(f"ScanReturnSource.read({int(first)}, {n}) returned xyz of shape "
+                                     f"{arr.shape}, expected ({n}, 3)")
+                np.ctypeslib.as_array(xyz_ptr, shape=(n, 3))[:] = arr
+            k = len(src.labels)
+            if k and values_ptr:
+                v = np.asarray(values, dtype=np.float64)
+                if v.shape != (n, k):
+                    raise ValueError(f"ScanReturnSource.read({int(first)}, {n}) returned values of shape "
+                                     f"{v.shape}, expected ({n}, {k})")
+                np.ctypeslib.as_array(values_ptr, shape=(n, k))[:] = v
+            return 0
+        except BaseException as exc:
+            errors.append(exc)
+            return 1
+
+    return lidar_wrapper.LiDARScanReturnReadCallback(_read)
+
+
+@dataclass
+class VirtualMissData:
+    """A scan's gap-filled misses in the compact form the point cloud holds them in.
+
+    Read with :meth:`LiDARCloud.getVirtualMisses` and restored with
+    :meth:`LiDARCloud.setVirtualMisses`, so a gap-fill result can be kept with a scan and attached
+    again later without the scan's returns. It is a few megabytes for a raster of a hundred million
+    pulses.
+
+    A miss in row ``r`` and column ``c`` has zenith ``zenith_per_row[r]`` (or
+    ``zenith_offset + zenith_step*r`` when the table is empty) and azimuth
+    ``azimuth_offset + azimuth_column_step*c + azimuth_row_step*r`` (plus ``azimuth_per_row[r]``
+    when that table is not empty), measured in the frame below; it was fired at
+    ``t0 + c*line_period + r*pulse_period``, with the column period taken as
+    ``Ntheta*pulse_period`` when ``line_period`` is zero.
+    """
+    #: Rows of the raster the misses lie on
+    Ntheta: int = 0
+    #: Columns of that raster
+    Nphi: int = 0
+    #: One bit per raster cell, row-major (bit ``row*Nphi + column``, 64 to a word, least
+    #: significant first), set where the cell holds a miss; a numpy uint64 array
+    vacant: Any = None
+    #: Zenith of row 0 [rad]
+    zenith_offset: float = 0.0
+    #: Zenith advance per row [rad]
+    zenith_step: float = 0.0
+    #: Azimuth of row 0, column 0 [rad]
+    azimuth_offset: float = 0.0
+    #: Azimuth advance per column [rad]
+    azimuth_column_step: float = 0.0
+    #: Azimuth advance per row [rad]
+    azimuth_row_step: float = 0.0
+    #: Whether the angles are measured in the fitted frame rather than the world frame
+    tilted_frame: bool = False
+    #: First axis of the fitted frame
+    frame_x: vec3 = field(default_factory=lambda: vec3(1, 0, 0))
+    #: Second axis of the fitted frame
+    frame_y: vec3 = field(default_factory=lambda: vec3(0, 1, 0))
+    #: Third axis of the fitted frame: the scanner head's rotation axis
+    frame_z: vec3 = field(default_factory=lambda: vec3(0, 0, 1))
+    #: Zenith of each row [rad] where the sweep is not linear in the row; empty otherwise
+    zenith_per_row: Any = None
+    #: Azimuth offset of each row [rad]; empty when there is none
+    azimuth_per_row: Any = None
+    #: RMS residual of the zenith fit [rad]
+    zenith_residual: float = 0.0
+    #: Whether the misses report ``gapfillMisses_code``
+    add_flags: bool = False
+    #: Whether the misses report a reconstructed ``timestamp``
+    has_timestamps: bool = False
+    #: Time of the pulse at row 0, column 0 [s]
+    t0: float = 0.0
+    #: Time between consecutive pulses of a column [s]
+    pulse_period: float = 1.0
+    #: Time from one column's first pulse to the next column's [s]; 0 for a continuous pulse train
+    line_period: float = 0.0
+    #: Origin the misses of a static scan are fired from
+    origin: vec3 = field(default_factory=lambda: vec3(0, 0, 0))
+    #: Moving-platform scan: each miss is fired from the platform pose at its time
+    moving: bool = False
+
+    def __post_init__(self):
+        import numpy as np
+        self.vacant = np.ascontiguousarray(self.vacant if self.vacant is not None else [], dtype=np.uint64).ravel()
+        self.zenith_per_row = np.ascontiguousarray(
+            self.zenith_per_row if self.zenith_per_row is not None else [], dtype=np.float64).ravel()
+        self.azimuth_per_row = np.ascontiguousarray(
+            self.azimuth_per_row if self.azimuth_per_row is not None else [], dtype=np.float64).ravel()
+        for name in ("frame_x", "frame_y", "frame_z", "origin"):
+            if not isinstance(getattr(self, name), vec3):
+                raise ValueError(f"{name} must be a vec3, got {type(getattr(self, name)).__name__}")
+
+    def _to_record(self) -> dict:
+        self.__post_init__()  # re-validate fields assigned after construction
+        record = {k: getattr(self, k) for k in (
+            "Ntheta", "Nphi", "vacant", "zenith_offset", "zenith_step", "azimuth_offset",
+            "azimuth_column_step", "azimuth_row_step", "tilted_frame", "zenith_per_row",
+            "azimuth_per_row", "zenith_residual", "add_flags", "has_timestamps", "t0",
+            "pulse_period", "line_period", "moving")}
+        for k in ("frame_x", "frame_y", "frame_z", "origin"):
+            v = getattr(self, k)
+            record[k] = (v.x, v.y, v.z)
+        return record
+
+    @classmethod
+    def _from_record(cls, record: dict) -> "VirtualMissData":
+        kwargs = dict(record)
+        for k in ("frame_x", "frame_y", "frame_z", "origin"):
+            kwargs[k] = vec3(*kwargs[k])
+        return cls(**kwargs)
+
+
+class VirtualMissRange(NamedTuple):
+    """A range of a scan's virtualized gap-filled misses (see :meth:`LiDARCloud.getVirtualMissRange`)."""
+    #: ``(count, 3)`` float32 position of each miss
+    xyz: Any
+    #: ``(count,)`` float64 reconstructed time of each miss [s]; NaN where the misses carry no time
+    timestamp: Any
+    #: ``(count,)`` int32 raster row of each miss
+    row: Any
+    #: ``(count,)`` int32 raster column of each miss
+    column: Any
+    #: ``(count, 3)`` float32 emission origin of each miss
+    origin: Any
 
 
 class LiDARCloud:
@@ -854,7 +1090,13 @@ class LiDARCloud:
         return lidar_wrapper.getLiDARScanMaxReturns(self._cloud_ptr, scanID)
 
     def setScanMaxReturns(self, scanID: int, max_returns: int):
-        """Set the maximum returns per pulse used in single/limited-return mode (must be >= 1)."""
+        """Set the maximum returns per pulse used in single/limited-return mode (must be >= 1).
+
+        The cap applies only in ``RETURN_MODE_SINGLE``; ``RETURN_MODE_MULTI`` reports every detected
+        return and ignores it (helios-core 1.3.99+ prints a warning at :meth:`syntheticScan` when it
+        is not 1 in that mode). To model an instrument that records up to N echoes per pulse, use
+        ``RETURN_MODE_SINGLE`` with ``max_returns=N`` and ``SINGLE_RETURN_FIRST``.
+        """
         if scanID < 0:
             raise ValueError("Scan ID must be non-negative")
         if max_returns < 1:
@@ -1379,6 +1621,8 @@ class LiDARCloud:
         """
         validate_positive_value(Lmax, 'Lmax', 'triangulateHitPoints')
         validate_positive_value(max_aspect_ratio, 'max_aspect_ratio', 'triangulateHitPoints')
+        # A sink exception stashed by an earlier failed call must not surface from this one.
+        self._triangulation_sink_error = None
         lidar_wrapper.lidarTriangulateHitPoints(self._cloud_ptr, Lmax, max_aspect_ratio)
         # A triangulation sink runs during the call above. An exception raised inside it was
         # swallowed by ctypes and stashed; surface it now rather than reporting success.
@@ -1850,7 +2094,7 @@ class LiDARCloud:
             self._cloud_ptr, scanID, gapfill_grid_only, add_flags
         )
 
-    def getVirtualMissCount(self) -> int:
+    def getVirtualMissCount(self, scanID: Optional[int] = None) -> int:
         """
         Number of gap-filled misses currently held in virtualized form.
 
@@ -1859,10 +2103,19 @@ class LiDARCloud:
         points are counted by :meth:`getHitCount` and readable through every accessor, but
         occupy no per-point storage.
 
+        Args:
+            scanID: Count only this scan's misses (helios-core 1.3.100+). ``None`` (the
+                default) counts every scan's.
+
         Raises:
-            RuntimeError: If the native library predates helios-core v1.3.84
+            ValueError: If ``scanID`` is negative
+            RuntimeError: If the native library predates helios-core v1.3.84 (v1.3.100 with
+                ``scanID``)
         """
-        return lidar_wrapper.getLiDARVirtualMissCount(self._cloud_ptr)
+        if scanID is None:
+            return lidar_wrapper.getLiDARVirtualMissCount(self._cloud_ptr)
+        self._validate_scan_id(scanID)
+        return lidar_wrapper.getLiDARVirtualMissCountScan(self._cloud_ptr, scanID)
 
     def getCroppedReturnStats(self) -> dict:
         """
@@ -2104,7 +2357,8 @@ class LiDARCloud:
             context: Helios Context containing geometry to scan
             rays_per_pulse: Number of rays per pulse (None=discrete-return, typical: 100)
             pulse_distance_threshold: Distance threshold for aggregating hits (meters, required for waveform)
-            scan_grid_only: If True, only scan within defined grid cells
+            scan_grid_only: If True, only scan within defined grid cells (an error is raised if
+                the cloud has no grid cells)
             record_misses: If True, record miss/sky points where rays don't hit geometry
             append: If True, append to existing hits; if False, clear existing hits
             return_mode: Optional :class:`ReturnMode` (MULTI or SINGLE) for analytic-waveform scans.
@@ -3150,6 +3404,563 @@ class LiDARCloud:
             raise ValueError(f"point must be a vec3, got {type(point).__name__}")
         return lidar_wrapper.getLiDARNominalScanGridCell(
             self._cloud_ptr, scanID, (point.x, point.y, point.z))
+
+    # ---- helios-core 1.3.100: large point clouds (streamed, chunked, virtual misses) ---- #
+
+    @staticmethod
+    def _validate_scan_id(scanID) -> None:
+        if isinstance(scanID, bool) or not isinstance(scanID, int) or scanID < 0:
+            raise ValueError(f"scanID must be a non-negative integer, got {scanID!r}")
+
+    def triangulateHitPointsStreamed(self, sources: Sequence[ScanReturnSource], Lmax: float,
+                                     max_aspect_ratio: float = 4.0,
+                                     scalar_field: Optional[str] = None,
+                                     threshold: float = 0.0,
+                                     comparator: Optional[str] = None) -> None:
+        """
+        Triangulate scans whose returns are read through callbacks instead of being stored.
+
+        Gives each voxel the leaf-angle sums :meth:`triangulateHitPoints` gives it, from which
+        :meth:`beginLeafArea` and :meth:`calculateLeafArea` get G(theta), without a single hit
+        point being stored. Each scan's returns are read from its :class:`ScanReturnSource` in
+        blocks, and only what the triangulation needs of the returns inside the grid is kept
+        while that scan is triangulated (see :meth:`estimateTriangulationMemory`). The mesh is not
+        retained: set a callback with :meth:`setTriangulationSink` to receive each scan's
+        triangles.
+
+        The result is that of :meth:`triangulateHitPoints` on a cloud that stores every return of
+        every scan in the order its source supplies them: the same triangles, kept by the same
+        filters, and the same sums to the last bit. A source supplies each return's position and,
+        for multi-return data, its ``"target_index"``, ``"target_count"`` and ``"timestamp"``;
+        ``"is_miss"`` if it includes misses. Each source is read up to three times. Every scan is
+        triangulated in one call because the multi-return decisions are shared between scans.
+
+        With ``scalar_field``, a return is not triangulated if ``scalar (comparator) threshold``,
+        as in the filtered overload of the native ``LiDARcloud::triangulateHitPoints()``; a return
+        whose value is NaN is kept, as is every return when the source does not list the label. The call honors the
+        cancellation flag, as :meth:`triangulateHitPoints` does.
+
+        Args:
+            sources: One source per scan, in scan order. A scan with no returns takes a source
+                whose ``count`` is 0.
+            Lmax: Maximum allowable length of triangle sides
+            max_aspect_ratio: Maximum allowable aspect ratio of triangles (default 4.0)
+            scalar_field: Optional label of a scalar the sources supply to filter on
+            threshold: Filter threshold (used with ``scalar_field``)
+            comparator: One of ``">"``, ``"<"`` or ``"="`` (required with ``scalar_field``)
+
+        Raises:
+            ValueError: If an argument is invalid
+            HeliosError: If the cloud holds hit points, has no grid or has a moving-platform scan,
+                if a source lists ``"origin_x"``/``"origin_y"``/``"origin_z"``, or if a scan's
+                triangulation would need more memory than :meth:`setMaxTriangulationMemory` allows.
+                The previous triangulation is then left as it was.
+            Exception: An exception raised by a source's ``read`` aborts the call and is re-raised.
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        sources = list(sources)
+        for src in sources:
+            if not isinstance(src, ScanReturnSource):
+                raise ValueError(f"every source must be a ScanReturnSource, got {type(src).__name__}")
+        validate_positive_value(Lmax, 'Lmax', 'triangulateHitPointsStreamed')
+        validate_positive_value(max_aspect_ratio, 'max_aspect_ratio', 'triangulateHitPointsStreamed')
+        if scalar_field is not None:
+            if not isinstance(scalar_field, str) or not scalar_field:
+                raise ValueError("scalar_field must be a non-empty string")
+            if comparator not in (">", "<", "="):
+                raise ValueError(f"comparator must be one of '>', '<' or '=', got {comparator!r}")
+        elif comparator is not None:
+            raise ValueError("comparator is only used together with scalar_field")
+
+        errors: list = []
+        reader = _make_scan_return_reader(sources, errors)
+        # A sink exception stashed by an earlier failed call must not surface from this one.
+        self._triangulation_sink_error = None
+        try:
+            lidar_wrapper.triangulateLiDARHitPointsStreamed(
+                self._cloud_ptr, [src.count for src in sources], [src.labels for src in sources],
+                reader, Lmax, max_aspect_ratio, scalar_field, threshold, comparator)
+        except Exception:
+            # The source's own exception is the cause of the native error; report it, and drop
+            # any sink exception so it does not surface on a later, unrelated call.
+            if errors:
+                self._triangulation_sink_error = None
+                raise errors[0]
+            self._raise_pending_callback_error()
+            raise
+        if errors:
+            self._triangulation_sink_error = None
+            raise errors[0]
+        # A triangulation sink runs during the call; surface an exception it raised.
+        self._raise_pending_callback_error()
+
+    def estimateTriangulationMemory(self, point_count: int, triangles_held: bool = True) -> int:
+        """
+        Estimate the memory triangulating one scan needs, in bytes.
+
+        The Delaunay tessellation of a scan needs all of the scan's triangulated returns at once,
+        and its working memory is several times what the returns themselves occupy. This is the
+        peak for a scan of ``point_count`` triangulated returns, on top of the hit points the
+        cloud stores (see :meth:`estimateHitPointMemory`). The triangulated returns are those
+        inside the grid: the first return of each pulse for multi-return data, or the returns a
+        scalar-field filter keeps.
+
+        Args:
+            point_count: Number of returns of the scan that are triangulated
+            triangles_held: Whether the scan's triangles are held while it is triangulated, which
+                :meth:`triangulateHitPoints` always does and :meth:`triangulateHitPointsStreamed`
+                does only when a sink is set (see :meth:`setTriangulationSink`)
+
+        Returns:
+            Approximate bytes
+
+        Raises:
+            ValueError: If ``point_count`` is negative
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        if isinstance(point_count, bool) or not isinstance(point_count, int) or point_count < 0:
+            raise ValueError(f"point_count must be a non-negative integer, got {point_count!r}")
+        return lidar_wrapper.estimateLiDARTriangulationMemory(self._cloud_ptr, point_count, triangles_held)
+
+    def setMaxTriangulationMemory(self, max_bytes: int) -> None:
+        """
+        Limit the memory a triangulation may need before it is refused with an error.
+
+        Before triangulating, :meth:`triangulateHitPoints` and
+        :meth:`triangulateHitPointsStreamed` add up what each scan will need -- the stored hit
+        points, the triangles retained from earlier scans, and the scan's own tessellation
+        (:meth:`estimateTriangulationMemory`) -- and raise an error naming the scan and the amounts
+        if that exceeds this limit, leaving the triangulation the cloud already held as it was.
+        Without the check a triangulation too large for the machine does not fail cleanly: the
+        allocation succeeds and the process is later swapped out or killed.
+
+        The default is four fifths of the machine's physical memory. The check does not see what
+        other processes are using, nor a memory limit placed on the process (a container's, for
+        example), which should be set here by hand.
+
+        Args:
+            max_bytes: Limit in bytes, or 0 to disable the check
+
+        Raises:
+            ValueError: If ``max_bytes`` is negative
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 0:
+            raise ValueError(f"max_bytes must be a non-negative integer, got {max_bytes!r}")
+        lidar_wrapper.setLiDARMaxTriangulationMemory(self._cloud_ptr, max_bytes)
+
+    def getMaxTriangulationMemory(self) -> int:
+        """
+        Current limit on the memory a triangulation may need (see :meth:`setMaxTriangulationMemory`).
+
+        Returns:
+            Limit in bytes, or 0 if there is none (also the default where the operating system
+            does not report its physical memory)
+
+        Raises:
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        return lidar_wrapper.getLiDARMaxTriangulationMemory(self._cloud_ptr)
+
+    def gapfillMissesStreamed(self, scanID: int, source: ScanReturnSource,
+                              gapfill_grid_only: bool = False, add_flags: bool = False) -> int:
+        """
+        Gap-fill a scan whose returns are not stored in the point cloud.
+
+        Gives the scan the same virtualized misses :meth:`gapfillMisses` would give it if its
+        returns were stored in the cloud, reading them instead from ``source`` a block at a time,
+        so that the memory used does not grow with the number of returns. The returns are read
+        more than once: a scan with row/column indices, or one whose timestamps lie on its
+        declared pulse clock, in one or two passes; a real scanner's timestamped scan, whose pulse
+        period and raster are measured from the returns, in about thirty (most of them reading
+        only the timestamps).
+
+        The route is chosen as :meth:`gapfillMisses` chooses it: row/column indices where the
+        source supplies them, otherwise timestamps; a moving-platform scan always by its
+        timestamps. For the timestamp route the source must supply the returns sorted by
+        timestamp. A source with neither is refused. The misses can be read with
+        :meth:`getVirtualMissRange`, kept with :meth:`getVirtualMisses`, and are traced by the
+        chunked leaf-area inversion (see :meth:`beginLeafArea`).
+
+        Args:
+            scanID: Scan to gap-fill; it must hold no stored hit points
+            source: The scan's returns
+            gapfill_grid_only: Fill only the rows whose beams can reach the voxel grid
+                (timestamp route only, as for :meth:`gapfillMisses`)
+            add_flags: Report ``gapfillMisses_code`` = 1 on the misses
+
+        Returns:
+            Number of misses synthesized
+
+        Raises:
+            ValueError: If an argument is invalid
+            HeliosError: If the scan holds stored hit points or the source supplies neither
+                row/column indices nor timestamps
+            Exception: An exception raised by the source's ``read`` aborts the call and is re-raised.
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        self._validate_scan_id(scanID)
+        if not isinstance(source, ScanReturnSource):
+            raise ValueError(f"source must be a ScanReturnSource, got {type(source).__name__}")
+        errors: list = []
+        reader = _make_scan_return_reader([source], errors)
+        try:
+            count = lidar_wrapper.gapfillLiDARMissesStreamed(
+                self._cloud_ptr, scanID, source.count, source.labels, reader,
+                gapfill_grid_only, add_flags)
+        except Exception:
+            if errors:
+                raise errors[0]
+            raise
+        if errors:
+            raise errors[0]
+        return count
+
+    def getVirtualMisses(self, scanID: int) -> VirtualMissData:
+        """
+        Read a scan's virtualized gap-filled misses as a compact record.
+
+        The record holds the scan's raster, which cells are misses, the angular model and the
+        pulse clock, and can be attached to a scan again with :meth:`setVirtualMisses` without
+        the scan's returns.
+
+        Args:
+            scanID: Scan whose misses to read; it must hold virtualized misses (see
+                :meth:`getVirtualMissCount`)
+
+        Returns:
+            VirtualMissData record
+
+        Raises:
+            ValueError: If ``scanID`` is negative
+            HeliosError: If the scan does not exist or holds no virtualized misses
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        self._validate_scan_id(scanID)
+        return VirtualMissData._from_record(lidar_wrapper.getLiDARVirtualMisses(self._cloud_ptr, scanID))
+
+    def setVirtualMisses(self, scanID: int, data: VirtualMissData) -> None:
+        """
+        Give a scan the virtualized gap-filled misses recorded by :meth:`getVirtualMisses`.
+
+        Replaces any virtualized misses the scan holds. The scan's declared raster size becomes the
+        record's, as it does when a gap-fill measures the raster. The misses then behave exactly as
+        they did in the cloud they were read from: they are counted by :meth:`getHitCount`,
+        readable through the hit accessors, and traced by :meth:`calculateLeafArea` and by the
+        chunked inversion (see :meth:`beginLeafArea`). The scan must already exist and be of the
+        kind the record came from (static or moving-platform).
+
+        Args:
+            scanID: Scan to attach the misses to
+            data: Record read by :meth:`getVirtualMisses`
+
+        Raises:
+            ValueError: If ``scanID`` is negative or ``data`` is not a VirtualMissData
+            HeliosError: If the scan does not exist or the record does not fit it
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        self._validate_scan_id(scanID)
+        if not isinstance(data, VirtualMissData):
+            raise ValueError(f"data must be a VirtualMissData, got {type(data).__name__}")
+        lidar_wrapper.setLiDARVirtualMisses(self._cloud_ptr, scanID, data._to_record())
+
+    def getVirtualMissRange(self, scanID: int, first: int, count: int) -> VirtualMissRange:
+        """
+        Compute a range of a scan's virtualized gap-filled misses.
+
+        Misses are numbered within the scan in raster order (row by row, column by column within a
+        row), the order the hit accessors list them in, so a scan's misses can be read in blocks
+        for display or export without ever being stored as points.
+
+        Args:
+            scanID: Scan whose misses to compute
+            first: Index within the scan of the first miss wanted
+            count: Number of misses wanted; ``first + count`` must not exceed
+                ``getVirtualMissCount(scanID)``
+
+        Returns:
+            VirtualMissRange of numpy arrays ``(xyz, timestamp, row, column, origin)``; the origin
+            is the scan origin, or for a moving-platform scan the platform pose at the miss's time
+
+        Raises:
+            ValueError: If an argument is negative
+            HeliosError: If the range exceeds the scan's misses
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        self._validate_scan_id(scanID)
+        for name, value in (("first", first), ("count", count)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer, got {value!r}")
+        return VirtualMissRange(*lidar_wrapper.getLiDARVirtualMissRange(self._cloud_ptr, scanID, first, count))
+
+    def enableLeafAreaChannels(self, subset_label: str = "") -> None:
+        """
+        Gather additional transmission statistics ("channels") in the same walk of the beams as the leaf-area inversion.
+
+        While enabled, every :meth:`calculateLeafArea` call (whole grid or block) and every chunked
+        inversion (:meth:`beginLeafArea` ... :meth:`finishLeafArea`) also inverts, voxel by voxel,
+        three more populations of beams, each solved at G(theta) = 1 (see :class:`LeafAreaChannel`):
+        every beam's first return alone; every return of the beams in a subset, equally weighted;
+        and the first returns of that subset. The beams are walked once, so it costs much less than
+        four separate inversions, and the main inversion's results are unchanged. Read the channels
+        with :meth:`getLeafAreaChannelExtinction`, :meth:`getLeafAreaChannelBeamCount` and
+        :meth:`getLeafAreaChannelMeanPathLength`.
+
+        The subset is named per return by a hit data value: ``subset_label`` nonzero puts the
+        return's pulse in the subset. Every stored return must carry the label, with the same value
+        for every return of a pulse, and the scans must hold no virtualized misses (from
+        :meth:`gapfillMisses`), which carry no data; the inversion raises an error otherwise. Pass
+        an empty label to gather the first-return channel only.
+
+        Used to correct the multi-return bias of equal weighting: with the subset being the pulses
+        whose ray meets a surface beyond the grid, the ratio of the subset's first-return to
+        equal-weighting extinction measures the footprint dilation of first returns, by which the
+        first-return channel can be divided.
+
+        Args:
+            subset_label: Hit data label marking the pulses of the subset, or "" for none
+
+        Raises:
+            ValueError: If ``subset_label`` is not a string
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        if not isinstance(subset_label, str):
+            raise ValueError(f"subset_label must be a string, got {type(subset_label).__name__}")
+        lidar_wrapper.enableLiDARLeafAreaChannels(self._cloud_ptr, subset_label)
+
+    def disableLeafAreaChannels(self) -> None:
+        """
+        Stop gathering the leaf-area channels (see :meth:`enableLeafAreaChannels`) and discard their results.
+
+        Raises:
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        lidar_wrapper.disableLiDARLeafAreaChannels(self._cloud_ptr)
+
+    def leafAreaChannelsEnabled(self) -> bool:
+        """
+        Whether the leaf-area channels are enabled (see :meth:`enableLeafAreaChannels`).
+
+        Raises:
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        return lidar_wrapper.getLiDARLeafAreaChannelsEnabled(self._cloud_ptr)
+
+    @staticmethod
+    def _validate_channel(channel) -> int:
+        if isinstance(channel, bool) or not isinstance(channel, int) or int(channel) not in (0, 1, 2):
+            raise ValueError(f"channel must be a LeafAreaChannel, got {channel!r}")
+        return int(channel)
+
+    def getLeafAreaChannelExtinction(self, channel: LeafAreaChannel):
+        """
+        Extinction coefficient of every grid cell for one leaf-area channel, from the last inversion.
+
+        Args:
+            channel: The channel
+
+        Returns:
+            float32 numpy array, one value per grid cell in grid-cell order [1/m]: leaf area density
+            times G(theta), solved at G = 1. NaN for a cell not inverted or entered by fewer beams
+            than the inversion's minimum.
+
+        Raises:
+            ValueError: If ``channel`` is not a LeafAreaChannel
+            HeliosError: If no inversion has run with channels enabled
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        channel = self._validate_channel(channel)
+        return lidar_wrapper.getLiDARLeafAreaChannelExtinction(self._cloud_ptr, channel, self.getGridCellCount())
+
+    def getLeafAreaChannelBeamCount(self, channel: LeafAreaChannel):
+        """
+        Beams that entered each grid cell for one leaf-area channel, from the last inversion.
+
+        Args:
+            channel: The channel
+
+        Returns:
+            int32 numpy array, one count per grid cell in grid-cell order (0 for a cell not inverted)
+
+        Raises:
+            ValueError: If ``channel`` is not a LeafAreaChannel
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        channel = self._validate_channel(channel)
+        return lidar_wrapper.getLiDARLeafAreaChannelBeamCount(self._cloud_ptr, channel, self.getGridCellCount())
+
+    def getLeafAreaChannelMeanPathLength(self, channel: LeafAreaChannel):
+        """
+        Mean path length through each grid cell of the beams that entered it, for one leaf-area channel.
+
+        Args:
+            channel: The channel
+
+        Returns:
+            float32 numpy array, one value per grid cell in grid-cell order [m]; NaN where the
+            extinction is NaN
+
+        Raises:
+            ValueError: If ``channel`` is not a LeafAreaChannel
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        channel = self._validate_channel(channel)
+        return lidar_wrapper.getLiDARLeafAreaChannelMeanPathLength(self._cloud_ptr, channel, self.getGridCellCount())
+
+    def beginLeafArea(self, min_voxel_hits: int, element_width: float,
+                      Gtheta: Optional[Union[float, List[float]]] = None,
+                      ijk_min=None, ijk_max=None) -> None:
+        """
+        Begin a leaf-area inversion whose returns are supplied in chunks.
+
+        The chunked inversion gives the results of :meth:`calculateLeafArea` without the returns
+        ever being stored in the point cloud: each scan's returns are passed through
+        :meth:`addLeafAreaChunk` a chunk at a time, added to per-voxel sums and dropped, so the
+        memory used is that of the voxel grid plus one chunk however many returns the scans hold.
+        The sequence is::
+
+            lidar.beginLeafArea(1, 0.05, Gtheta=0.5)
+            for scanID in scans:
+                for xyz, values in chunks_of(scanID):        # in time order
+                    lidar.addLeafAreaChunk(scanID, xyz, labels, values)
+                lidar.endLeafAreaScan(scanID)
+            lidar.finishLeafArea()   # writes the same per-voxel results as calculateLeafArea()
+
+        The scans and the voxel grid must have been added first, and a scan's gap-filled misses
+        (see :meth:`gapfillMissesStreamed` and :meth:`setVirtualMisses`) are traced with it. Hit
+        points stored in the cloud take no part, but the cloud must not change under the inversion:
+        adding, deleting or transforming hit points, gap-filling a scan or changing the grid before
+        :meth:`finishLeafArea` is an error. Only one inversion can be in progress, and an error
+        raised by any of its calls cancels it, leaving the grid's results as they were.
+
+        Args:
+            min_voxel_hits: Minimum number of beams that must have entered a voxel for its leaf
+                area to be inverted; voxels with fewer beams are assigned zero leaf area
+            element_width: Characteristic vegetation element width [m]; <= 0 reports sampling-only
+                uncertainty
+            Gtheta: G(theta) source. ``None`` (default) takes it per voxel from the triangulation,
+                which must have been computed (with :meth:`triangulateHitPoints` or
+                :meth:`triangulateHitPointsStreamed`). A float in (0, 1] applies one value to every
+                voxel; a sequence gives one value in (0, 1] per grid cell, in grid-cell order.
+            ijk_min: Lattice index (i, j, k) of the first cell of a block to invert; with
+                ``ijk_max``, only the cells in the block are inverted and the per-voxel sums are
+                sized to the block. ``None`` (default) inverts the whole grid.
+            ijk_max: Lattice index of the block's last cell, inclusive
+
+        Raises:
+            ValueError: If an argument is invalid
+            HeliosError: If an inversion is already in progress, no triangulation is available when
+                ``Gtheta`` is ``None``, or the grid is not a regular lattice for a block
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        import numbers
+        if isinstance(min_voxel_hits, bool) or not isinstance(min_voxel_hits, numbers.Integral):
+            raise ValueError(f"min_voxel_hits must be an integer, got {min_voxel_hits!r}")
+        if isinstance(element_width, bool) or not isinstance(element_width, numbers.Real):
+            raise ValueError(f"element_width must be a number, got {element_width!r}")
+        if (ijk_min is None) != (ijk_max is None):
+            raise ValueError("ijk_min and ijk_max must be given together")
+        min_voxel_hits = int(min_voxel_hits)
+
+        if Gtheta is None:
+            mode, scalar, per_cell = 0, 0.0, None
+        elif isinstance(Gtheta, numbers.Real) and not isinstance(Gtheta, bool):
+            if not (0.0 < float(Gtheta) <= 1.0):
+                raise ValueError(f"Gtheta must be in (0, 1], got {Gtheta}")
+            mode, scalar, per_cell = 1, float(Gtheta), None
+        else:
+            per_cell = [float(g) for g in Gtheta]
+            if not per_cell:
+                raise ValueError("A per-cell Gtheta sequence must contain at least one value")
+            bad = [g for g in per_cell if not (0.0 < g <= 1.0)]
+            if bad:
+                raise ValueError(f"Every per-cell Gtheta value must be in (0, 1], got {bad[0]!r}")
+            mode, scalar = 2, 0.0
+        lidar_wrapper.beginLiDARLeafArea(self._cloud_ptr, mode, scalar, per_cell, min_voxel_hits,
+                                         float(element_width), ijk_min, ijk_max)
+
+    def addLeafAreaChunk(self, scanID: int, xyz, labels: Optional[List[str]] = None, values=None) -> None:
+        """
+        Add one chunk of a scan's returns to the chunked leaf-area inversion.
+
+        The arguments follow :meth:`addHitPointsBulk`: ``xyz`` holds N positions and ``values``
+        holds N rows of one value per label, with NaN marking a value the return does not carry.
+        The labels read are ``timestamp``, ``target_index``, ``target_count``, ``is_miss`` and, for
+        a moving-platform scan, ``origin_x``, ``origin_y``, ``origin_z``; any other label is
+        ignored. Nothing is stored.
+
+        One scan is received at a time, and each must be closed with :meth:`endLeafAreaScan`. The
+        first chunk of a scan fixes its labels and how its returns are grouped into beams:
+
+        - If every return of the chunk carries a timestamp, returns are grouped into pulses by
+          shared timestamp. Each later chunk's earliest timestamp must then be later than every
+          timestamp already received, so that no pulse is split between chunks; returns need not
+          be ordered within a chunk. Recorded misses must be supplied in that time order with the
+          returns.
+        - Otherwise every return is its own beam, and chunks may come in any order.
+
+        Args:
+            scanID: Scan the returns belong to
+            xyz: ``(N, 3)`` float64 positions
+            labels: Names of the per-return values supplied
+            values: ``(N, len(labels))`` float64 values, NaN where a return lacks the value
+
+        Raises:
+            ValueError: If an array has the wrong shape or ``values`` is missing while ``labels``
+                was supplied
+            HeliosError: If no inversion is in progress, the chunk breaks the time order, or the
+                scan is not the one being received (the inversion is then cancelled)
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        self._validate_scan_id(scanID)
+        if isinstance(labels, str):
+            raise ValueError("labels must be a list of strings, not a single string")
+        lidar_wrapper.addLiDARLeafAreaChunk(self._cloud_ptr, scanID, xyz, labels, values)
+
+    def endLeafAreaScan(self, scanID: int) -> None:
+        """
+        Close a scan of the chunked leaf-area inversion.
+
+        Traces the scan's gap-filled misses that no chunk has reached yet, and raises the errors
+        that can only be judged over a whole scan: timestamps that do not identify pulses, and
+        return numbering that contradicts them (as :meth:`calculateLeafArea` does). A scan that has
+        gap-filled misses but no returns is traced by calling this alone. Every scan holding
+        gap-filled misses must be closed before :meth:`finishLeafArea`.
+
+        Args:
+            scanID: Scan to close
+
+        Raises:
+            ValueError: If ``scanID`` is negative
+            HeliosError: If no inversion is in progress or a whole-scan check fails
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        self._validate_scan_id(scanID)
+        lidar_wrapper.endLiDARLeafAreaScan(self._cloud_ptr, scanID)
+
+    def finishLeafArea(self) -> None:
+        """
+        Finish the chunked leaf-area inversion: invert every voxel and store its results.
+
+        Writes the per-voxel results :meth:`calculateLeafArea` writes (leaf area, G(theta), beam
+        count, relative density index, path length statistics, variance) and the tally
+        :meth:`getCroppedReturnStats` reports, then ends the session.
+
+        Raises:
+            HeliosError: If no inversion is in progress or a scan with gap-filled misses was not
+                closed
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        lidar_wrapper.finishLiDARLeafArea(self._cloud_ptr)
+
+    def cancelLeafArea(self) -> None:
+        """
+        Abandon the chunked leaf-area inversion in progress, if any, leaving the grid's results as they were.
+
+        Raises:
+            RuntimeError: If the native library predates helios-core v1.3.100
+        """
+        lidar_wrapper.cancelLiDARLeafArea(self._cloud_ptr)
 
     def is_available(self) -> bool:
         """

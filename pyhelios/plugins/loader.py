@@ -21,6 +21,62 @@ class LibraryLoadError(Exception):
     pass
 
 
+# LLVM (libomp) and Intel (libiomp5) OpenMP runtimes share the KMP code base, which
+# aborts the process with "OMP: Error #15" when a second copy initializes. GNU libgomp
+# copies coexist without that check, so they are deliberately not matched. The optional
+# "-<hex>" suffix covers copies renamed by auditwheel when bundled into a wheel.
+_KMP_OPENMP_RUNTIME_RE = re.compile(r'^lib(?:omp|iomp5)(?:-[0-9a-f]+)?\.(?:dylib|so(?:\.\d+)*)$')
+
+
+def _is_kmp_openmp_runtime(path: str) -> bool:
+    """Whether ``path`` names an LLVM or Intel OpenMP runtime library."""
+    return bool(_KMP_OPENMP_RUNTIME_RE.match(os.path.basename(path)))
+
+
+def _loaded_shared_libraries() -> List[str]:
+    """Paths of the shared libraries currently loaded into this process.
+
+    Implemented for macOS (dyld image list) and Linux (/proc/self/maps); other
+    platforms return an empty list.
+    """
+    system = platform.system()
+    if system == 'Darwin':
+        libsystem = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+        libsystem._dyld_image_count.restype = ctypes.c_uint32
+        libsystem._dyld_image_count.argtypes = []
+        libsystem._dyld_get_image_name.restype = ctypes.c_char_p
+        libsystem._dyld_get_image_name.argtypes = [ctypes.c_uint32]
+        names = []
+        for i in range(libsystem._dyld_image_count()):
+            name = libsystem._dyld_get_image_name(i)
+            if name:
+                names.append(os.fsdecode(name))
+        return names
+    if system == 'Linux':
+        names = []
+        try:
+            with open('/proc/self/maps') as maps:
+                for line in maps:
+                    fields = line.split(None, 5)
+                    if len(fields) == 6 and fields[5].startswith('/'):
+                        names.append(fields[5].strip())
+        except OSError:
+            return []
+        return names
+    return []
+
+
+def _loaded_openmp_runtimes() -> List[str]:
+    """Distinct (symlink-resolved) LLVM/Intel OpenMP runtimes loaded in this process."""
+    runtimes = []
+    for path in _loaded_shared_libraries():
+        if _is_kmp_openmp_runtime(path):
+            resolved = os.path.realpath(path)
+            if resolved not in runtimes:
+                runtimes.append(resolved)
+    return runtimes
+
+
 class MockLibrary:
     """Mock library that provides no-op implementations of all functions."""
     
@@ -226,26 +282,32 @@ class CrossPlatformLibraryLoader:
         load_failures = []
 
         # Try to load primary library
+        openmp_runtimes_before = _loaded_openmp_runtimes()
+
         primary_path = paths.get('primary')
         if primary_path and os.path.exists(primary_path):
             try:
                 self.library = config['loader'](primary_path)
-                logger.info(f"Successfully loaded primary library: {primary_path}")
-                return self.library
             except Exception as e:
                 logger.warning(f"Failed to load primary library {primary_path}: {e}")
                 load_failures.append((primary_path, e))
+            else:
+                logger.info(f"Successfully loaded primary library: {primary_path}")
+                self._check_openmp_runtime_conflict(openmp_runtimes_before, primary_path)
+                return self.library
 
         # Try alternative libraries
         for key, alt_path in paths.items():
             if key.startswith('alt_') and os.path.exists(alt_path):
                 try:
                     self.library = config['loader'](alt_path)
-                    logger.info(f"Successfully loaded alternative library: {alt_path}")
-                    return self.library
                 except Exception as e:
                     logger.warning(f"Failed to load alternative library {alt_path}: {e}")
                     load_failures.append((alt_path, e))
+                else:
+                    logger.info(f"Successfully loaded alternative library: {alt_path}")
+                    self._check_openmp_runtime_conflict(openmp_runtimes_before, alt_path)
+                    return self.library
 
         # No library could be loaded - raise error
         available_files = [f for f in os.listdir(self.plugin_dir) if f.endswith(('.dll', '.dylib', '.so'))] if os.path.exists(self.plugin_dir) else []
@@ -289,6 +351,52 @@ class CrossPlatformLibraryLoader:
         error_msg += f"Plugin directory: {self.plugin_dir}"
 
         raise LibraryLoadError(error_msg)
+
+    @staticmethod
+    def _check_openmp_runtime_conflict(runtimes_before: List[str], library_path: str) -> None:
+        """Fail if loading ``library_path`` brought a second LLVM/Intel OpenMP runtime.
+
+        Two such runtimes in one process abort it with "OMP: Error #15" at the first
+        OpenMP region of the second one, with no Python traceback. Initialization is
+        lazy, so raising here, before any Helios code runs, replaces that abort with
+        an actionable error. A conflict between runtimes loaded by other packages is
+        not PyHelios's to report.
+        """
+        runtimes_after = _loaded_openmp_runtimes()
+        added = [r for r in runtimes_after if r not in runtimes_before]
+        if not added or len(runtimes_after) < 2:
+            return
+
+        existing = [r for r in runtimes_after if r not in added]
+        if os.getenv('KMP_DUPLICATE_LIB_OK', '').lower() in ('1', 'true', 'yes', 'on'):
+            logger.warning(
+                f"Multiple OpenMP runtimes are loaded ({', '.join(runtimes_after)}); "
+                f"continuing because KMP_DUPLICATE_LIB_OK is set."
+            )
+            return
+
+        target = existing[0]
+        prefix = os.path.dirname(os.path.dirname(target))
+        include_dir = os.path.join(prefix, 'include')
+        if not os.path.exists(os.path.join(include_dir, 'omp.h')):
+            include_dir = '<directory containing omp.h>'
+
+        raise LibraryLoadError(
+            f"Conflicting OpenMP runtimes: the Helios library {library_path} links\n"
+            f"  {', '.join(added)}\n"
+            f"but this Python process had already loaded a different OpenMP runtime:\n"
+            f"  {', '.join(existing)}\n\n"
+            f"Two OpenMP runtimes in one process abort it (\"OMP: Error #15\") the first time "
+            f"both are used, so PyHelios stopped here instead.\n\n"
+            f"To fix this, rebuild PyHelios against the runtime already in use:\n"
+            f"  build_scripts/build_helios --clean \\\n"
+            f"    \"--cmake-args=-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp\" \\\n"
+            f"    --cmake-args=-DOpenMP_CXX_LIB_NAMES=omp \\\n"
+            f"    --cmake-args=-DOpenMP_omp_LIBRARY={target} \\\n"
+            f"    --cmake-args=-DOpenMP_CXX_INCLUDE_DIR={include_dir}\n"
+            f"or build without OpenMP (single-threaded Helios):\n"
+            f"  build_scripts/build_helios --clean --cmake-args=-DENABLE_OPENMP=OFF\n"
+        )
 
     @staticmethod
     def _extract_missing_libraries(load_failures) -> list:
@@ -567,6 +675,7 @@ def detect_available_plugins() -> List[str]:
             'lidar': ['createLiDARcloud', 'addLiDARScan'],
             'aeriallidar': ['createAerialLiDARmodel'],
             'plantarchitecture': ['createPlantArchitecture'],
+            'simplecanopy': ['createSimpleCanopyModel'],
             'voxelintersection': ['voxelIntersection'],
             'syntheticannotation': ['createSyntheticAnnotation'],
             'parameteroptimization': ['createParameterOptimization'],

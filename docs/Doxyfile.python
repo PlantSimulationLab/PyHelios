@@ -142,6 +142,7 @@ INPUT                  = pyhelios \
                          docs/plugin_physicsengine.md \
                          docs/plugin_plantarchitecture.md \
                          docs/plugin_planthydraulics.md \
+                         docs/plugin_simplecanopy.md \
                          docs/plugin_soiltransport.md \
                          docs/plugin_radiation.md \
                          docs/plugin_robotics.md \

@@ -1041,79 +1041,22 @@ grep -r "\.png\|\.jpg\|\.xml\|\.glsl" src/
 
 **CRITICAL LESSON FROM PLANTARCHITECTURE INTEGRATION**: PyHelios uses two distinct asset management strategies depending on the distribution method.
 
-#### Stage 1: CMake + Working Directory Pattern (Current Standard)
+#### Stage 1: CMake Asset Copying + `HELIOS_BUILD` (Current Standard)
 
-**For development builds and most current plugins**, use the CMake asset copying + working directory context manager pattern:
+**For development builds and most current plugins**, CMake copies the assets into the build directory and the native code finds them through the `HELIOS_BUILD` environment variable:
 
 **CMake Level (already implemented for most plugins)**:
 - CMake automatically copies assets to `build/plugins/yourplugin/` during build
 - Assets include `copy_obj_assets`, `copy_texture_assets`, etc. targets
 - No manual Python asset copying required
 
-**Python Level (required for all plugins with assets)**:
-```python
-from contextlib import contextmanager
-from .assets import get_asset_manager
+**Native Level**: the plugin must open every shipped asset through `helios::resolveFilePath()` (or `resolvePluginAsset()`, or a Context loader such as `loadXML()`/`loadOBJ()` that calls it). These try the working directory, then `$HELIOS_BUILD`. A bare `std::ifstream("plugins/yourplugin/...")` only works when the process happens to run from the build directory; fix that in Helios rather than working around it in PyHelios.
 
-@contextmanager
-def _yourplugin_working_directory():
-    """
-    Context manager that temporarily changes working directory to where YourPlugin assets are located.
+**Python Level**: nothing to add. `pyhelios/__init__.py` sets `HELIOS_BUILD` at import, for both source checkouts and wheel installs. **Never call `os.chdir`** to make an asset resolve: the working directory belongs to the whole host process, so a `chdir` races across threads and moves the caller's relative paths (GitHub issue #22).
 
-    YourPlugin C++ code uses hardcoded relative paths like "plugins/yourplugin/assets/"
-    expecting assets relative to working directory. This manager temporarily changes to the build
-    directory where assets are actually located.
-    """
-    # Find the build directory containing YourPlugin assets
-    asset_manager = get_asset_manager()
-    working_dir = asset_manager._get_helios_build_path()
-
-    if working_dir and working_dir.exists():
-        yourplugin_assets = working_dir / 'plugins' / 'yourplugin'
-    else:
-        # Fallback to development paths
-        current_dir = Path(__file__).parent
-        repo_root = current_dir.parent
-        build_lib_dir = repo_root / 'pyhelios_build' / 'build' / 'lib'
-        working_dir = build_lib_dir.parent
-        yourplugin_assets = working_dir / 'plugins' / 'yourplugin'
-
-        if not build_lib_dir.exists():
-            raise RuntimeError(
-                f"PyHelios build directory not found at {build_lib_dir}. "
-                f"YourPlugin requires native libraries to be built. "
-                f"Run: build_scripts/build_helios --plugins yourplugin"
-            )
-
-    if not yourplugin_assets.exists():
-        raise RuntimeError(
-            f"YourPlugin assets not found at {yourplugin_assets}. "
-            f"Build system failed to copy YourPlugin assets. "
-            f"Run: build_scripts/build_helios --clean --plugins yourplugin"
-        )
-
-    # Change to the build directory temporarily
-    original_dir = os.getcwd()
-    try:
-        os.chdir(working_dir)
-        logger.debug(f"Changed working directory to {working_dir} for YourPlugin asset access")
-        yield working_dir
-    finally:
-        os.chdir(original_dir)
-        logger.debug(f"Restored working directory to {original_dir}")
-
-# Use in plugin operations
-class YourPlugin:
-    def __init__(self, context: Context):
-        # Create plugin instance with asset-aware working directory
-        with _yourplugin_working_directory():
-            self._plugin_ptr = plugin_wrapper.createYourPlugin(context.getNativePtr())
-
-    def some_method(self):
-        # Use working directory for operations requiring assets
-        with _yourplugin_working_directory():
-            return plugin_wrapper.yourPluginMethod(self._plugin_ptr, ...)
-```
+Two things still matter in Python:
+- **Make user-supplied relative paths absolute** before passing them to native code (see `_resolve_user_path()` in `PlantArchitecture.py` and `Visualizer.py`). Native lookup falls back to `HELIOS_BUILD`, so a relative path missing from the caller's directory could otherwise silently pick up a same-named file from the build directory.
+- **Test from an unrelated working directory.** `tests/test_working_directory_unchanged.py` runs each plugin's asset-loading calls from an empty directory and asserts that nothing calls `os.chdir`; add your plugin there.
 
 #### Stage 2: Python Asset Copying (Future Wheel Distribution)
 
@@ -1125,7 +1068,7 @@ def _copy_yourplugin_assets(self) -> None:
     Copy YourPlugin runtime assets to expected locations for wheel distribution.
 
     NOTE: This is Stage 2 asset management for future wheel distribution.
-    Most plugins currently use Stage 1 (CMake + working directory) pattern.
+    Most plugins currently use the Stage 1 (CMake + HELIOS_BUILD) pattern.
     """
     # Implementation for when needed...
 ```
@@ -1151,9 +1094,9 @@ plugin_asset_dirs = {
 - **Exclude**: Source files (`.blend`, development tools, documentation)
 - **Verify**: Check helios-core/plugins/yourplugin/assets/ for directory structure
 
-**Why This Is Required**: The working directory context manager looks for assets via the asset manager. During wheel builds, `prepare_wheel.py` organizes assets in `pyhelios_build/build/assets_for_wheel/`, then `setup.py`'s custom build command copies them into the wheel. This keeps the source tree (`pyhelios/`) clean of all generated files.
+**Why This Is Required**: Native code finds assets through `HELIOS_BUILD`, which the asset manager points at the packaged build directory in a wheel. During wheel builds, `prepare_wheel.py` organizes assets in `pyhelios_build/build/assets_for_wheel/`, then `setup.py`'s custom build command copies them into the wheel. This keeps the source tree (`pyhelios/`) clean of all generated files.
 
-**INTEGRATION RULE**: New plugins should follow the **Stage 1 pattern** (CMake + working directory context manager) like WeberPennTree, Visualizer, and PlantArchitecture, **AND** must be added to `plugin_asset_dirs` in `prepare_wheel.py` for wheel distribution.
+**INTEGRATION RULE**: New plugins should follow the **Stage 1 pattern** (CMake + `HELIOS_BUILD`) like WeberPennTree, Visualizer, and PlantArchitecture, **AND** must be added to `plugin_asset_dirs` in `prepare_wheel.py` for wheel distribution.
 
 **BUILD ARTIFACT POLICY**: All generated files (libraries, assets, build outputs) remain in `pyhelios_build/` and are NEVER copied to the source tree. Wheel packaging uses custom build commands to copy from `pyhelios_build/build/` to temporary build directories.
 
@@ -1164,7 +1107,7 @@ Some plugins may require special asset handling:
 ```python
 # In build_scripts/build_helios.py, most plugins have commented-out asset copying
 # NOTE: Asset copying for yourplugin plugin disabled - Stage 1 asset management
-# uses CMake targets (copy_obj_assets, copy_texture_assets) with working directory context manager
+# uses CMake targets (copy_obj_assets, copy_texture_assets); the native code resolves them through HELIOS_BUILD
 # self._copy_yourplugin_assets()
 
 # Only uncomment and implement if Stage 2 distribution specifically required
@@ -2068,11 +2011,11 @@ print([name for name in dir(helios_lib) if 'yourplugin' in name.lower()])
 # Check asset locations
 find . -name "*.vert" -o -name "*.frag" -o -name "*.xml"
 
-# Check working directory
+# Check where native code looks for assets
 python -c "
-import os
-print('Working directory:', os.getcwd())
-print('Expected assets at: plugins/yourplugin/')
+import os, pyhelios
+print('HELIOS_BUILD:', os.environ.get('HELIOS_BUILD'))
+print('Expected assets at: \$HELIOS_BUILD/plugins/yourplugin/')
 "
 
 # Test asset loading manually
@@ -2382,11 +2325,10 @@ except ImportError as e:
 Simple plugin with asset management:
 
 ```python
-# Asset-aware initialization
-with _weberpenntree_working_directory():
-    self.wpt = wpt_wrapper.createWeberPennTreeWithBuildPluginRootDirectory(
-        context.getNativePtr(), str(build_dir)
-    )
+# The build directory is passed explicitly; the native code resolves its XML library and textures from it
+self.wpt = wpt_wrapper.createWeberPennTreeWithBuildPluginRootDirectory(
+    context.getNativePtr(), str(build_dir)
+)
 ```
 
 ### RadiationModel Example
@@ -2410,9 +2352,8 @@ def __exit__(self, exc_type, exc_value, traceback):
 Plugin with extensive asset requirements:
 
 ```python
-# Asset-aware working directory
-with _visualizer_working_directory():
-    self.visualizer = visualizer_wrapper.create_visualizer(width, height, headless)
+# Shaders, fonts and textures resolve through HELIOS_BUILD; no working-directory change is needed
+self.visualizer = visualizer_wrapper.create_visualizer(width, height, headless)
 
 # Platform-specific error messages
 if not registry.is_plugin_available('visualizer'):
@@ -2512,7 +2453,7 @@ The code reviewer should verify completion of all integration phases:
    - Asset copying implemented in build system
    - **Plugin added to plugin_asset_dirs in prepare_wheel.py for wheel distribution**
    - Assets available at expected locations
-   - Working directory handling if needed
+   - Every shipped asset opened through `helios::resolveFilePath()` (resolved via `HELIOS_BUILD`, never `os.chdir`)
 
 ✅ Phase 7: Testing Integration
    - Test file named to match plugin exactly
@@ -2569,7 +2510,7 @@ Based on previous integrations, watch for these frequent issues:
 - Missing errcheck callbacks causing cryptic ctypes errors
 - Incomplete parameter validation allowing invalid inputs
 - Memory management issues causing segmentation faults
-- Asset paths hardcoded instead of using proper working directories
+- Asset paths hardcoded relative to the working directory instead of resolved through `helios::resolveFilePath()`
 
 **Testing Issues**:
 - **🚨 CRITICAL**: Plugin tests skipping with "Plugin not available" (INTEGRATION FAILED)

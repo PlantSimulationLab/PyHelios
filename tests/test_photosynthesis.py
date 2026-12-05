@@ -787,10 +787,10 @@ class TestC4PhotosynthesisNative:
             # Set a finite gm with a small dHa so it travels through the array layout.
             photo.setFarquharMesophyllConductance(0.4, dha=49.6, uuids=[uuid])
 
-            # 42-element layout: slots 18..21 are (gm_at_25C, dHa, Topt_C, dHd); slots
-            # 38..41 carry the light response curvature theta.
+            # 46-element layout: slots 18..21 are (gm_at_25C, dHa, Topt_C, dHd); slots
+            # 38..41 carry the light response curvature theta and 42..45 the TPU.
             arr = photo.getFarquharModelCoefficients(uuid)
-            assert len(arr) == 42
+            assert len(arr) == 46
             assert arr[18] == pytest.approx(0.4, abs=1e-4)
             assert arr[19] == pytest.approx(49.6, abs=1e-4)
             # Topt was not set, so it must round-trip as the "no optimum" sentinel (-1).

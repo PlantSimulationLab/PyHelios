@@ -11,9 +11,10 @@ import math
 import numbers
 import os
 import weakref
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Union
+from dataclasses import dataclass, field
+from enum import IntEnum
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 from .Context import Context, check_context_alive
 from .exceptions import HeliosInvalidArgumentError
@@ -48,8 +49,6 @@ except ImportError:
             return int2(*value)
         raise ValueError(f"{name} must be int2 or 2-element list/tuple")
 from .validation.core import validate_positive_value
-from .assets import get_asset_manager
-from .assets.working_directory import build_working_directory
 from .plant_architecture_params import (
     BudState,
     LeafShapeValues,
@@ -136,10 +135,10 @@ def _validate_build_parameters(build_parameters: Optional[dict], plant_model: Op
 
 def _resolve_user_path(filepath: Union[str, Path]) -> str:
     """
-    Convert relative paths to absolute paths before changing working directory.
+    Convert a relative path to an absolute one against the caller's working directory.
 
-    This preserves the user's intended file location when the working directory
-    is temporarily changed for C++ asset access. Absolute paths are returned unchanged.
+    Native file lookup falls back to the HELIOS_BUILD directory when a relative path is not found in
+    the working directory, so a user's file is made absolute first. Absolute paths are returned unchanged.
 
     Args:
         filepath: File path to resolve (string or Path object)
@@ -153,70 +152,184 @@ def _resolve_user_path(filepath: Union[str, Path]) -> str:
     return str(path)
 
 
-@contextmanager
-def _plantarchitecture_working_directory():
-    """
-    Context manager that temporarily changes working directory to where PlantArchitecture assets are located.
-
-    PlantArchitecture C++ code uses hardcoded relative paths like "plugins/plantarchitecture/assets/textures/"
-    expecting assets relative to working directory. This manager temporarily changes to the build directory
-    where assets are actually located.
-
-    Raises:
-        RuntimeError: If build directory or PlantArchitecture assets are not found, indicating a build system error.
-    """
-    # Find the build directory containing PlantArchitecture assets
-    # Try asset manager first (works for both development and wheel installations)
-    asset_manager = get_asset_manager()
-    working_dir = asset_manager._get_helios_build_path()
-
-    if working_dir and working_dir.exists():
-        plantarch_assets = working_dir / 'plugins' / 'plantarchitecture'
-    else:
-        # For wheel installations, check packaged assets
-        current_dir = Path(__file__).parent
-        packaged_build = current_dir / 'assets' / 'build'
-
-        if packaged_build.exists():
-            working_dir = packaged_build
-            plantarch_assets = working_dir / 'plugins' / 'plantarchitecture'
-        else:
-            # Fallback to development paths
-            repo_root = current_dir.parent
-            build_lib_dir = repo_root / 'pyhelios_build' / 'build' / 'lib'
-            working_dir = build_lib_dir.parent
-            plantarch_assets = working_dir / 'plugins' / 'plantarchitecture'
-
-            if not build_lib_dir.exists():
-                raise RuntimeError(
-                    f"PyHelios build directory not found at {build_lib_dir}. "
-                    f"PlantArchitecture requires native libraries to be built. "
-                    f"Run: build_scripts/build_helios --plugins plantarchitecture"
-                )
-
-    if not plantarch_assets.exists():
-        raise RuntimeError(
-            f"PlantArchitecture assets not found at {plantarch_assets}. "
-            f"Build system failed to copy PlantArchitecture assets. "
-            f"Run: build_scripts/build_helios --clean --plugins plantarchitecture"
-        )
-
-    # Verify essential assets exist
-    assets_dir = plantarch_assets / 'assets'
-    if not assets_dir.exists():
-        raise RuntimeError(
-            f"PlantArchitecture assets directory not found: {assets_dir}. "
-            f"Essential assets missing. Rebuild with: "
-            f"build_scripts/build_helios --clean --plugins plantarchitecture"
-        )
-
-    with build_working_directory(working_dir):
-        yield working_dir
-
-
 class PlantArchitectureError(Exception):
     """Raised when PlantArchitecture operations fail."""
     pass
+
+
+class PlantJointType(IntEnum):
+    """Type of a joint of a plant's skeleton (helios-core 1.3.98). Values match the native ``PlantJointType``."""
+    ROOT = 0       #: Base of the plant; turns the whole plant
+    SHOOT = 1      #: Attachment of a shoot to its parent (the base shoot has none; ROOT turns it)
+    INTERNODE = 2  #: Base of an internode
+    PETIOLE = 3    #: Base of a petiole
+    PEDUNCLE = 4   #: Base of a peduncle
+
+
+@dataclass(frozen=True, order=True)
+class PlantJointID:
+    """Identifier of one joint of a plant's skeleton, as listed by :meth:`PlantArchitecture.getPlantJoints`.
+
+    Fields that do not apply to a joint's type are 0. Hashable, so it can key a dict of poses.
+    """
+    type: PlantJointType = PlantJointType.ROOT
+    shootID: int = 0
+    node_index: int = 0
+    petiole_index: int = 0
+    bud_index: int = 0
+
+    def _to_list(self) -> List[int]:
+        return [int(self.type), int(self.shootID), int(self.node_index), int(self.petiole_index), int(self.bud_index)]
+
+    @classmethod
+    def _from_list(cls, values: Sequence[int]) -> "PlantJointID":
+        return cls(PlantJointType(values[0]), int(values[1]), int(values[2]), int(values[3]), int(values[4]))
+
+
+@dataclass
+class PlantJointPose:
+    """Offset of a joint from the way the plant grew (helios-core 1.3.98).
+
+    Attributes:
+        pitch_degrees: Tilt of the organ away from its parent axis about the joint's pitch axis
+        yaw_degrees: Rotation of the organ around its parent axis
+        roll_degrees: Rotation of the organ around its own axis
+        length_scale: For an internode or petiole, its length as a multiple of its grown length (1 = unchanged)
+        bend_degrees: For a petiole only (helios-core 1.3.99+), a smooth bend along its length about
+            the joint's pitch axis; positive curls it further from what it grows from, as a positive
+            ``pitch_degrees`` tilts it. The angle between the petiole's base and tip directions
+            changes by the bend, with no kink. Must be 0 for any other joint, and a petiole needs at
+            least two segments to be bent.
+        bend_lateral_degrees: For a petiole only (helios-core 1.3.99+), a sideways bend along its
+            length, positive the way a positive ``yaw_degrees`` turns it. Together with
+            ``bend_degrees`` it forms one bend of the size of their vector sum.
+    """
+    pitch_degrees: float = 0.0
+    yaw_degrees: float = 0.0
+    roll_degrees: float = 0.0
+    length_scale: float = 1.0
+    bend_degrees: float = 0.0
+    bend_lateral_degrees: float = 0.0
+
+    _FIELDS = ("pitch_degrees", "yaw_degrees", "roll_degrees", "length_scale", "bend_degrees", "bend_lateral_degrees")
+
+    def _to_list(self) -> List[float]:
+        for name in self._FIELDS:
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value):
+                raise ValueError(f"PlantJointPose.{name} must be a finite number, got {value!r}")
+        return [float(getattr(self, name)) for name in self._FIELDS]
+
+    @classmethod
+    def _from_list(cls, values: Sequence[float]) -> "PlantJointPose":
+        return cls(*[float(v) for v in values[:len(cls._FIELDS)]])
+
+
+@dataclass
+class LeafMidrib:
+    """Midrib of a leaf blade, one entry per station from base to tip (helios-core 1.3.99).
+
+    Returned by :meth:`PlantArchitecture.getLeafMidrib`. There is one station per row of the
+    blade's lattice along its length (``subdivisions_x + 1``).
+
+    Attributes:
+        positions: Position of each midrib station in world coordinates
+        normals: Unit normal of the blade's upper side at each station, perpendicular to the midrib
+            there, ignoring the blade's fold and curvature across the midrib
+        rolls: Twist of the blade about its midrib at each station, in radians, right-handed about
+            the midrib's direction from base to tip, measured from the blade bent along the same
+            midrib without twisting
+    """
+    positions: List[vec3]
+    normals: List[vec3]
+    rolls: List[float]
+
+
+@dataclass
+class PlantJointFrame:
+    """Position and orientation of a joint as the plant currently stands, in world coordinates (helios-core 1.3.98).
+
+    Attributes:
+        pivot: Point the joint turns about
+        parent_axis: Direction of the axis the organ grows from
+        organ_axis: Direction of the organ the joint carries
+        pitch_axis: Axis a pitch turns the organ about
+        length: Length of the organ the joint carries (m); 0 for ROOT and SHOOT joints
+    """
+    pivot: vec3
+    parent_axis: vec3
+    organ_axis: vec3
+    pitch_axis: vec3
+    length: float
+
+
+class PlantArticulationLinkType(IntEnum):
+    """Type of a link of a plant articulation. Values match the native ``PlantArticulationLinkType``."""
+    INTERNODE = 0
+    PETIOLE = 1
+    PEDUNCLE = 2
+    LEAF = 3
+    FRUIT = 4
+    FLOWER = 5
+
+
+@dataclass
+class PlantArticulationLink:
+    """One rigid body of a plant articulation (see :meth:`PlantArchitecture.getPlantArticulation`).
+
+    Attributes:
+        name: Link name, as written by writePlantStructureUSD()
+        type: Kind of organ the link stands for
+        parent_index: Index of the parent link in ``PlantArticulation.links``, or -1 for the root link
+        position: Position of the link's center of mass (world coordinates)
+        orientation: Orientation quaternion (qw, qx, qy, qz)
+        radius: Capsule radius (m); 0 for mass links
+        half_length: Capsule half length (m); 0 for mass links
+        mass: Mass (kg)
+        inertia_diagonal: Principal moments of inertia (kg m²)
+        source_objID: Context object the link was built from
+        joint: Joint of the plant's skeleton that carries the link
+    """
+    name: str
+    type: PlantArticulationLinkType
+    parent_index: int
+    position: vec3
+    orientation: tuple
+    radius: float
+    half_length: float
+    mass: float
+    inertia_diagonal: vec3
+    source_objID: int
+    joint: PlantJointID
+
+
+@dataclass
+class PlantArticulationJoint:
+    """Elastic joint connecting two links of a plant articulation.
+
+    Attributes:
+        parent_index: Index of the parent link
+        child_index: Index of the child link
+        anchor_in_parent: Joint anchor in the parent link's frame
+        anchor_in_child: Joint anchor in the child link's frame
+        stiffness: Rotational stiffness (N m/rad)
+        damping: Rotational damping (N m s/rad)
+        armature: Armature (artificial inertia) added for solver stability
+    """
+    parent_index: int
+    child_index: int
+    anchor_in_parent: vec3
+    anchor_in_child: vec3
+    stiffness: float
+    damping: float
+    armature: float
+
+
+@dataclass
+class PlantArticulation:
+    """Articulated rigid-body description of a plant: links with every parent before its children, and joints."""
+    links: List[PlantArticulationLink] = field(default_factory=list)
+    joints: List[PlantArticulationJoint] = field(default_factory=list)
 
 
 def is_plantarchitecture_available():
@@ -323,9 +436,7 @@ class PlantArchitecture:
         # build parameters against the model that actually consumes them.
         self._current_plant_model = None
 
-        # Create PlantArchitecture instance with asset-aware working directory
-        with _plantarchitecture_working_directory():
-            self._plantarch_ptr = plantarch_wrapper.createPlantArchitecture(context.getNativePtr())
+        self._plantarch_ptr = plantarch_wrapper.createPlantArchitecture(context.getNativePtr())
 
         if not self._plantarch_ptr:
             raise PlantArchitectureError("Failed to initialize PlantArchitecture")
@@ -382,8 +493,7 @@ class PlantArchitecture:
         self._reject_inside_phytomer_callback("loadPlantModelFromLibrary")
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.loadPlantModelFromLibrary(self._plantarch_ptr, plant_label.strip())
+            plantarch_wrapper.loadPlantModelFromLibrary(self._plantarch_ptr, plant_label.strip())
         except Exception as e:
             raise PlantArchitectureError(f"Failed to load plant model '{plant_label}': {e}")
 
@@ -463,10 +573,9 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.buildPlantInstanceFromLibrary(
-                    self._plantarch_ptr, position_list, age, build_parameters
-                )
+            return plantarch_wrapper.buildPlantInstanceFromLibrary(
+                self._plantarch_ptr, position_list, age, build_parameters
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to build plant instance: {e}")
 
@@ -549,11 +658,10 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.buildPlantCanopyFromLibrary(
-                    self._plantarch_ptr, center_list, spacing_list, count_list, age,
-                    germination_rate, build_parameters
-                )
+            return plantarch_wrapper.buildPlantCanopyFromLibrary(
+                self._plantarch_ptr, center_list, spacing_list, count_list, age,
+                germination_rate, build_parameters
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to build plant canopy: {e}")
 
@@ -586,6 +694,9 @@ class PlantArchitecture:
             can be larger than the phyllochron, allowing multiple phytomers to be produced
             in a single call.
 
+            A plant re-posed with :meth:`setPlantJointPose` has its pose made permanent (as
+            :meth:`bakePlantPose` does) before it grows, so growth continues from the posed plant.
+
         Example:
             >>> plantarch.advanceTime(10.0)                     # all plants, 10 days
             >>> plantarch.advanceTime(10.0, plant_id=early)     # one plant only
@@ -609,17 +720,16 @@ class PlantArchitecture:
         self._reject_inside_phytomer_callback("advanceTime")
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                if plant_id is not None:
-                    plantarch_wrapper.advanceTimeForPlant(self._plantarch_ptr, plant_id, dt)
-                elif plant_ids is not None:
-                    if not plant_ids:
-                        return
-                    plantarch_wrapper.advanceTimeForPlants(self._plantarch_ptr, plant_ids, dt)
-                elif years is not None:
-                    plantarch_wrapper.advanceTimeYears(self._plantarch_ptr, years, dt)
-                else:
-                    plantarch_wrapper.advanceTime(self._plantarch_ptr, dt)
+            if plant_id is not None:
+                plantarch_wrapper.advanceTimeForPlant(self._plantarch_ptr, plant_id, dt)
+            elif plant_ids is not None:
+                if not plant_ids:
+                    return
+                plantarch_wrapper.advanceTimeForPlants(self._plantarch_ptr, plant_ids, dt)
+            elif years is not None:
+                plantarch_wrapper.advanceTimeYears(self._plantarch_ptr, years, dt)
+            else:
+                plantarch_wrapper.advanceTime(self._plantarch_ptr, dt)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to advance time by {dt} days: {e}")
 
@@ -664,11 +774,10 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.enableAttractionPoints(
-                    self._plantarch_ptr, plant_id, points,
-                    view_half_angle_deg, look_ahead_distance, attraction_weight
-                )
+            plantarch_wrapper.enableAttractionPoints(
+                self._plantarch_ptr, plant_id, points,
+                view_half_angle_deg, look_ahead_distance, attraction_weight
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to enable attraction points: {e}")
 
@@ -688,8 +797,7 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.disableAttractionPoints(self._plantarch_ptr, plant_id)
+            plantarch_wrapper.disableAttractionPoints(self._plantarch_ptr, plant_id)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to disable attraction points: {e}")
 
@@ -712,8 +820,7 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.updateAttractionPoints(self._plantarch_ptr, plant_id, points)
+            plantarch_wrapper.updateAttractionPoints(self._plantarch_ptr, plant_id, points)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to update attraction points: {e}")
 
@@ -736,8 +843,7 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.appendAttractionPoints(self._plantarch_ptr, plant_id, points)
+            plantarch_wrapper.appendAttractionPoints(self._plantarch_ptr, plant_id, points)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to append attraction points: {e}")
 
@@ -765,11 +871,10 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setAttractionParameters(
-                    self._plantarch_ptr, plant_id, view_half_angle_deg,
-                    look_ahead_distance, attraction_weight, obstacle_reduction_factor
-                )
+            plantarch_wrapper.setAttractionParameters(
+                self._plantarch_ptr, plant_id, view_half_angle_deg,
+                look_ahead_distance, attraction_weight, obstacle_reduction_factor
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to set attraction parameters: {e}")
 
@@ -876,10 +981,9 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                params = plantarch_wrapper.getCurrentShootParameters(
-                    self._plantarch_ptr, shoot_type_label.strip()
-                )
+            params = plantarch_wrapper.getCurrentShootParameters(
+                self._plantarch_ptr, shoot_type_label.strip()
+            )
         except Exception as e:
             # An unknown label is the common case here, and the native error does not say
             # which labels exist. Name them so the caller does not have to guess.
@@ -940,10 +1044,9 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.defineShootType(
-                    self._plantarch_ptr, self.context.context, shoot_type_label.strip(), parameters
-                )
+            plantarch_wrapper.defineShootType(
+                self._plantarch_ptr, self.context.context, shoot_type_label.strip(), parameters
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to define shoot type '{shoot_type_label}': {e}")
 
@@ -964,8 +1067,7 @@ class PlantArchitecture:
         """
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                params = plantarch_wrapper.getDefaultCarbohydrateParameters()
+            params = plantarch_wrapper.getDefaultCarbohydrateParameters()
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get default carbohydrate parameters: {e}")
         return CarbohydrateParameters.from_dict(params) if return_typed else params
@@ -990,8 +1092,7 @@ class PlantArchitecture:
             )
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setPlantCarbohydrateParameters(self._plantarch_ptr, plant_id, parameters)
+            plantarch_wrapper.setPlantCarbohydrateParameters(self._plantarch_ptr, plant_id, parameters)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to set carbohydrate parameters for plant {plant_id}: {e}")
 
@@ -1012,8 +1113,7 @@ class PlantArchitecture:
         """
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                params = plantarch_wrapper.getDefaultNitrogenParameters()
+            params = plantarch_wrapper.getDefaultNitrogenParameters()
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get default nitrogen parameters: {e}")
         return NitrogenParameters.from_dict(params) if return_typed else params
@@ -1046,8 +1146,7 @@ class PlantArchitecture:
             )
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setPlantNitrogenParameters(self._plantarch_ptr, plant_id, parameters)
+            plantarch_wrapper.setPlantNitrogenParameters(self._plantarch_ptr, plant_id, parameters)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to set nitrogen parameters for plant {plant_id}: {e}")
 
@@ -1197,8 +1296,7 @@ class PlantArchitecture:
         """
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.getAvailablePlantModels(self._plantarch_ptr)
+            return plantarch_wrapper.getAvailablePlantModels(self._plantarch_ptr)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get available plant models: {e}")
 
@@ -1277,12 +1375,11 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.listShootTypeLabels(
-                    self._plantarch_ptr,
-                    plant_model.strip() if plant_model is not None else None,
-                    plant_id,
-                )
+            return plantarch_wrapper.listShootTypeLabels(
+                self._plantarch_ptr,
+                plant_model.strip() if plant_model is not None else None,
+                plant_id,
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to list shoot type labels: {e}")
 
@@ -1304,8 +1401,7 @@ class PlantArchitecture:
         """
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.getAllUUIDs(self._plantarch_ptr)
+            return plantarch_wrapper.getAllUUIDs(self._plantarch_ptr)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get primitive UUIDs: {e}")
 
@@ -1327,8 +1423,7 @@ class PlantArchitecture:
         """
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.getAllLeafUUIDs(self._plantarch_ptr)
+            return plantarch_wrapper.getAllLeafUUIDs(self._plantarch_ptr)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get leaf primitive UUIDs: {e}")
 
@@ -1350,8 +1445,7 @@ class PlantArchitecture:
         """
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.getAllInternodeUUIDs(self._plantarch_ptr)
+            return plantarch_wrapper.getAllInternodeUUIDs(self._plantarch_ptr)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get internode primitive UUIDs: {e}")
 
@@ -1373,8 +1467,7 @@ class PlantArchitecture:
         """
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.getAllPetioleUUIDs(self._plantarch_ptr)
+            return plantarch_wrapper.getAllPetioleUUIDs(self._plantarch_ptr)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get petiole primitive UUIDs: {e}")
 
@@ -1399,8 +1492,7 @@ class PlantArchitecture:
         """
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.getAllPeduncleUUIDs(self._plantarch_ptr)
+            return plantarch_wrapper.getAllPeduncleUUIDs(self._plantarch_ptr)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get peduncle primitive UUIDs: {e}")
 
@@ -1425,8 +1517,7 @@ class PlantArchitecture:
         """
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.getAllFlowerUUIDs(self._plantarch_ptr)
+            return plantarch_wrapper.getAllFlowerUUIDs(self._plantarch_ptr)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get flower primitive UUIDs: {e}")
 
@@ -1451,8 +1542,7 @@ class PlantArchitecture:
         """
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.getAllFruitUUIDs(self._plantarch_ptr)
+            return plantarch_wrapper.getAllFruitUUIDs(self._plantarch_ptr)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get fruit primitive UUIDs: {e}")
 
@@ -1474,8 +1564,7 @@ class PlantArchitecture:
         """
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.getAllObjectIDs(self._plantarch_ptr)
+            return plantarch_wrapper.getAllObjectIDs(self._plantarch_ptr)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get object IDs: {e}")
 
@@ -1497,8 +1586,7 @@ class PlantArchitecture:
         """
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.getAllPlantIDs(self._plantarch_ptr)
+            return plantarch_wrapper.getAllPlantIDs(self._plantarch_ptr)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get plant IDs: {e}")
 
@@ -2157,8 +2245,7 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.getPlantAge(self._plantarch_ptr, plant_id)
+            return plantarch_wrapper.getPlantAge(self._plantarch_ptr, plant_id)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get age for plant {plant_id}: {e}")
 
@@ -2246,8 +2333,7 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.getPlantHeight(self._plantarch_ptr, plant_id)
+            return plantarch_wrapper.getPlantHeight(self._plantarch_ptr, plant_id)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get height for plant {plant_id}: {e}")
 
@@ -2277,8 +2363,7 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.sumPlantLeafArea(self._plantarch_ptr, plant_id)
+            return plantarch_wrapper.sumPlantLeafArea(self._plantarch_ptr, plant_id)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to get leaf area for plant {plant_id}: {e}")
 
@@ -2319,9 +2404,8 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                for label in labels:
-                    plantarch_wrapper.optionalOutputObjectData(self._plantarch_ptr, label)
+            for label in labels:
+                plantarch_wrapper.optionalOutputObjectData(self._plantarch_ptr, label)
         except ValueError:
             raise
         except Exception as e:
@@ -2379,21 +2463,75 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setPlantPhenologicalThresholds(
-                    self._plantarch_ptr,
-                    plant_id,
-                    time_to_dormancy_break,
-                    time_to_flower_initiation,
-                    time_to_flower_opening,
-                    time_to_fruit_set,
-                    time_to_fruit_maturity,
-                    time_to_dormancy,
-                    max_leaf_lifespan,
-                    is_evergreen
-                )
+            plantarch_wrapper.setPlantPhenologicalThresholds(
+                self._plantarch_ptr,
+                plant_id,
+                time_to_dormancy_break,
+                time_to_flower_initiation,
+                time_to_flower_opening,
+                time_to_fruit_set,
+                time_to_fruit_maturity,
+                time_to_dormancy,
+                max_leaf_lifespan,
+                is_evergreen
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to set phenological thresholds for plant {plant_id}: {e}")
+
+    def setPlantPhenologicalSpread(self, plant_id: int, budbreak_duration: float, flowering_duration: float,
+                                   fruit_maturity_duration: float) -> None:
+        """
+        Spread the timing of phenological events across the shoots and buds of a plant.
+
+        Without a spread, every shoot breaks dormancy on the same day and every bud reaches each
+        stage on the same day. With one, each shoot or bud is given its own delay, drawn from a
+        normal distribution truncated to ``[0, duration]`` with mean ``duration/2`` and standard
+        deviation ``duration/4``. The thresholds set by :meth:`setPlantPhenologicalThresholds` then
+        mark the start of each event, when the first shoot or bud reaches it, and the event continues
+        for the given duration. A duration of 0 restores the default, in which no delays are drawn.
+        All values are in days.
+
+        A delay is drawn when the shoot or bud reaches the point at which it applies, so a spread
+        affects only events still to come. Several library models (almond, apple, grapevine) set a
+        spread of their own.
+
+        Args:
+            plant_id: ID of the plant instance
+            budbreak_duration: Days over which the shoots break vegetative dormancy (leaf-out),
+                starting ``time_to_dormancy_break`` after the plant entered dormancy. Floral buds wake
+                at the start of the window whatever their shoot's delay, so flowering can come before
+                leaf-out. Must be less than ``time_to_dormancy``.
+            flowering_duration: Days over which floral buds make their first reproductive transition
+                after they become active (flower initiation, opening or fruit set, whichever is the
+                first stage enabled); later stages follow at their usual intervals.
+            fruit_maturity_duration: Days by which the time each fruit takes to reach full size can
+                exceed ``time_to_fruit_maturity``. An inflorescence with its own
+                ``inflorescence_maturity_period`` is not varied.
+
+        Raises:
+            ValueError: If plant_id is negative or a duration is negative or not finite
+            PlantArchitectureError: If the plant does not exist or the native call rejects a duration
+            NotImplementedError: If the native library predates helios-core v1.3.99
+
+        Example:
+            >>> plantarch.setPlantPhenologicalSpread(plant_id, budbreak_duration=10,
+            ...                                      flowering_duration=12, fruit_maturity_duration=5)
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        durations = (("budbreak_duration", budbreak_duration), ("flowering_duration", flowering_duration),
+                     ("fruit_maturity_duration", fruit_maturity_duration))
+        _check_finite_args(durations)
+        for name, value in durations:
+            if value < 0:
+                raise ValueError(f"{name} must be non-negative, got {value}")
+        self._check_context_alive()
+        try:
+            plantarch_wrapper.setPlantPhenologicalSpread(self._plantarch_ptr, plant_id, float(budbreak_duration),
+                                                         float(flowering_duration), float(fruit_maturity_duration))
+        except NotImplementedError:
+            raise
+        except Exception as e:
+            raise PlantArchitectureError(f"Failed to set the phenological spread of plant {plant_id}: {e}")
 
     def disablePlantPhenology(self, plant_id: int) -> None:
         """
@@ -2426,8 +2564,7 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.disablePlantPhenology(self._plantarch_ptr, plant_id)
+            plantarch_wrapper.disablePlantPhenology(self._plantarch_ptr, plant_id)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to disable phenology for plant {plant_id}: {e}")
 
@@ -2458,8 +2595,7 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setPlantMinimumLeafTextureStage(self._plantarch_ptr, plant_id, stage)
+            plantarch_wrapper.setPlantMinimumLeafTextureStage(self._plantarch_ptr, plant_id, stage)
         except Exception as e:
             raise PlantArchitectureError(
                 f"Failed to set minimum leaf texture stage for plant {plant_id}: {e}")
@@ -2484,8 +2620,7 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.getPlantMinimumLeafTextureStage(self._plantarch_ptr, plant_id)
+            return plantarch_wrapper.getPlantMinimumLeafTextureStage(self._plantarch_ptr, plant_id)
         except Exception as e:
             raise PlantArchitectureError(
                 f"Failed to get minimum leaf texture stage for plant {plant_id}: {e}")
@@ -2545,8 +2680,8 @@ class PlantArchitecture:
         options.validate()
 
         def _absolute_if_local(path: str) -> str:
-            # The native call runs from the asset directory, so paths relative to the caller's
-            # working directory are made absolute first; bare library texture names are kept.
+            # Native lookup falls back to HELIOS_BUILD, so paths relative to the caller's working
+            # directory are made absolute first; bare library texture names are kept.
             return os.path.abspath(path) if path and os.path.exists(path) else path
 
         options_dict = options.to_dict()
@@ -2557,9 +2692,8 @@ class PlantArchitecture:
 
         import json
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.generateLeafTextureStages(
-                    texture, out_dir, stage_count, json.dumps(options_dict))
+            return plantarch_wrapper.generateLeafTextureStages(
+                texture, out_dir, stage_count, json.dumps(options_dict))
         except Exception as e:
             raise PlantArchitectureError(
                 f"Failed to generate leaf texture stages from '{leaf_texture}': {e}")
@@ -2598,8 +2732,7 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.makePlantDormant(self._plantarch_ptr, plant_id)
+            plantarch_wrapper.makePlantDormant(self._plantarch_ptr, plant_id)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to make plant {plant_id} dormant: {e}")
 
@@ -2626,8 +2759,7 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.breakPlantDormancy(self._plantarch_ptr, plant_id)
+            plantarch_wrapper.breakPlantDormancy(self._plantarch_ptr, plant_id)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to break dormancy for plant {plant_id}: {e}")
 
@@ -2655,8 +2787,7 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.isPlantDormant(self._plantarch_ptr, plant_id)
+            return plantarch_wrapper.isPlantDormant(self._plantarch_ptr, plant_id)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to query dormancy state for plant {plant_id}: {e}")
 
@@ -3123,14 +3254,13 @@ class PlantArchitecture:
         """
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.enableSoftCollisionAvoidance(
-                    self._plantarch_ptr,
-                    target_UUIDs=target_object_UUIDs,
-                    target_IDs=target_object_IDs,
-                    enable_petiole=enable_petiole_collision,
-                    enable_fruit=enable_fruit_collision
-                )
+            plantarch_wrapper.enableSoftCollisionAvoidance(
+                self._plantarch_ptr,
+                target_UUIDs=target_object_UUIDs,
+                target_IDs=target_object_IDs,
+                enable_petiole=enable_petiole_collision,
+                enable_fruit=enable_fruit_collision
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to enable soft collision avoidance: {e}")
 
@@ -3220,6 +3350,54 @@ class PlantArchitecture:
             plantarch_wrapper.disableCollisionDetection(self._plantarch_ptr)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to disable collision detection: {e}")
+
+    def setGeometryUpdateScheduling(self, update_frequency: int = 3, force_update_on_collision: bool = True) -> None:
+        """
+        Set how often the Context geometry is updated during growth while collision detection is on.
+
+        With collision detection enabled, :meth:`advanceTime` pushes the plant geometry to the
+        Context only every ``update_frequency`` growth steps, so collision queries run against
+        geometry up to that many steps old; a larger value is faster and less accurate. With
+        ``force_update_on_collision`` the Context is also updated in any step in which collision
+        avoidance redirected growth (this flag was ignored before helios-core 1.3.99). With
+        collision detection disabled the setting has no effect, since the geometry is then updated
+        once at the end of every :meth:`advanceTime`.
+
+        Note:
+            With collision detection enabled, the Context is not refreshed at the end of
+            :meth:`advanceTime`, so after a call that ends between updates the Context geometry can
+            lag the plant by up to ``update_frequency`` steps. Use 1 when the Context must be
+            current after every call.
+
+        Args:
+            update_frequency: Update the Context every this many growth steps; at least 1
+                (default 3, the native default)
+            force_update_on_collision: Also update the Context in any step where collision
+                avoidance acted (default True)
+
+        Raises:
+            ValueError: If ``update_frequency`` is not an int >= 1 or the flag is not a bool
+            PlantArchitectureError: If the native call fails
+            NotImplementedError: If the native library predates this binding
+
+        Example:
+            >>> plantarch.enableSoftCollisionAvoidance()
+            >>> plantarch.setGeometryUpdateScheduling(update_frequency=1)   # always current
+        """
+        if isinstance(update_frequency, bool) or not isinstance(update_frequency, int) or update_frequency < 1:
+            raise ValueError(f"update_frequency must be an int >= 1, got {update_frequency!r}")
+        if update_frequency > 2 ** 31 - 1:
+            raise ValueError(f"update_frequency must be at most 2**31-1, got {update_frequency}")
+        if not isinstance(force_update_on_collision, bool):
+            raise ValueError(f"force_update_on_collision must be a bool, got {type(force_update_on_collision).__name__}")
+        self._check_context_alive()
+        try:
+            plantarch_wrapper.setGeometryUpdateScheduling(self._plantarch_ptr, update_frequency,
+                                                          force_update_on_collision)
+        except NotImplementedError:
+            raise
+        except Exception as e:
+            raise PlantArchitectureError(f"Failed to set geometry update scheduling: {e}")
 
     def setSoftCollisionAvoidanceParameters(self,
                                            view_half_angle_deg: float = 80.0,
@@ -3374,14 +3552,13 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.enableSolidObstacleAvoidance(
-                    self._plantarch_ptr,
-                    obstacle_UUIDs,
-                    avoidance_distance,
-                    enable_fruit_adjustment,
-                    enable_obstacle_pruning
-                )
+            plantarch_wrapper.enableSolidObstacleAvoidance(
+                self._plantarch_ptr,
+                obstacle_UUIDs,
+                avoidance_distance,
+                enable_fruit_adjustment,
+                enable_obstacle_pruning
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to enable solid obstacle avoidance: {e}")
 
@@ -3518,8 +3695,7 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setStaticObstacles(self._plantarch_ptr, target_UUIDs)
+            plantarch_wrapper.setStaticObstacles(self._plantarch_ptr, target_UUIDs)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to set static obstacles: {e}")
 
@@ -3596,10 +3772,9 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.writePlantMeshVertices(
-                    self._plantarch_ptr, plant_id, absolute_path
-                )
+            plantarch_wrapper.writePlantMeshVertices(
+                self._plantarch_ptr, plant_id, absolute_path
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to write plant mesh vertices to {filename}: {e}")
 
@@ -3617,7 +3792,8 @@ class PlantArchitecture:
 
         Raises:
             ValueError: If plant_id is negative or filename is empty
-            PlantArchitectureError: If plant doesn't exist or file cannot be written
+            PlantArchitectureError: If plant doesn't exist or file cannot be written, or the
+                plant is posed (:meth:`setPlantJointPose`) or its pose has been made permanent
 
         Note:
             The XML format preserves the complete plant state including:
@@ -3644,10 +3820,9 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.writePlantStructureXML(
-                    self._plantarch_ptr, plant_id, absolute_path
-                )
+            plantarch_wrapper.writePlantStructureXML(
+                self._plantarch_ptr, plant_id, absolute_path
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to write plant structure XML to {filename}: {e}")
 
@@ -3700,10 +3875,9 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.writeQSMCylinderFile(
-                    self._plantarch_ptr, plant_id, absolute_path
-                )
+            plantarch_wrapper.writeQSMCylinderFile(
+                self._plantarch_ptr, plant_id, absolute_path
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to write QSM cylinder file to {filename}: {e}")
 
@@ -3797,22 +3971,21 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.writePlantStructureUSD(
-                    self._plantarch_ptr, plant_id, absolute_path,
-                    elastic_modulus=elastic_modulus, wood_density=wood_density,
-                    damping_time_constant=damping_time_constant,
-                    armature_stability_ratio=armature_stability_ratio,
-                    physics_steps_per_second=physics_steps_per_second,
-                    static_friction=static_friction, dynamic_friction=dynamic_friction,
-                    restitution=restitution,
-                    organ_spring_stiffness=organ_spring_stiffness,
-                    organ_spring_damping=organ_spring_damping,
-                    leaf_mass_per_area=leaf_mass_per_area, fruit_mass=fruit_mass,
-                    flower_mass=flower_mass,
-                    solver_position_iterations=solver_position_iterations,
-                    min_segment_length=min_segment_length
-                )
+            plantarch_wrapper.writePlantStructureUSD(
+                self._plantarch_ptr, plant_id, absolute_path,
+                elastic_modulus=elastic_modulus, wood_density=wood_density,
+                damping_time_constant=damping_time_constant,
+                armature_stability_ratio=armature_stability_ratio,
+                physics_steps_per_second=physics_steps_per_second,
+                static_friction=static_friction, dynamic_friction=dynamic_friction,
+                restitution=restitution,
+                organ_spring_stiffness=organ_spring_stiffness,
+                organ_spring_damping=organ_spring_damping,
+                leaf_mass_per_area=leaf_mass_per_area, fruit_mass=fruit_mass,
+                flower_mass=flower_mass,
+                solver_position_iterations=solver_position_iterations,
+                min_segment_length=min_segment_length
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to write plant structure USD to {filename}: {e}")
 
@@ -3866,10 +4039,9 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.writePlantGrowthUSD(
-                    self._plantarch_ptr, plant_id, absolute_path, seconds_per_frame
-                )
+            plantarch_wrapper.writePlantGrowthUSD(
+                self._plantarch_ptr, plant_id, absolute_path, seconds_per_frame
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to write plant growth USD to {filename}: {e}")
 
@@ -3958,10 +4130,9 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.readPlantStructureXML(
-                    self._plantarch_ptr, absolute_path, quiet
-                )
+            return plantarch_wrapper.readPlantStructureXML(
+                self._plantarch_ptr, absolute_path, quiet
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to read plant structure XML from {filename}: {e}")
 
@@ -4008,10 +4179,9 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.addPlantInstance(
-                    self._plantarch_ptr, position_list, current_age
-                )
+            return plantarch_wrapper.addPlantInstance(
+                self._plantarch_ptr, position_list, current_age
+            )
         except Exception as e:
             raise PlantArchitectureError(f"Failed to add plant instance: {e}")
 
@@ -4044,8 +4214,7 @@ class PlantArchitecture:
         self._reject_inside_phytomer_callback("deletePlantInstance")
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.deletePlantInstance(self._plantarch_ptr, plant_id)
+            plantarch_wrapper.deletePlantInstance(self._plantarch_ptr, plant_id)
         except Exception as e:
             raise PlantArchitectureError(f"Failed to delete plant instance {plant_id}: {e}")
 
@@ -4131,13 +4300,12 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.addBaseStemShoot(
-                    self._plantarch_ptr, plant_id, current_node_number, rotation_list,
-                    internode_radius, internode_length_max,
-                    internode_length_scale_factor_fraction, leaf_scale_factor_fraction,
-                    radius_taper, shoot_type_label.strip()
-                )
+            return plantarch_wrapper.addBaseStemShoot(
+                self._plantarch_ptr, plant_id, current_node_number, rotation_list,
+                internode_radius, internode_length_max,
+                internode_length_scale_factor_fraction, leaf_scale_factor_fraction,
+                radius_taper, shoot_type_label.strip()
+            )
         except Exception as e:
             error_msg = str(e)
             if "does not exist" in error_msg.lower() and "shoot type" in error_msg.lower():
@@ -4227,13 +4395,12 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.appendShoot(
-                    self._plantarch_ptr, plant_id, parent_shoot_id, current_node_number,
-                    rotation_list, internode_radius, internode_length_max,
-                    internode_length_scale_factor_fraction, leaf_scale_factor_fraction,
-                    radius_taper, shoot_type_label.strip()
-                )
+            return plantarch_wrapper.appendShoot(
+                self._plantarch_ptr, plant_id, parent_shoot_id, current_node_number,
+                rotation_list, internode_radius, internode_length_max,
+                internode_length_scale_factor_fraction, leaf_scale_factor_fraction,
+                radius_taper, shoot_type_label.strip()
+            )
         except Exception as e:
             error_msg = str(e)
             if "does not exist" in error_msg.lower() and "shoot type" in error_msg.lower():
@@ -4340,14 +4507,13 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.addChildShoot(
-                    self._plantarch_ptr, plant_id, parent_shoot_id, parent_node_index,
-                    current_node_number, rotation_list, internode_radius,
-                    internode_length_max, internode_length_scale_factor_fraction,
-                    leaf_scale_factor_fraction, radius_taper, shoot_type_label.strip(),
-                    petiole_index
-                )
+            return plantarch_wrapper.addChildShoot(
+                self._plantarch_ptr, plant_id, parent_shoot_id, parent_node_index,
+                current_node_number, rotation_list, internode_radius,
+                internode_length_max, internode_length_scale_factor_fraction,
+                leaf_scale_factor_fraction, radius_taper, shoot_type_label.strip(),
+                petiole_index
+            )
         except Exception as e:
             error_msg = str(e)
             if "does not exist" in error_msg.lower() and "shoot type" in error_msg.lower():
@@ -4511,10 +4677,9 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.addShootFromNodePositions(
-                    self._plantarch_ptr, plant_id, parent_shoot_id, parent_node_index,
-                    positions, radii, shoot_type_label.strip(), growth_shoot_type_label, petiole_index)
+            return plantarch_wrapper.addShootFromNodePositions(
+                self._plantarch_ptr, plant_id, parent_shoot_id, parent_node_index,
+                positions, radii, shoot_type_label.strip(), growth_shoot_type_label, petiole_index)
         except Exception as e:
             error_msg = str(e)
             if "does not exist" in error_msg.lower() and "shoot type" in error_msg.lower():
@@ -4607,10 +4772,9 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                return plantarch_wrapper.appendShootFromNodePositions(
-                    self._plantarch_ptr, plant_id, parent_shoot_id, positions, radii,
-                    shoot_type_label.strip(), growth_shoot_type_label)
+            return plantarch_wrapper.appendShootFromNodePositions(
+                self._plantarch_ptr, plant_id, parent_shoot_id, positions, radii,
+                shoot_type_label.strip(), growth_shoot_type_label)
         except NotImplementedError:
             raise
         except Exception as e:
@@ -4640,6 +4804,12 @@ class PlantArchitecture:
         rest of the path is translated by the same amount, so all relative geometry is
         preserved exactly. An error is raised if that discrepancy is large enough that
         the petiole would not be attached to the stem.
+
+        The petiole's leaves are carried to the new path (helios-core 1.3.98+): each stays at
+        the fraction of the petiole's length it was attached at and is turned as the
+        petiole's direction there has turned. They are the same leaf objects, moved rather
+        than rebuilt. Leaves of a petiole that had no length (a sessile leaf) are left where
+        they are.
 
         The prescribed petiole is not re-scaled by subsequent calls to
         :meth:`advanceTime`, and its radii are held as given.
@@ -4672,9 +4842,8 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setPetioleNodePositions(
-                    self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index, positions, radii)
+            plantarch_wrapper.setPetioleNodePositions(
+                self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index, positions, radii)
         except Exception as e:
             raise PlantArchitectureError(
                 f"Failed to set petiole node positions (plant {plant_id}, shoot {shoot_id}, "
@@ -4815,10 +4984,9 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setPetioleLeafGeometry(
-                    self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index,
-                    bases, rotations, sizes, stalk_lengths, stalk_bases)
+            plantarch_wrapper.setPetioleLeafGeometry(
+                self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index,
+                bases, rotations, sizes, stalk_lengths, stalk_bases)
         except NotImplementedError:
             raise
         except Exception as e:
@@ -4859,9 +5027,8 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setPetioleLeafCount(
-                    self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index, leaf_count)
+            plantarch_wrapper.setPetioleLeafCount(
+                self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index, leaf_count)
         except Exception as e:
             raise PlantArchitectureError(
                 f"Failed to set petiole leaf count (plant {plant_id}, shoot {shoot_id}, "
@@ -4911,11 +5078,10 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setPetioleShape(
-                    self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index,
-                    [outward_direction.x, outward_direction.y, outward_direction.z],
-                    pitch_degrees, curvature, length)
+            plantarch_wrapper.setPetioleShape(
+                self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index,
+                [outward_direction.x, outward_direction.y, outward_direction.z],
+                pitch_degrees, curvature, length)
         except Exception as e:
             raise PlantArchitectureError(
                 f"Failed to set petiole shape (plant {plant_id}, shoot {shoot_id}, "
@@ -4979,11 +5145,10 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setPetioleLeaflets(
-                    self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index,
-                    leaf_count, leaflet_offset, leaflet_scale, prototype_scale,
-                    intercalary_leaflet_scale)
+            plantarch_wrapper.setPetioleLeaflets(
+                self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index,
+                leaf_count, leaflet_offset, leaflet_scale, prototype_scale,
+                intercalary_leaflet_scale)
         except NotImplementedError:
             raise
         except Exception as e:
@@ -5023,10 +5188,9 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setPetioleLeafletAngles(
-                    self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index,
-                    pitch_degrees, yaw_degrees, roll_degrees)
+            plantarch_wrapper.setPetioleLeafletAngles(
+                self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index,
+                pitch_degrees, yaw_degrees, roll_degrees)
         except Exception as e:
             raise PlantArchitectureError(
                 f"Failed to set leaflet angles (plant {plant_id}, shoot {shoot_id}, "
@@ -5079,9 +5243,8 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setPetioleLeafletAngleOffsets(
-                    self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index, *lists)
+            plantarch_wrapper.setPetioleLeafletAngleOffsets(
+                self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index, *lists)
         except Exception as e:
             raise PlantArchitectureError(
                 f"Failed to set leaflet angle offsets (plant {plant_id}, shoot {shoot_id}, "
@@ -5110,7 +5273,8 @@ class PlantArchitecture:
             node_index: Index of the phytomer within the shoot, counted from the base
             petiole_index: Index of the petiole within the phytomer
             aspect_ratio: Ratio of blade width to length; > 0
-            longitudinal_curvature: Curvature along the blade (+ up, - down)
+            longitudinal_curvature: Angle in radians through which the blade bends along its
+                length, from base to tip (+ up, - down); see ``LeafPrototype.longitudinal_curvature``
             lateral_curvature: Curvature across the blade (+ up, - down)
             midrib_fold_fraction: Fold along the midrib, from -1 (halves folded down shut)
                 through 0 (flat) to 1 (halves folded up shut). Negative values need
@@ -5133,10 +5297,9 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setPetioleLeafShape(
-                    self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index,
-                    aspect_ratio, longitudinal_curvature, lateral_curvature, midrib_fold_fraction)
+            plantarch_wrapper.setPetioleLeafShape(
+                self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index,
+                aspect_ratio, longitudinal_curvature, lateral_curvature, midrib_fold_fraction)
         except Exception as e:
             raise PlantArchitectureError(
                 f"Failed to set leaf shape (plant {plant_id}, shoot {shoot_id}, "
@@ -5185,9 +5348,8 @@ class PlantArchitecture:
             raise ValueError(f"Roll fraction must be between 0 and 1, got {roll_fraction}")
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setPetioleLeafRoll(self._plantarch_ptr, plant_id, shoot_id, node_index,
-                                                     petiole_index, roll_fraction)
+            plantarch_wrapper.setPetioleLeafRoll(self._plantarch_ptr, plant_id, shoot_id, node_index,
+                                                 petiole_index, roll_fraction)
         except NotImplementedError:
             raise
         except Exception as e:
@@ -5220,12 +5382,217 @@ class PlantArchitecture:
             raise ValueError(f"Roll fraction must be between 0 and 1, got {roll_fraction}")
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setPlantLeafRoll(self._plantarch_ptr, plant_id, roll_fraction)
+            plantarch_wrapper.setPlantLeafRoll(self._plantarch_ptr, plant_id, roll_fraction)
         except NotImplementedError:
             raise
         except Exception as e:
             raise PlantArchitectureError(f"Failed to set leaf roll of plant {plant_id}: {e}")
+
+    def _leafCall(self, description: str, fn, plant_id, shoot_id, node_index, petiole_index, leaf_index, *args):
+        _check_uint_args((("Plant ID", plant_id), ("Shoot ID", shoot_id), ("Node index", node_index),
+                          ("Petiole index", petiole_index), ("Leaf index", leaf_index)))
+        self._check_context_alive()
+        try:
+            return fn(self._plantarch_ptr, plant_id, shoot_id, node_index, petiole_index, leaf_index, *args)
+        except NotImplementedError:
+            raise
+        except ValueError:
+            raise
+        except Exception as e:
+            raise PlantArchitectureError(
+                f"Failed to {description} (plant {plant_id}, shoot {shoot_id}, node {node_index}, "
+                f"petiole {petiole_index}, leaf {leaf_index}): {e}")
+
+    def setLeafDroop(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                     leaf_index: int, droops: bool) -> None:
+        """
+        Set whether one leaf bends under its own weight.
+
+        A leaf of a species with a non-zero ``LeafPrototype.flexibility`` droops as it grows, but a
+        leaf placed with :meth:`setPetioleLeafGeometry` or rebuilt by :meth:`setPetioleLeafCount`
+        keeps its prototype's rest shape. Turning droop on gives such a leaf exactly the bend a grown
+        leaf of the same size and orientation has, and it keeps bending as it would had it grown
+        there: again when its orientation changes (for example by a joint pose) and as its phytomer
+        ages. Turning droop off gives a leaf, grown or placed, its rest shape. The leaf keeps its
+        object and primitives; only its vertices move. The setting is recorded by
+        :meth:`writePlantStructureXML`.
+
+        Args:
+            plant_id: ID of the plant instance
+            shoot_id: ID of the shoot carrying the phytomer
+            node_index: Index of the phytomer within the shoot
+            petiole_index: Index of the petiole within the phytomer
+            leaf_index: Index of the leaf on the petiole
+            droops: True to bend the blade under its own weight, False to give it its rest shape
+
+        Raises:
+            ValueError: If an index is negative or ``droops`` is not a bool
+            PlantArchitectureError: If an index is out of range, the leaf was not built by the generic
+                leaf prototype, or droop is turned on for a species whose flexibility is zero or for a
+                blade following a prescribed midrib (:meth:`setLeafMidrib`)
+            NotImplementedError: If the native library predates helios-core v1.3.99
+        """
+        if not isinstance(droops, bool):
+            raise ValueError(f"droops must be a bool, got {type(droops).__name__}")
+        self._leafCall("set leaf droop", plantarch_wrapper.setLeafDroop,
+                       plant_id, shoot_id, node_index, petiole_index, leaf_index, droops)
+
+    def doesLeafDroop(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                      leaf_index: int) -> bool:
+        """
+        Whether one leaf bends under its own weight (see :meth:`setLeafDroop`).
+
+        Raises:
+            ValueError: If an index is negative
+            PlantArchitectureError: If an index is out of range
+            NotImplementedError: If the native library predates helios-core v1.3.99
+        """
+        return self._leafCall("query leaf droop", plantarch_wrapper.doesLeafDroop,
+                              plant_id, shoot_id, node_index, petiole_index, leaf_index)
+
+    def setLeafMidrib(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                      leaf_index: int, midrib: List[vec3], rolls: Optional[List[float]] = None,
+                      normals: Optional[List[vec3]] = None) -> None:
+        """
+        Lay one leaf's blade along a prescribed midrib polyline.
+
+        Bends the blade so that its midrib follows ``midrib``, as when a blade is fitted to a midrib
+        traced in a point cloud: a grass blade that rises, arches over and hangs, a curvature that
+        changes along the blade, or a twisting blade, none of which the blade's own shape terms can
+        give. Each row of the blade's lattice across its width is carried rigidly with its station on
+        the midrib, so the blade keeps its outline and cross-section (fold, lateral curvature, roll,
+        waves) and is bent without being stretched.
+
+        The midrib runs in world coordinates from the base of the blade (beyond any stalk) to its tip,
+        with at least two points. The first point is moved onto the blade's base, and the rest of the
+        polyline with it; an error is raised if it is further from it than 1 mm or 2% of the
+        polyline's length, whichever is larger. The blade takes the polyline's length: a longer or
+        shorter midrib scales the blade, its width with it.
+
+        The twist is given either by ``rolls`` (radians at each point, right-handed about the midrib's
+        direction from base to tip, measured from the blade bent along the midrib without twisting) or
+        by ``normals`` (the blade's upper-side normal at each point, as a point cloud gives it; need
+        not be unit length, must not be parallel to the midrib), interpolated between points. Give at
+        most one; with neither the blade is untwisted.
+
+        The midrib replaces the blade's droop (turned off while it is prescribed) and its longitudinal
+        curvature. It is held in the leaf's own frame, so moving the leaf carries it, and
+        :meth:`reshapeLeaf` lays the new cross-section along it. The petiole's growth is pinned so that
+        :meth:`advanceTime` does not rescale the blade. The leaf keeps its object and primitives.
+        :meth:`setPetioleLeafGeometry` and :meth:`setPetioleLeafCount` rebuild the leaf and discard
+        its midrib. The midrib is recorded by :meth:`writePlantStructureXML`. Passing the result of
+        :meth:`getLeafMidrib` back leaves the blade as it is.
+
+        Args:
+            plant_id: ID of the plant instance
+            shoot_id: ID of the shoot carrying the phytomer
+            node_index: Index of the phytomer within the shoot
+            petiole_index: Index of the petiole within the phytomer
+            leaf_index: Index of the leaf on the petiole
+            midrib: Midrib points (vec3) in world coordinates, base to tip; no two consecutive coincident
+            rolls: Optional twist (radians) at each point; one per point
+            normals: Optional upper-side normal (vec3) at each point; one per point
+
+        Raises:
+            ValueError: If an argument has the wrong type, a value is not finite, both ``rolls`` and
+                ``normals`` are given, or a list has the wrong length
+            PlantArchitectureError: If an index is out of range, the leaf was not built by the generic
+                leaf prototype, or the native call rejects the midrib
+            NotImplementedError: If the native library predates helios-core v1.3.99
+
+        Example:
+            >>> m = plantarch.getLeafMidrib(pid, 0, 3, 0, 0)
+            >>> tip = m.positions[-1]
+            >>> arched = m.positions[:-1] + [vec3(tip.x, tip.y, tip.z - 0.02)]
+            >>> plantarch.setLeafMidrib(pid, 0, 3, 0, 0, arched)
+        """
+        def _vec3_list(values, name):
+            if not isinstance(values, (list, tuple)):
+                raise ValueError(f"{name} must be a list of vec3, got {type(values).__name__}")
+            out = []
+            for i, v in enumerate(values):
+                if not isinstance(v, vec3):
+                    raise ValueError(f"{name}[{i}] must be a vec3, got {type(v).__name__}")
+                out.append((v.x, v.y, v.z))
+            return out
+
+        points = _vec3_list(midrib, "midrib")
+        if len(points) < 2:
+            raise ValueError(f"midrib must have at least 2 points, got {len(points)}")
+        if rolls is not None and normals is not None:
+            raise ValueError("Give at most one of rolls and normals")
+        if normals is not None:
+            normal_list = _vec3_list(normals, "normals")
+            if len(normal_list) != len(points):
+                raise ValueError(f"normals must have one entry per midrib point ({len(points)}), got {len(normal_list)}")
+            self._leafCall("set leaf midrib", plantarch_wrapper.setLeafMidribWithNormals,
+                           plant_id, shoot_id, node_index, petiole_index, leaf_index, points, normal_list)
+            return
+        roll_list = []
+        if rolls is not None:
+            if not isinstance(rolls, (list, tuple)):
+                raise ValueError(f"rolls must be a list of numbers, got {type(rolls).__name__}")
+            _check_finite_args(tuple((f"rolls[{i}]", r) for i, r in enumerate(rolls)))
+            if len(rolls) != len(points):
+                raise ValueError(f"rolls must have one entry per midrib point ({len(points)}), got {len(rolls)}")
+            roll_list = [float(r) for r in rolls]
+        self._leafCall("set leaf midrib", plantarch_wrapper.setLeafMidribWithRolls,
+                       plant_id, shoot_id, node_index, petiole_index, leaf_index, points, roll_list)
+
+    def getLeafMidrib(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                      leaf_index: int) -> LeafMidrib:
+        """
+        Get the midrib of one leaf's blade as the blade now is.
+
+        Works for any leaf built by the generic leaf prototype, whether or not its midrib was
+        prescribed. For a blade with no prescribed midrib, the midrib is read from the blade itself
+        and its rolls are measured against its rest shape laid untwisted along the same midrib, so a
+        grown or drooped blade reads rolls of zero. Passing the result back to :meth:`setLeafMidrib`
+        leaves the blade as it is.
+
+        Returns:
+            :class:`LeafMidrib` with the position, normal and roll at each station, base to tip
+
+        Raises:
+            ValueError: If an index is negative
+            PlantArchitectureError: If an index is out of range or the leaf was not built by the
+                generic leaf prototype
+            NotImplementedError: If the native library predates helios-core v1.3.99
+        """
+        stations = self._leafCall("get leaf midrib", plantarch_wrapper.getLeafMidrib,
+                                  plant_id, shoot_id, node_index, petiole_index, leaf_index)
+        return LeafMidrib(positions=[vec3(*s[0:3]) for s in stations],
+                          normals=[vec3(*s[3:6]) for s in stations],
+                          rolls=[float(s[6]) for s in stations])
+
+    def clearLeafMidrib(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                        leaf_index: int) -> None:
+        """
+        Return one leaf's blade from a prescribed midrib to its own shape.
+
+        The blade takes its rest shape again, at the size it had before its midrib was prescribed,
+        and droops again if it drooped then. Does nothing for a leaf with no prescribed midrib.
+
+        Raises:
+            ValueError: If an index is negative
+            PlantArchitectureError: If an index is out of range
+            NotImplementedError: If the native library predates helios-core v1.3.99
+        """
+        self._leafCall("clear leaf midrib", plantarch_wrapper.clearLeafMidrib,
+                       plant_id, shoot_id, node_index, petiole_index, leaf_index)
+
+    def hasLeafMidrib(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                      leaf_index: int) -> bool:
+        """
+        Whether one leaf's blade follows a midrib prescribed by :meth:`setLeafMidrib`.
+
+        Raises:
+            ValueError: If an index is negative
+            PlantArchitectureError: If an index is out of range
+            NotImplementedError: If the native library predates helios-core v1.3.99
+        """
+        return self._leafCall("query leaf midrib", plantarch_wrapper.hasLeafMidrib,
+                              plant_id, shoot_id, node_index, petiole_index, leaf_index)
 
     def getLeafShape(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
                      leaf_index: int) -> LeafShapeValues:
@@ -5310,9 +5677,8 @@ class PlantArchitecture:
         _check_uint_args((("subdivisions_x", subdivisions[0]), ("subdivisions_y", subdivisions[1])))
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.reshapeLeaf(self._plantarch_ptr, plant_id, shoot_id, node_index,
-                                              petiole_index, leaf_index, values, subdivisions)
+            plantarch_wrapper.reshapeLeaf(self._plantarch_ptr, plant_id, shoot_id, node_index,
+                                          petiole_index, leaf_index, values, subdivisions)
         except NotImplementedError:
             raise
         except Exception as e:
@@ -5406,9 +5772,8 @@ class PlantArchitecture:
 
         self._check_context_alive()
         try:
-            with _plantarchitecture_working_directory():
-                plantarch_wrapper.setShootInternodeLengthMax(
-                    self._plantarch_ptr, plant_id, shoot_id, internode_length_max)
+            plantarch_wrapper.setShootInternodeLengthMax(
+                self._plantarch_ptr, plant_id, shoot_id, internode_length_max)
         except Exception as e:
             raise PlantArchitectureError(
                 f"Failed to set shoot internode length max (plant {plant_id}, "
@@ -7509,6 +7874,427 @@ class PlantArchitecture:
                 self._plantarch_ptr, plant_id, (base_position.x, base_position.y, base_position.z))
         except Exception as e:
             raise PlantArchitectureError(f"Failed to set the base position of plant {plant_id}: {e}")
+
+    # ------------------------------------------------------------------
+    # Re-posing grown plants at their joints (helios-core 1.3.98)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _validateJointID(joint) -> List[int]:
+        if not isinstance(joint, PlantJointID):
+            raise ValueError(f"Joint must be a PlantJointID, got {type(joint).__name__}")
+        for name in ("shootID", "node_index", "petiole_index", "bud_index"):
+            value = getattr(joint, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"PlantJointID.{name} must be a non-negative int, got {value!r}")
+        return joint._to_list()
+
+    @staticmethod
+    def _validateJointPose(pose) -> List[float]:
+        if not isinstance(pose, PlantJointPose):
+            raise ValueError(f"Pose must be a PlantJointPose, got {type(pose).__name__}")
+        return pose._to_list()
+
+    def _poseCall(self, description: str, fn, *args):
+        self._check_context_alive()
+        try:
+            return fn(self._plantarch_ptr, *args)
+        except NotImplementedError:
+            raise
+        except ValueError:
+            raise
+        except Exception as e:
+            raise PlantArchitectureError(f"Failed to {description}: {e}")
+
+    def getPlantJoints(self, plant_id: int) -> List[PlantJointID]:
+        """
+        List the joints of a plant's skeleton, from the base of the plant outward.
+
+        The skeleton is the plant's own structure: one ROOT joint at the base of the plant, one SHOOT
+        joint where each shoot is attached to its parent, and one joint at the base of each internode,
+        petiole and peduncle. Every joint comes after the joints that carry it. The base shoot has no
+        SHOOT joint (ROOT already turns it); the first internode of every shoot has an INTERNODE joint
+        whose pivot is the shoot's attachment point. Sessile petioles (zero length), peduncles not yet
+        built, and pruned shoots contribute no joints.
+
+        Args:
+            plant_id: ID of the plant instance
+
+        Returns:
+            List of PlantJointID
+
+        Raises:
+            ValueError: If ``plant_id`` is not a non-negative int
+            PlantArchitectureError: If the plant does not exist
+            NotImplementedError: If the native library predates helios-core v1.3.98
+
+        Example:
+            >>> joints = plantarch.getPlantJoints(plant_id)
+            >>> petioles = [j for j in joints if j.type == PlantJointType.PETIOLE]
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        raw = self._poseCall(f"get the joints of plant {plant_id}", plantarch_wrapper.getPlantJoints, plant_id)
+        return [PlantJointID._from_list(j) for j in raw]
+
+    def getPlantJointFrame(self, plant_id: int, joint: PlantJointID) -> PlantJointFrame:
+        """
+        Get the pivot, axes and organ length of one joint, as the plant currently stands.
+
+        Args:
+            plant_id: ID of the plant instance
+            joint: Joint identifier, as listed by :meth:`getPlantJoints`
+
+        Returns:
+            PlantJointFrame in world coordinates
+
+        Raises:
+            ValueError: If ``plant_id`` or ``joint`` has the wrong type
+            PlantArchitectureError: If the plant or joint does not exist
+            NotImplementedError: If the native library predates helios-core v1.3.98
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        j = self._validateJointID(joint)
+        f = self._poseCall(f"get the frame of joint {joint} of plant {plant_id}",
+                           plantarch_wrapper.getPlantJointFrame, plant_id, j)
+        return PlantJointFrame(pivot=vec3(*f[0:3]), parent_axis=vec3(*f[3:6]), organ_axis=vec3(*f[6:9]),
+                               pitch_axis=vec3(*f[9:12]), length=float(f[12]))
+
+    def setPlantJointPose(self, plant_id: int, joint: PlantJointID, pose: PlantJointPose) -> None:
+        """
+        Re-pose a grown plant by turning one of its joints.
+
+        The organ the joint carries is turned, together with everything growing from it, as one rigid
+        body about the joint; an internode or petiole can also be lengthened or shortened
+        (``pose.length_scale``). The Context geometry and the model's stored state move together, and
+        no organ is rebuilt: object IDs and primitive UUIDs are unchanged.
+
+        The pose is an **offset from the plant as it grew**, not an increment on its current pose, so
+        the same poses give the same plant in any order, and setting every joint back to zero (or
+        calling :meth:`resetPlantPose`) restores the grown plant exactly. Flexible petioles and leaves
+        settle under gravity again in their new orientation.
+
+        A pose lasts until the plant next grows or changes structure: :meth:`advanceTime` first makes
+        it permanent (as :meth:`bakePlantPose` does) and growth continues from the posed plant. A
+        flower or fruit is rebuilt when its bud changes state, so a peduncle pose lasts only until
+        then. If a pose cannot be applied (e.g. a turn about an internode of zero length), an error is
+        raised and the plant keeps the poses it had.
+
+        Note:
+            Do not also rotate the plant's objects in the Context. A plant that is posed, or whose
+            pose has been made permanent, cannot yet be written by :meth:`writePlantStructureXML` or
+            copied by :meth:`duplicatePlantInstance`, which raise an error. This cannot be called
+            from inside a phytomer callback.
+
+        Args:
+            plant_id: ID of the plant instance
+            joint: Joint identifier, as listed by :meth:`getPlantJoints`
+            pose: Offset of the joint from the way the plant grew
+
+        Raises:
+            ValueError: If an argument has the wrong type or a pose value is not finite
+            PlantArchitectureError: If the plant or joint does not exist or the pose cannot be applied
+            NotImplementedError: If the native library predates helios-core v1.3.98
+
+        Example:
+            >>> petiole = next(j for j in plantarch.getPlantJoints(pid) if j.type == PlantJointType.PETIOLE)
+            >>> plantarch.setPlantJointPose(pid, petiole, PlantJointPose(pitch_degrees=20))
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        j = self._validateJointID(joint)
+        p = self._validateJointPose(pose)
+        self._poseCall(f"set the pose of joint {joint} of plant {plant_id}",
+                       plantarch_wrapper.setPlantJointPose, plant_id, j, p)
+
+    def setPlantJointPoses(self, plant_id: int, poses: Union[Dict[PlantJointID, PlantJointPose],
+                                                             Sequence[tuple]]) -> None:
+        """
+        Re-pose a grown plant by turning several joints at once.
+
+        As :meth:`setPlantJointPose`, but the plant is moved once for the whole set, which is much
+        faster than setting joints one at a time. Joints not named keep the pose they have.
+
+        Args:
+            plant_id: ID of the plant instance
+            poses: Mapping of PlantJointID to PlantJointPose, or a sequence of (PlantJointID,
+                PlantJointPose) pairs
+
+        Raises:
+            ValueError: If an argument has the wrong type or a pose value is not finite
+            PlantArchitectureError: If a joint does not exist or a pose cannot be applied
+            NotImplementedError: If the native library predates helios-core v1.3.98
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        items = list(poses.items()) if isinstance(poses, dict) else list(poses)
+        joints, pose_values = [], []
+        for item in items:
+            if not isinstance(item, (tuple, list)) or len(item) != 2:
+                raise ValueError("poses must be a dict or a sequence of (PlantJointID, PlantJointPose) pairs")
+            joints.append(self._validateJointID(item[0]))
+            pose_values.append(self._validateJointPose(item[1]))
+        self._poseCall(f"set joint poses of plant {plant_id}",
+                       plantarch_wrapper.setPlantJointPoses, plant_id, joints, pose_values)
+
+    def setPlantJointLength(self, plant_id: int, joint: PlantJointID, length: float) -> None:
+        """
+        Set the length of an internode or petiole of a grown plant, in meters.
+
+        A convenience for :meth:`setPlantJointPose`: the length is converted to
+        ``PlantJointPose.length_scale`` using the length the organ grew to, and the angles already set
+        for the joint are kept.
+
+        Args:
+            plant_id: ID of the plant instance
+            joint: An INTERNODE or PETIOLE joint, as listed by :meth:`getPlantJoints`
+            length: Length of the organ along its centerline (m)
+
+        Raises:
+            ValueError: If an argument has the wrong type, or ``length`` is not a positive finite number
+            PlantArchitectureError: If the joint does not exist or is not an internode or petiole
+            NotImplementedError: If the native library predates helios-core v1.3.98
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        j = self._validateJointID(joint)
+        if isinstance(length, bool) or not isinstance(length, numbers.Real) or not math.isfinite(length) or length <= 0:
+            raise ValueError(f"length must be a positive finite number, got {length!r}")
+        self._poseCall(f"set the length of joint {joint} of plant {plant_id}",
+                       plantarch_wrapper.setPlantJointLength, plant_id, j, float(length))
+
+    def setPetioleTipPosition(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                              tip_position: vec3) -> None:
+        """
+        Push or pull the tip of a petiole of a grown plant to a given position, bending it smoothly.
+
+        A convenience for :meth:`setPlantJointPose` on the PETIOLE joint of the petiole: its bend
+        (``PlantJointPose.bend_degrees`` and ``bend_lateral_degrees``) and its ``length_scale`` are
+        worked out so that the tip of its centerline lands on ``tip_position``, while the pitch, yaw
+        and roll already set for the joint are kept. The petiole leaves its base in the direction it
+        already had and curves evenly toward the target, so there is no kink, and its leaves are
+        carried with it. A petiole that bends under the weight of its leaves is aimed again until its
+        tip settles on the target. The result can be read back with :meth:`getPlantJointPose` and
+        undone with :meth:`resetPlantPose`.
+
+        A target is out of reach, and an error is raised with the plant left as it was, when no bend
+        brings the tip to it, when reaching it would bend the petiole by more than 180 degrees from
+        base to tip, or when it would scale the petiole's length by less than 0.25 or more than 4; a
+        target behind the petiole's base is usually the first of these. Turning the joint toward the
+        target first (``pitch_degrees`` and ``yaw_degrees``) brings it within reach. A petiole whose
+        centerline has a single segment cannot be bent and also raises an error.
+
+        Args:
+            plant_id: ID of the plant instance
+            shoot_id: ID of the shoot carrying the phytomer
+            node_index: Index of the phytomer within the shoot
+            petiole_index: Index of the petiole within the phytomer
+            tip_position: Position in world coordinates for the tip of the petiole's centerline
+
+        Raises:
+            ValueError: If an argument has the wrong type
+            PlantArchitectureError: If the petiole does not exist or the target is out of reach
+            NotImplementedError: If the native library predates helios-core v1.3.99
+
+        Example:
+            >>> plantarch.setPetioleTipPosition(pid, shoot_id=0, node_index=2, petiole_index=0,
+            ...                                 tip_position=vec3(0.05, 0.0, 0.12))
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        _check_uint_args((("Shoot ID", shoot_id), ("Node index", node_index), ("Petiole index", petiole_index)))
+        if not isinstance(tip_position, vec3):
+            raise ValueError(f"tip_position must be a vec3, got {type(tip_position).__name__}")
+        self._poseCall(f"set the tip position of petiole {petiole_index} (plant {plant_id}, shoot {shoot_id}, "
+                       f"node {node_index})", plantarch_wrapper.setPetioleTipPosition, plant_id, shoot_id,
+                       node_index, petiole_index, [tip_position.x, tip_position.y, tip_position.z])
+
+    def setShootNodePositions(self, plant_id: int, shoot_id: int, node_positions: List[vec3]) -> None:
+        """
+        Re-pose a grown shoot so that its nodes are at given positions.
+
+        Bends and stretches the shoot at its INTERNODE joints, as when a cane is laid along a trellis
+        wire or a stem is fitted to a measured centerline. It is a convenience for
+        :meth:`setPlantJointPoses`: the pose of each internode joint of the shoot is worked out and
+        set, replacing any pose those joints had; all other joints keep theirs. The result can be read
+        back with :meth:`getPlantJointPose` and undone with :meth:`resetPlantPose`.
+
+        One position is given for the base of the shoot and one for the tip of each internode, so a
+        shoot with N nodes takes N+1 positions. The first must be at the shoot's base (a small
+        discrepancy moves the whole path onto the base). Each internode keeps its own shape and is
+        turned and scaled so that its tip lands on its position; positions fix where each internode
+        points but not its twist about its own length.
+
+        Args:
+            plant_id: ID of the plant instance
+            shoot_id: ID of the shoot
+            node_positions: World positions of the shoot base followed by each internode tip (vec3)
+
+        Raises:
+            ValueError: If an argument has the wrong type
+            PlantArchitectureError: If the shoot does not exist, the number of positions is wrong,
+                or the base position is too far from the shoot's base
+            NotImplementedError: If the native library predates helios-core v1.3.98
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        if isinstance(shoot_id, bool) or not isinstance(shoot_id, int) or shoot_id < 0:
+            raise ValueError(f"Shoot ID must be a non-negative int, got {shoot_id!r}")
+        if not isinstance(node_positions, (list, tuple)):
+            raise ValueError(f"node_positions must be a list of vec3, got {type(node_positions).__name__}")
+        for i, p in enumerate(node_positions):
+            if not isinstance(p, vec3):
+                raise ValueError(f"node_positions[{i}] must be a vec3, got {type(p).__name__}")
+        coords = [(p.x, p.y, p.z) for p in node_positions]
+        self._poseCall(f"set the node positions of shoot {shoot_id} of plant {plant_id}",
+                       plantarch_wrapper.setShootNodePositions, plant_id, shoot_id, coords)
+
+    def getPlantJointPose(self, plant_id: int, joint: PlantJointID) -> PlantJointPose:
+        """
+        Get the pose of one joint, as an offset from the way the plant grew.
+
+        Args:
+            plant_id: ID of the plant instance
+            joint: Joint identifier, as listed by :meth:`getPlantJoints`
+
+        Returns:
+            The offset last set for the joint; a default PlantJointPose (zero angles, length scale 1)
+            for a joint never posed or after the pose was made permanent
+
+        Raises:
+            ValueError: If an argument has the wrong type
+            PlantArchitectureError: If the plant or joint does not exist
+            NotImplementedError: If the native library predates helios-core v1.3.98
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        j = self._validateJointID(joint)
+        v = self._poseCall(f"get the pose of joint {joint} of plant {plant_id}",
+                           plantarch_wrapper.getPlantJointPose, plant_id, j)
+        return PlantJointPose._from_list(v)
+
+    def isPlantPosed(self, plant_id: int) -> bool:
+        """
+        Whether any joint of a plant has a non-zero pose that has not been made permanent.
+
+        Raises:
+            ValueError: If ``plant_id`` is not a non-negative int
+            PlantArchitectureError: If the plant does not exist
+            NotImplementedError: If the native library predates helios-core v1.3.98
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        return self._poseCall(f"query the pose of plant {plant_id}", plantarch_wrapper.isPlantPosed, plant_id)
+
+    def resetPlantPose(self, plant_id: int) -> None:
+        """
+        Put a plant back exactly as it grew, undoing every joint pose.
+
+        Changes made to the posed plant by other calls that leave its structure alone (e.g.
+        :meth:`setPlantBasePosition`) are kept. Does nothing for a plant with no pose.
+
+        Raises:
+            ValueError: If ``plant_id`` is not a non-negative int
+            PlantArchitectureError: If the plant does not exist, or its structure was changed while
+                it was posed so the grown plant can no longer be restored
+            NotImplementedError: If the native library predates helios-core v1.3.98
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        self._poseCall(f"reset the pose of plant {plant_id}", plantarch_wrapper.resetPlantPose, plant_id)
+
+    def bakePlantPose(self, plant_id: int) -> None:
+        """
+        Make the pose of a plant a permanent part of it.
+
+        The plant stays as posed and that becomes the plant "as it grew": every joint then reads zero
+        and later poses are measured from it. A posed internode or petiole keeps its length, and the
+        length it is growing toward is scaled by the same factor. :meth:`advanceTime` does this
+        automatically for a posed plant before growing it. Does nothing for a plant with no pose.
+
+        Raises:
+            ValueError: If ``plant_id`` is not a non-negative int
+            PlantArchitectureError: If the plant does not exist
+            NotImplementedError: If the native library predates helios-core v1.3.98
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        self._poseCall(f"bake the pose of plant {plant_id}", plantarch_wrapper.bakePlantPose, plant_id)
+
+    def getPlantArticulation(self, plant_id: int,
+                             elastic_modulus: float = 5e9,
+                             wood_density: float = 800.0,
+                             *,
+                             damping_time_constant: float = 0.02,
+                             static_friction: float = 0.5,
+                             dynamic_friction: float = 0.3,
+                             restitution: float = 0.1,
+                             organ_spring_stiffness: float = 10.0,
+                             organ_spring_damping: float = 1.0,
+                             leaf_mass_per_area: float = 0.05,
+                             fruit_mass: float = 0.01,
+                             flower_mass: float = 0.002,
+                             solver_position_iterations: int = 32,
+                             min_segment_length: float = 0.001,
+                             armature_stability_ratio: float = 8.0,
+                             physics_steps_per_second: float = 60.0) -> PlantArticulation:
+        """
+        Get the articulated rigid-body description of a plant for physics simulation.
+
+        Builds the same links and joints that :meth:`writePlantStructureUSD` exports, without writing a
+        file, so a physics engine can be driven from them directly. Each internode, petiole and
+        peduncle segment becomes a capsule link and each leaf, fruit and flower a mass link, connected
+        to its parent by an elastic joint whose stiffness, damping and armature come from the
+        parameters. Each link names the joint of the plant's skeleton (see :meth:`getPlantJoints`) that
+        carries it.
+
+        The parameters are those of :meth:`writePlantStructureUSD`; friction, restitution and solver
+        iterations only affect the USD file and are accepted here for symmetry.
+
+        Args:
+            plant_id: ID of the plant instance
+            (others): See :meth:`writePlantStructureUSD`
+
+        Returns:
+            PlantArticulation with every parent link preceding its children
+
+        Raises:
+            ValueError: If ``plant_id`` is invalid, or a damping or armature parameter is out of range
+            PlantArchitectureError: If the plant does not exist
+            NotImplementedError: If the native library predates helios-core v1.3.98
+
+        Example:
+            >>> art = plantarch.getPlantArticulation(plant_id)
+            >>> total_mass = sum(link.mass for link in art.links)
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        if damping_time_constant < 0:
+            raise ValueError(f"damping_time_constant must be non-negative, got {damping_time_constant}")
+        if armature_stability_ratio <= 0:
+            raise ValueError(f"armature_stability_ratio must be positive, got {armature_stability_ratio}")
+        if physics_steps_per_second <= 0:
+            raise ValueError(f"physics_steps_per_second must be positive, got {physics_steps_per_second}")
+        if isinstance(solver_position_iterations, bool) or not isinstance(solver_position_iterations, int) \
+                or solver_position_iterations < 0:
+            raise ValueError(f"solver_position_iterations must be a non-negative int, got {solver_position_iterations!r}")
+        named = {"elastic_modulus": elastic_modulus, "wood_density": wood_density,
+                 "damping_time_constant": damping_time_constant,
+                 "armature_stability_ratio": armature_stability_ratio,
+                 "physics_steps_per_second": physics_steps_per_second, "static_friction": static_friction,
+                 "dynamic_friction": dynamic_friction, "restitution": restitution,
+                 "organ_spring_stiffness": organ_spring_stiffness, "organ_spring_damping": organ_spring_damping,
+                 "leaf_mass_per_area": leaf_mass_per_area, "fruit_mass": fruit_mass, "flower_mass": flower_mass,
+                 "min_segment_length": min_segment_length}
+        for name, value in named.items():
+            if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be a non-negative finite number, got {value!r}")
+        params = list(named.values())
+        raw_links, raw_joints = self._poseCall(f"get the articulation of plant {plant_id}",
+                                               plantarch_wrapper.getPlantArticulation, plant_id, params,
+                                               solver_position_iterations)
+        links = []
+        for name, ints, floats in raw_links:
+            links.append(PlantArticulationLink(
+                name=name, type=PlantArticulationLinkType(ints[0]), parent_index=int(ints[1]),
+                position=vec3(*floats[0:3]), orientation=tuple(floats[3:7]),
+                radius=float(floats[7]), half_length=float(floats[8]), mass=float(floats[9]),
+                inertia_diagonal=vec3(*floats[10:13]), source_objID=int(ints[2]) & 0xFFFFFFFF,
+                joint=PlantJointID._from_list([v & 0xFFFFFFFF for v in ints[3:8]])))
+        joints = [PlantArticulationJoint(parent_index=int(ints[0]), child_index=int(ints[1]),
+                                         anchor_in_parent=vec3(*floats[0:3]), anchor_in_child=vec3(*floats[3:6]),
+                                         stiffness=float(floats[6]), damping=float(floats[7]),
+                                         armature=float(floats[8]))
+                  for ints, floats in raw_joints]
+        return PlantArticulation(links=links, joints=joints)
 
     def getPlantInternodeObjectIDs(self, plant_id: int, shoot_type_label: Optional[str] = None) -> List[int]:
         """

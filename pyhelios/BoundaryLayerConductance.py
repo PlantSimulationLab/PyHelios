@@ -6,12 +6,14 @@ capabilities with graceful plugin handling and informative error messages.
 """
 
 import logging
+from dataclasses import dataclass
 from typing import List, Optional
 
 from .plugins.registry import get_plugin_registry
 from .wrappers import UBoundaryLayerConductanceWrapper as bl_wrapper
 from .Context import Context, check_context_alive
 from .exceptions import HeliosError
+from .wrappers.DataTypes import vec3
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +21,20 @@ logger = logging.getLogger(__name__)
 class BoundaryLayerConductanceModelError(HeliosError):
     """Exception raised for BoundaryLayerConductanceModel-specific errors."""
     pass
+
+
+@dataclass(frozen=True)
+class LeafEllipse:
+    """Equivalent ellipse of a leaf, as the "Graefe" boundary-layer model takes it.
+
+    Attributes:
+        length: Length of the ellipse, its longer dimension (m)
+        width: Width of the ellipse (m)
+        long_axis: Unit vector along the long axis of the leaf
+    """
+    length: float
+    width: float
+    long_axis: vec3
 
 
 class BoundaryLayerConductanceModel:
@@ -29,11 +45,12 @@ class BoundaryLayerConductanceModel:
     boundary layer conductance plugin with automatic plugin availability checking and
     graceful error handling.
 
-    The boundary layer conductance model implements four different boundary-layer models:
+    The boundary layer conductance model implements five different boundary-layer models:
     - Pohlhausen: Laminar flat plate, forced convection (default)
     - InclinedPlate: Mixed free-forced convection for inclined plates
     - Sphere: Laminar flow around a sphere
     - Ground: Flow over bare ground surface
+    - Graefe: Inclined elliptical leaf, mixed free-forced convection, per face
 
     System requirements:
         - Cross-platform support (Windows, Linux, macOS)
@@ -190,15 +207,17 @@ class BoundaryLayerConductanceModel:
         """
         Set the boundary layer conductance model to be used.
 
-        Four models are available:
+        Five models are available:
         - "Pohlhausen": Laminar flat plate, forced convection (default)
         - "InclinedPlate": Mixed free-forced convection for inclined plates
         - "Sphere": Laminar flow around a sphere
         - "Ground": Flow over bare ground surface
+        - "Graefe": Inclined elliptical leaf, mixed free-forced convection, resolved
+          per face (see :meth:`getLeafEllipse`)
 
         Args:
-            model_name: Name of the boundary layer model to use.
-                       Must be one of: "Pohlhausen", "InclinedPlate", "Sphere", "Ground"
+            model_name: Name of the boundary layer model to use. Must be one of:
+                       "Pohlhausen", "InclinedPlate", "Sphere", "Ground", "Graefe"
             uuids: Optional list of primitive UUIDs to apply the model to.
                   If None, applies to all primitives in the Context.
 
@@ -220,7 +239,7 @@ class BoundaryLayerConductanceModel:
             >>> bl_model.setBoundaryLayerModel("Ground", uuids=[ground_uuids])
         """
         # Validate model name
-        valid_models = ["Pohlhausen", "InclinedPlate", "Sphere", "Ground"]
+        valid_models = ["Pohlhausen", "InclinedPlate", "Sphere", "Ground", "Graefe"]
         if model_name not in valid_models:
             raise ValueError(
                 f"Invalid boundary layer model '{model_name}'. "
@@ -274,6 +293,54 @@ class BoundaryLayerConductanceModel:
 
         except Exception as e:
             raise BoundaryLayerConductanceModelError(f"Failed to run boundary layer conductance calculation: {e}")
+
+    def getLeafEllipse(self, leaf_UUIDs: List[int]) -> LeafEllipse:
+        """
+        Get the equivalent ellipse that the "Graefe" model takes for a leaf.
+
+        The ellipse has the leaf's area and the aspect ratio of the principal second moments
+        of the leaf area projected onto the leaf's mean plane. The "Graefe" model computes it
+        from the primitives of a primitive's parent object, which it takes to be the whole
+        leaf. This method gives the same ellipse for any set of primitives, for example to
+        give a primitive that stands in for many leaves the dimensions of those leaves
+        through primitive data ``leaf_length`` and ``leaf_width``.
+
+        Args:
+            leaf_UUIDs: Primitives that make up one leaf, such as the primitives of the
+                leaf's object.
+
+        Returns:
+            LeafEllipse with ``length`` and ``width`` (m) and the unit ``long_axis``.
+
+        Raises:
+            ValueError: If ``leaf_UUIDs`` is empty or not a list of integers.
+            NotImplementedError: If the native library predates helios-core v1.3.100.
+            BoundaryLayerConductanceModelError: If a primitive does not exist or the
+                ellipse cannot be determined (for example, for a voxel).
+
+        Example:
+            >>> leaf = context.getObjectPrimitiveUUIDs(leaf_object_id)
+            >>> ellipse = bl_model.getLeafEllipse(leaf)
+            >>> context.setPrimitiveDataFloat(proxy_uuid, "leaf_length", ellipse.length)
+            >>> context.setPrimitiveDataFloat(proxy_uuid, "leaf_width", ellipse.width)
+        """
+        if isinstance(leaf_UUIDs, int) or not hasattr(leaf_UUIDs, '__iter__'):
+            raise ValueError(f"leaf_UUIDs must be a list of integers, got {type(leaf_UUIDs).__name__}")
+        leaf_UUIDs = list(leaf_UUIDs)
+        if not leaf_UUIDs:
+            raise ValueError("leaf_UUIDs must contain at least one UUID")
+        for uuid in leaf_UUIDs:
+            if isinstance(uuid, bool) or not isinstance(uuid, int) or uuid < 0:
+                raise ValueError(f"leaf_UUIDs must be non-negative integers, got {uuid!r}")
+
+        self._check_context_alive()
+        try:
+            length, width, axis = bl_wrapper.getLeafEllipse(self.context.getNativePtr(), leaf_UUIDs)
+        except NotImplementedError:
+            raise
+        except Exception as e:
+            raise BoundaryLayerConductanceModelError(f"Failed to compute leaf ellipse: {e}")
+        return LeafEllipse(length=length, width=width, long_axis=vec3(*axis))
 
     @staticmethod
     def is_available() -> bool:

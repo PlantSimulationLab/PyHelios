@@ -4,9 +4,11 @@
 
 <table>
 <tr><th>Dependencies</th><td>MuJoCo 3.16.0, downloaded and built automatically (or an installed copy through `-Dmujoco_DIR`). Plant support needs the plant architecture plug-in.</td></tr>
-<tr><th>Python Import</th><td>`from pyhelios import PhysicsEngine, PlantArticulation, ContactSensor`</td></tr>
+<tr><th>Python Import</th><td>`from pyhelios import PhysicsEngine, PlantPhysicsArticulation, ContactSensor`</td></tr>
 <tr><th>Main Class</th><td>\ref pyhelios.PhysicsEngine.PhysicsEngine "PhysicsEngine"</td></tr>
 </table>
+
+> **Source builds only.** The physics engine plug-in is built by default by `build_scripts/build_helios` (which downloads and builds MuJoCo), but the PyPI wheels do not include it yet.
 
 ## Overview
 
@@ -28,7 +30,7 @@ Robots and their components are in the \ref RoboticsDoc "robotics plug-in", whic
 Add everything to simulate, then `initialize()`. After that, add instances and step.
 
 ```python
-from pyhelios import Context, PlantArchitecture, PhysicsEngine, PhysicsEngineParameters, PlantPhysicsParameters, PlantArticulation, PlantArticulationLinkType
+from pyhelios import Context, PlantArchitecture, PhysicsEngine, PhysicsEngineParameters, PlantPhysicsParameters, PlantPhysicsArticulation, PlantArticulationLinkType
 from pyhelios.types import vec3
 
 with Context() as context:
@@ -37,7 +39,7 @@ with Context() as context:
     plant = plants.buildPlantInstanceFromLibrary(vec3(0, 0, 0), 100)
 
     # Choose which links can come off: here every fruit
-    articulation = PlantArticulation(plants, plant)
+    articulation = PlantPhysicsArticulation(plants, plant)
     fruit = articulation.findLinksInBox(PlantArticulationLinkType.FRUIT, vec3(-5, -5, -5), vec3(5, 5, 5))
 
     engine = PhysicsEngine(context)
@@ -72,7 +74,7 @@ Instances share the compiled model but have separate states, so stepping them in
 
 ## Plant Queries
 
-`PlantArticulation` gives a plant's links (names, organ types, parents, positions, radii, masses, the Context object of each) for choosing links to simulate or to target, and `findBearingInternode()` and `findSupportingInternodes()` walk from an organ toward the trunk. `NearestPlantOrgan` finds the organ of a type nearest each of many points, such as the wood behind a fruit: `find()` searches the plant's rest shape, and `find_live(points, engine, articulationID)` searches it where it is now in a simulation, following wood that bends. `PhysicsEngine.getLinkPointPosition()` gives where a point fixed to a link has moved to.
+`PlantPhysicsArticulation` gives a plant's links (names, organ types, parents, positions, radii, masses, the Context object of each) for choosing links to simulate or to target, and `findBearingInternode()` and `findSupportingInternodes()` walk from an organ toward the trunk. `NearestPlantOrgan` finds the organ of a type nearest each of many points, such as the wood behind a fruit: `find()` searches the plant's rest shape, and `find_live(points, engine, articulationID)` searches it where it is now in a simulation, following wood that bends. `PhysicsEngine.getLinkPointPosition()` gives where a point fixed to a link has moved to.
 
 ## Contact Sensing
 

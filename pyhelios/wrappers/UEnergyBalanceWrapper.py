@@ -6,6 +6,7 @@ the native Helios EnergyBalanceModel plugin via the C++ wrapper layer.
 """
 
 import ctypes
+import math
 from typing import List, Union
 
 from ..plugins import helios_lib
@@ -181,6 +182,17 @@ try:
     _STABILITY_CORRECTION_AVAILABLE = True
 except AttributeError:
     _STABILITY_CORRECTION_AVAILABLE = False
+
+# Canopy airspace ground height (helios-core 1.3.100+), probed separately so an older library keeps the rest
+# of the energy balance API. Guard with _require_canopy_airspace_ground_height().
+_CANOPY_AIRSPACE_GROUND_HEIGHT_AVAILABLE = False
+try:
+    helios_lib.setCanopyAirspaceGroundHeight.argtypes = [ctypes.POINTER(UEnergyBalanceModel), ctypes.c_float]
+    helios_lib.setCanopyAirspaceGroundHeight.restype = None
+    helios_lib.setCanopyAirspaceGroundHeight.errcheck = _check_error
+    _CANOPY_AIRSPACE_GROUND_HEIGHT_AVAILABLE = True
+except AttributeError:
+    _CANOPY_AIRSPACE_GROUND_HEIGHT_AVAILABLE = False
 
 # GPU acceleration control (optional - only available when compiled with CUDA)
 _GPU_ACCELERATION_AVAILABLE = False
@@ -412,6 +424,21 @@ def disableCanopyAirspaceStabilityCorrection(energy_model: ctypes.POINTER(UEnerg
     """Disable Monin-Obukhov stability corrections in the canopy airspace model"""
     _require_stability_correction(energy_model)
     helios_lib.disableCanopyAirspaceStabilityCorrection(energy_model)
+
+
+def setCanopyAirspaceGroundHeight(energy_model: ctypes.POINTER(UEnergyBalanceModel),
+                                  ground_height_m: float) -> None:
+    """Set the ground height from which the canopy airspace model measures heights"""
+    if not _ENERGY_BALANCE_FUNCTIONS_AVAILABLE or not _CANOPY_AIRSPACE_GROUND_HEIGHT_AVAILABLE:
+        raise NotImplementedError(
+            "setCanopyAirspaceGroundHeight is not available in the current native library. "
+            "It requires helios-core v1.3.100 or newer; rebuild with 'build_scripts/build_helios --clean'.")
+    if not energy_model:
+        raise ValueError("EnergyBalanceModel instance is None.")
+    if not math.isfinite(ground_height_m):
+        raise ValueError(f"Ground height must be a finite value, got {ground_height_m}.")
+
+    helios_lib.setCanopyAirspaceGroundHeight(energy_model, ctypes.c_float(ground_height_m))
 
 
 def setCanopyAirspaceConvergence(energy_model: ctypes.POINTER(UEnergyBalanceModel),

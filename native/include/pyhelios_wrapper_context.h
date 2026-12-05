@@ -2132,7 +2132,8 @@ PYHELIOS_API const char* resolveMaterialTextures(
  * Wire format (all little-endian):
  *   Header (16 bytes):
  *     uint8  version (2)
- *     uint8  flags (reserved)
+ *     uint8  flags (bit 0: has_normals, bit 1: has_lighting_params; set only by
+ *            packGPUBuffersWithNormals / packGPUBuffersWithOptions)
  *     uint16 group_count
  *     uint32 total_vertices
  *     uint32 total_triangles
@@ -2142,12 +2143,15 @@ PYHELIOS_API const char* resolveMaterialTextures(
  *     uint16 texture_path_length
  *     uint8  flags (bit 0: mask_mode, bit 1: has_uvs, bit 2: has_colors)
  *     [texture_path_length bytes] UTF-8 texture path
+ *   Zero padding up to a 4-byte boundary
  *   Contiguous typed arrays:
  *     float32[total_vertices * 3]   positions
  *     float32[total_vertices * 3]   colors
  *     float32[total_vertices * 2]   uvs
  *     uint32[total_triangles * 3]   indices
  *     uint32[total_triangles]       faceToUuid
+ *     float32[total_vertices * 3]   normals (only when header bit 0 is set)
+ *     float32[group_count * 4]      lighting parameters (only when header bit 1 is set)
  *
  * @param context Context pointer
  * @param uuids Array of primitive UUIDs to pack
@@ -2157,6 +2161,57 @@ PYHELIOS_API const char* resolveMaterialTextures(
  */
 PYHELIOS_API unsigned char* packGPUBuffers(
     void* context, unsigned int* uuids, unsigned int count,
+    unsigned int* out_size);
+
+/**
+ * @brief Pack GPU-ready geometry buffers as packGPUBuffers() does, followed by per-vertex normals.
+ *
+ * The buffer is laid out exactly as packGPUBuffers() lays it out, with header flag bit 0 set and a
+ * float32[total_vertices * 3] normals array appended after faceToUuid. The normals are those the
+ * Visualizer shades with:
+ *   - a triangle of a Polymesh object that carries vertex normals takes the mesh's normals;
+ *   - a triangle of a Polymesh object that has mesh topology but no vertex normals first has them
+ *     computed with Context::computePolymeshObjectVertexNormals(crease_angle_degrees). The computed
+ *     normals are stored on the object, so they persist in the Context after this call;
+ *   - a triangle of an object with analytic vertex normals (sphere, tube, cone) takes those normals;
+ *   - every other primitive takes its face normal on all of its vertices.
+ *
+ * @param context Context pointer
+ * @param uuids Array of primitive UUIDs to pack
+ * @param count Number of UUIDs
+ * @param crease_angle_degrees Crease angle passed to computePolymeshObjectVertexNormals(), in [0, 180]
+ * @param out_size Output: total byte size of the returned buffer
+ * @return Pointer to the packed buffer (thread_local, valid until next call)
+ */
+PYHELIOS_API unsigned char* packGPUBuffersWithNormals(
+    void* context, unsigned int* uuids, unsigned int count,
+    float crease_angle_degrees, unsigned int* out_size);
+
+/**
+ * @brief Pack GPU-ready geometry buffers with any combination of the optional additions.
+ *
+ * With both options off the buffer is exactly what packGPUBuffers() produces, and with only
+ * include_normals it is exactly what packGPUBuffersWithNormals() produces. include_material_params
+ * sets header flag bit 1 and appends a float32[group_count * 4] array at the very end (after the normals
+ * when there are any): for each group, in descriptor order, the material data "phong_ambient",
+ * "phong_diffuse", "specular_roughness" and "specular_n" of its material, the Visualizer's per-material
+ * lighting parameters. A parameter the material does
+ * not set (or sets with a type other than float or double) is written as NaN, meaning "use the global
+ * value". Primitives whose materials carry different parameters are packed into different groups, so
+ * every group has one set; a scene in which no material sets any parameter keeps the same groups.
+ *
+ * @param context Context pointer
+ * @param uuids Array of primitive UUIDs to pack
+ * @param count Number of UUIDs
+ * @param include_normals Append per-vertex normals (see packGPUBuffersWithNormals())
+ * @param crease_angle_degrees Crease angle in [0, 180]; used only with include_normals
+ * @param include_material_params Append the lighting parameters to every group descriptor
+ * @param out_size Output: total byte size of the returned buffer
+ * @return Pointer to the packed buffer (thread_local, valid until next call)
+ */
+PYHELIOS_API unsigned char* packGPUBuffersWithOptions(
+    void* context, unsigned int* uuids, unsigned int count,
+    bool include_normals, float crease_angle_degrees, bool include_material_params,
     unsigned int* out_size);
 
 // ==================== Visibility Functions ====================
@@ -3200,6 +3255,15 @@ PYHELIOS_API unsigned long long getNormalMapTexelsMemoryBytes(void* handle);
 PYHELIOS_API void getNormalMapTexelsNormal(void* handle, int column, int row_from_top, float* normal);
 /** @brief NormalMapTexels::sampleNearest (bilinear = 0) or sampleBilinear (bilinear != 0) at count (u,v) pairs into normals[3*count] */
 PYHELIOS_API void sampleNormalMapTexels(void* handle, const float* uv, unsigned int count, int bilinear, float* normals);
+
+//=============================================================================
+// helios-core 1.3.98: per-label primitive data revision and spectral texture revision
+//=============================================================================
+
+/** @brief Context::getPrimitiveDataRevision(label): counter advanced whenever primitive data with the label is set, changed or removed (0 if never set) */
+PYHELIOS_API uint64_t getPrimitiveDataRevision(helios::Context* context, const char* label);
+/** @brief Context::getSpectralTextureRevision(): counter advanced whenever a primitive's spectral texture or palette changes */
+PYHELIOS_API uint64_t getSpectralTextureRevision(helios::Context* context);
 
 #ifdef __cplusplus
 }

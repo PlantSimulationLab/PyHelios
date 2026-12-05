@@ -49,14 +49,8 @@ class PhysicsJointType(IntEnum):
     DETACHABLE = 2
 
 
-class PlantArticulationLinkType(IntEnum):
-    """Organ a plant articulation link represents (PlantArticulationLinkType)"""
-    INTERNODE = 0
-    PETIOLE = 1
-    PEDUNCLE = 2
-    LEAF = 3
-    FRUIT = 4
-    FLOWER = 5
+# The organ a plant articulation link represents: the same enumeration as PlantArchitecture's
+from .PlantArchitecture import PlantArticulationLinkType  # noqa: E402
 
 
 _UINT_MAX = 2 ** 32 - 1
@@ -916,7 +910,7 @@ def plantLinkLabel(link_type: PlantArticulationLinkType) -> str:
     return _native("plantLinkLabel", "()", lambda: pe.read_string(pe.lib.physicsEnginePlantLinkLabel, int(PlantArticulationLinkType(link_type))))
 
 
-class PlantArticulation:
+class PlantPhysicsArticulation:
     """
     The links and joints of a plant as an articulation (PlantArchitecture::getPlantArticulation()), for choosing links to simulate as
     flexible or detachable, and for finding organs near a point.
@@ -931,7 +925,7 @@ class PlantArticulation:
             raise ValueError(f"parameters must be a USDExportParameters, got {type(parameters).__name__}")
         self.plantarchitecture = plantarchitecture
         c = parameters._to_c()
-        self._articulation = _native("PlantArticulation", "__init__", pe.lib.createPlantArticulation, _plantarchitecture_pointer(plantarchitecture), _require_index(plant_id, "plant_id"),
+        self._articulation = _native("PlantPhysicsArticulation", "__init__", pe.lib.createPlantArticulation, _plantarchitecture_pointer(plantarchitecture), _require_index(plant_id, "plant_id"),
                                      ctypes.byref(c))
         self._count = int(pe.lib.plantArticulationGetLinkCount(self._articulation))
 
@@ -939,7 +933,7 @@ class PlantArticulation:
         shape = (self._count,) if values_per_link == 1 else (self._count, values_per_link)
         out = np.empty(shape, dtype)
         ptr = out.ctypes.data_as(ctypes.POINTER({np.float32: ctypes.c_float, np.int32: ctypes.c_int, np.uint32: ctypes.c_uint}[dtype]))
-        _native("PlantArticulation", fn.__name__, fn, self._articulation, ptr, out.size)
+        _native("PlantPhysicsArticulation", fn.__name__, fn, self._articulation, ptr, out.size)
         return out
 
     def getLinkCount(self) -> int:
@@ -975,10 +969,10 @@ class PlantArticulation:
 
     def getJoints(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """(parent link, child link, stiffness, damping) of every joint"""
-        n = int(_native("PlantArticulation", "getJoints()", pe.lib.plantArticulationGetJointCount, self._articulation))
+        n = int(_native("PlantPhysicsArticulation", "getJoints()", pe.lib.plantArticulationGetJointCount, self._articulation))
         parents, children = np.empty(n, np.int32), np.empty(n, np.int32)
         stiffnesses, dampings = np.empty(n, np.float32), np.empty(n, np.float32)
-        _native("PlantArticulation", "getJoints()", pe.lib.plantArticulationGetJoints, self._articulation, pe.iptr(parents), pe.iptr(children), pe.fptr(stiffnesses), pe.fptr(dampings), n)
+        _native("PlantPhysicsArticulation", "getJoints()", pe.lib.plantArticulationGetJoints, self._articulation, pe.iptr(parents), pe.iptr(children), pe.fptr(stiffnesses), pe.fptr(dampings), n)
         return parents, children, stiffnesses, dampings
 
     def findLinksInBox(self, link_type: PlantArticulationLinkType, box_min: vec3, box_max: vec3) -> List[int]:
@@ -986,18 +980,18 @@ class PlantArticulation:
         _require_vec3(box_min, "box_min")
         _require_vec3(box_max, "box_max")
         count = ctypes.c_uint()
-        ptr = _native("PlantArticulation", "findLinksInBox()", pe.lib.plantArticulationFindLinksInBox, self._articulation, int(PlantArticulationLinkType(link_type)), _vec3_array(box_min),
+        ptr = _native("PlantPhysicsArticulation", "findLinksInBox()", pe.lib.plantArticulationFindLinksInBox, self._articulation, int(PlantArticulationLinkType(link_type)), _vec3_array(box_min),
                       _vec3_array(box_max), ctypes.byref(count))
         return pe.uint_list(ptr, count)
 
     def findBearingInternode(self, link_index: int) -> int:
         """The internode that bears an organ link"""
-        return _native("PlantArticulation", "findBearingInternode()", pe.lib.plantArticulationFindBearingInternode, self._articulation, _require_index(link_index, "link_index"))
+        return _native("PlantPhysicsArticulation", "findBearingInternode()", pe.lib.plantArticulationFindBearingInternode, self._articulation, _require_index(link_index, "link_index"))
 
     def findSupportingInternodes(self, link_index: int, count: int) -> List[int]:
         """Up to count internodes behind a link, toward the trunk"""
         n = ctypes.c_uint()
-        ptr = _native("PlantArticulation", "findSupportingInternodes()", pe.lib.plantArticulationFindSupportingInternodes, self._articulation, _require_index(link_index, "link_index"),
+        ptr = _native("PlantPhysicsArticulation", "findSupportingInternodes()", pe.lib.plantArticulationFindSupportingInternodes, self._articulation, _require_index(link_index, "link_index"),
                       _require_index(count, "count"), ctypes.byref(n))
         return pe.uint_list(ptr, n)
 
@@ -1017,9 +1011,9 @@ class PlantArticulation:
 class NearestPlantOrgan:
     """Finds the organ of a type nearest a point, such as the wood behind a fruit"""
 
-    def __init__(self, articulation: PlantArticulation, link_type: PlantArticulationLinkType):
-        if not isinstance(articulation, PlantArticulation):
-            raise ValueError(f"articulation must be a PlantArticulation, got {type(articulation).__name__}")
+    def __init__(self, articulation: PlantPhysicsArticulation, link_type: PlantArticulationLinkType):
+        if not isinstance(articulation, PlantPhysicsArticulation):
+            raise ValueError(f"articulation must be a PlantPhysicsArticulation, got {type(articulation).__name__}")
         self._finder = None
         self.articulation = articulation
         self._finder = _native("NearestPlantOrgan", "__init__", pe.lib.createNearestPlantOrgan, articulation._articulation, int(PlantArticulationLinkType(link_type)))

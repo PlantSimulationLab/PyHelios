@@ -454,6 +454,57 @@ class Context:
         self._check_context_available()
         return context_wrapper.getMaterialRevisionWrapper(self.context)
 
+    def getPrimitiveDataRevision(self, label: str) -> int:
+        """
+        Get a counter that advances whenever primitive data with a given label is set, changed or removed on any primitive.
+
+        :meth:`getGeometryRevision` advances when any primitive data changes, so it cannot tell
+        whether one particular label changed. This counter is kept per label: if two calls with the
+        same label return the same value, no primitive had data with that label set (even to the
+        value it already had), scaled, incremented, copied onto it, renamed or removed in between,
+        and no primitive holding that data was deleted.
+
+        Creating a primitive by copying one that has the data is not guaranteed to advance the
+        counter; compare :meth:`getPrimitiveCount` as well to detect new primitives.
+
+        Args:
+            label: Primitive data label
+
+        Returns:
+            Current revision of the label, which is 0 if no primitive has ever had data with that label
+
+        Raises:
+            NotImplementedError: If the native library predates helios-core v1.3.98
+
+        Example:
+            >>> rev = context.getPrimitiveDataRevision("temperature")
+            >>> context.setPrimitiveDataFloat(uuid, "temperature", 25.0)
+            >>> context.getPrimitiveDataRevision("temperature") > rev
+            True
+        """
+        if not isinstance(label, str):
+            raise ValueError(f"Label must be a str, got {type(label).__name__}")
+        self._check_context_available()
+        return context_wrapper.getPrimitiveDataRevisionWrapper(self.context, label)
+
+    def getSpectralTextureRevision(self) -> int:
+        """
+        Get a counter that advances whenever the spectral texture or spectral palette of a primitive changes.
+
+        If two calls return the same value, no primitive was given a spectral texture
+        (:meth:`setPrimitiveSpectralTexture`, or as a copy made by :meth:`copyPrimitive`) or a different
+        spectral palette (:meth:`setPrimitiveSpectralPalette`), and none had its spectral texture
+        removed (:meth:`clearPrimitiveSpectralTexture`), in between.
+
+        Returns:
+            Current spectral texture revision
+
+        Raises:
+            NotImplementedError: If the native library predates helios-core v1.3.98
+        """
+        self._check_context_available()
+        return context_wrapper.getSpectralTextureRevisionWrapper(self.context)
+
     def seedRandomGenerator(self, seed: int):
         """
         Seed the random number generator for reproducible stochastic results.
@@ -2466,6 +2517,14 @@ class Context:
             "bump" line (helios-core 1.3.97+). A material whose bump image is missing, is not a
             PNG or JPEG, cannot be classified as a height or normal map, or has no "map_Kd"
             texture to give its triangles (u,v) coordinates raises an error naming the material.
+
+            The "Ks", "Ns" and "illum" lines of each material are read as a specular surface
+            layer (helios-core 1.3.100+), setting the material data "specular_n" and
+            "specular_roughness" by Blender's conventions. The Visualizer shades it and the
+            radiation plug-in simulates it, so models exported from Blender, which writes these
+            lines for every material, reflect specularly in radiation simulations. Remove the
+            lines, or the material data with :meth:`clearMaterialData`, to load a model as
+            before. A malformed Ks, Ns or illum line raises an error.
         """
         self._check_context_available()
 
@@ -2580,6 +2639,11 @@ class Context:
                 file is written.
             write_normals: Whether to include vertex normals in the output
             silent: Whether to suppress output messages during export
+
+        Note:
+            A material with "specular_n" or "specular_roughness" material data is written with
+            "Ks" and "Ns" lines so it reads back with the same specular layer; a material
+            without them gets no Ks or Ns line (helios-core 1.3.100+).
 
         Raises:
             ValueError: If filename is invalid or UUIDs are invalid
@@ -4335,23 +4399,73 @@ class Context:
             return []
         return context_wrapper.resolveMaterialTextures(self.context, uuids, colors_np)
 
-    def packGPUBuffers(self, uuids):
+    def packGPUBuffers(self, uuids, include_normals: bool = False,
+                       crease_angle_degrees: float = 30.0,
+                       include_material_params: bool = False):
         """Pack GPU-ready geometry buffers for a set of primitives in a single C++ pass.
 
         Produces a binary blob containing contiguous typed arrays (positions,
         colors, uvs, indices, faceToUuid) grouped by texture, ready for
         zero-copy loading into Three.js BufferGeometry attributes.
 
+        With ``include_normals=True``, header flag bit 0 is set and a
+        ``float32[total_vertices * 3]`` array of per-vertex normals is appended
+        after faceToUuid. The normals are the ones the Visualizer shades with:
+
+        - a triangle of a polymesh object takes the mesh's vertex normals. A
+          polymesh that has mesh topology but no normals first has them computed
+          with :meth:`computePolymeshObjectVertexNormals` at
+          ``crease_angle_degrees``; the computed normals are stored on the object
+          and remain in the Context afterwards;
+        - a triangle of a sphere, tube or cone object takes its analytic normals;
+        - every other primitive takes its face normal on all of its vertices.
+
+        With ``include_material_params=True``, header flag bit 1 is set and a
+        ``float32[group_count * 4]`` array is appended last (after the normals when
+        there are any): for each group, in descriptor order, its material's
+        ``phong_ambient``, ``phong_diffuse``, ``specular_roughness`` and
+        ``specular_n`` material data (the Visualizer's per-material lighting
+        parameters). A parameter the material does not set
+        is NaN, meaning "use the global value". Primitives whose materials carry
+        different parameters are packed into different groups; a scene in which no
+        material sets any parameter keeps the same groups.
+
         Args:
             uuids: List of primitive UUIDs
+            include_normals: Append per-vertex normals to the buffer
+            crease_angle_degrees: Crease angle (0-180) used when a polymesh's
+                normals have to be computed. Ignored unless ``include_normals``.
+            include_material_params: Append the per-group material lighting
+                parameters
 
         Returns:
             bytes: Binary blob of the typed arrays described above
+
+        Raises:
+            ValueError: If ``include_normals`` or ``include_material_params`` is not
+                a bool, or ``crease_angle_degrees`` is not a number in [0, 180]
         """
         self._check_context_available()
+        if not isinstance(include_normals, bool):
+            raise ValueError(f"include_normals must be a bool, got {type(include_normals).__name__}")
+        if not isinstance(include_material_params, bool):
+            raise ValueError(
+                f"include_material_params must be a bool, got {type(include_material_params).__name__}"
+            )
+        if isinstance(crease_angle_degrees, bool) or not isinstance(crease_angle_degrees, (int, float)):
+            raise ValueError(
+                f"crease_angle_degrees must be a number, got {type(crease_angle_degrees).__name__}"
+            )
+        if not 0.0 <= crease_angle_degrees <= 180.0:
+            raise ValueError(
+                f"crease_angle_degrees must be between 0 and 180, got {crease_angle_degrees}"
+            )
         if not uuids:
             return b''
-        return context_wrapper.packGPUBuffers(self.context, uuids)
+        return context_wrapper.packGPUBuffers(
+            self.context, uuids, include_normals, float(crease_angle_degrees),
+            include_material_params
+        )
 
     def setPrimitiveTextureFile(self, uuid: int, texture_file: str) -> None:
         """Set the texture file path of a primitive.
@@ -7987,6 +8101,12 @@ class Context:
         ``altitude`` is the height of the local Cartesian origin in meters above
         sea level. It is only used in the (lat, lon, utc) float form; when passing
         a ``Location`` object, the location's own altitude is used.
+
+        Note:
+            Helios counts longitude and the UTC offset positive to the WEST, opposite to
+            most maps and GPS receivers. Davis, CA (121.76 W, UTC-8) is
+            ``setLocation(38.54, 121.76, 8)``; Beijing (116.40 E, UTC+8) is
+            ``setLocation(39.90, -116.40, -8)``.
         """
         self._check_context_available()
         if isinstance(location_or_lat, Location):

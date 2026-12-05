@@ -11,7 +11,7 @@ from typing import List, Optional, Sequence
 import numpy as np
 
 from ..Context import Context
-from ..PhysicsEngine import PhysicsEngine, PlantArticulation, PlantPhysicsParameters, USDExportParameters, PlantArticulationLinkType
+from ..PhysicsEngine import PhysicsEngine, PlantPhysicsArticulation, PlantPhysicsParameters, USDExportParameters, PlantArticulationLinkType
 from ..Robotics import Robot
 from ..wrappers.DataTypes import vec3, RGBcolor
 
@@ -65,7 +65,7 @@ class PlantView(View):
         super().__init__(name)
         self.plantarchitectures = []
         self.plant_ids = []
-        self.articulations: List[PlantArticulation] = []
+        self.articulations: List[PlantPhysicsArticulation] = []
         self.articulation_ids: List[int] = []
 
     def _add(self, scene, plant_model, age, seed, position, physics, plant_physics, leaves, ground_clipping, after_growth=None):
@@ -86,7 +86,7 @@ class PlantView(View):
             after_growth(plants, plant_id)
         if not leaves:
             plants.removePlantLeaves(plant_id)
-        articulation = PlantArticulation(plants, plant_id, plant_physics)
+        articulation = PlantPhysicsArticulation(plants, plant_id, plant_physics)
         if callable(physics):
             physics = physics(articulation)
         articulation_id = scene.engine.addPlant(plants, plant_id, plant_physics, physics)
@@ -218,7 +218,7 @@ class Scene:
             age: Age in days
             seed: Random seed of the plant's growth (defaults to the Context's)
             position: Base of the plant
-            physics: PlantPhysicsParameters, or a function from the plant's PlantArticulation to them (for choosing flexible or detachable links)
+            physics: PlantPhysicsParameters, or a function from the plant's PlantPhysicsArticulation to them (for choosing flexible or detachable links)
             plant_physics: Physical properties of wood and organs
             leaves: Keep the leaves (they only change what a camera sees, and are slower)
             ground_clipping: Height of a ground plane through which the plant may not grow: shoots that reach below it are pruned as it grows

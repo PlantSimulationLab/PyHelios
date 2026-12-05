@@ -409,7 +409,7 @@ def screen_tree(seed: int, gantry: Optional[TwoArmGantry] = None, plant_age: flo
     """
     from ...Context import Context
     from ...PlantArchitecture import PlantArchitecture
-    from ...PhysicsEngine import PlantArticulation
+    from ...PhysicsEngine import PlantPhysicsArticulation
     gantry = gantry if gantry is not None else TwoArmGantry()
     if not isinstance(gantry, TwoArmGantry):
         raise ValueError(f"gantry must be a TwoArmGantry, got {type(gantry).__name__}")
@@ -421,7 +421,7 @@ def screen_tree(seed: int, gantry: Optional[TwoArmGantry] = None, plant_age: flo
         plants.loadPlantModelFromLibrary("apple_fruitingwall")
         plant_id = plants.buildPlantInstanceFromLibrary(vec3(0, 0, 0), plant_age)
         plants.removePlantLeaves(plant_id)
-        articulation = PlantArticulation(plants, plant_id)
+        articulation = PlantPhysicsArticulation(plants, plant_id)
         positions, types = articulation.getLinkPositions(), articulation.getLinkTypes()
         wood = NearestPlantOrgan(articulation, PlantArticulationLinkType.INTERNODE)
         candidates = {arm: candidate_fruit(positions, types, gantry, arm, wood) for arm in ARMS}

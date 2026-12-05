@@ -472,12 +472,12 @@ def getFarquharCoefficientsFromLibrary(photosynthesis_model: ctypes.POINTER(UPho
     if not species:
         raise ValueError("Species name cannot be empty.")
     
-    # 42-float layout; see FARQUHAR_COEFF_COUNT in native/src/pyhelios_wrapper_photosynthesis.cpp.
+    # 46-float layout; see FARQUHAR_COEFF_COUNT in native/src/pyhelios_wrapper_photosynthesis.cpp.
     # Library species are populated through the C++ setters, which as of helios-core 1.3.80
     # leave the deprecated scalar fields at -1, so the temperature-response blocks in slots
     # 22..37 are what actually carry each species' rates. Slots 38..41 carry theta, which has
-    # no legacy scalar slot at all.
-    coeff_size = 42
+    # no legacy scalar slot at all, and slots 42..45 the species' TPU.
+    coeff_size = 46
     coefficients = (ctypes.c_float * coeff_size)()
 
     helios_lib.getFarquharCoefficientsFromLibrary(photosynthesis_model, species.encode('utf-8'), coefficients, coeff_size)
@@ -711,11 +711,11 @@ def getFarquharModelCoefficients(photosynthesis_model: ctypes.POINTER(UPhotosynt
     if uuid < 0:
         raise ValueError("UUID must be non-negative.")
     
-    # 42-float layout (helios-core 1.3.80+): 18 legacy slots, 4 mesophyll-conductance gm
+    # Flat layout (helios-core 1.3.80+): 18 legacy slots, 4 mesophyll-conductance gm
     # slots, 16 slots carrying the full (value, dHa, Topt_C, dHd) temperature response for
-    # Vcmax, Jmax, Rd and alpha, then 4 more for theta. Older builds that only fill 18, 22 or
-    # 38 elements still work because the C wrapper zero-fills the tail.
-    coeff_size = 42
+    # Vcmax, Jmax, Rd and alpha, 4 more for theta, then 4 for TPU (46 in all). Older builds that
+    # only fill 18, 22, 38 or 42 elements still work because the C wrapper zero-fills the tail.
+    coeff_size = 46
     coefficients = (ctypes.c_float * coeff_size)()
 
     helios_lib.getFarquharModelCoefficients(photosynthesis_model, uuid, coefficients, coeff_size)

@@ -4118,3 +4118,464 @@ class TestLiDAR1392Native:
         without_partial = hit_count(False)
         assert without_partial < with_partial
 
+
+
+@pytest.mark.cross_platform
+class TestLiDAR13100Validation:
+    """Argument validation for the helios-core 1.3.100 LiDAR additions (pure Python)."""
+
+    def _cloud(self):
+        from pyhelios import LiDARCloud
+        return LiDARCloud.__new__(LiDARCloud)
+
+    def test_leaf_area_channel_values_mirror_native_order(self):
+        from pyhelios.LiDARCloud import LeafAreaChannel
+        assert (int(LeafAreaChannel.FIRST_RETURN), int(LeafAreaChannel.SUBSET),
+                int(LeafAreaChannel.SUBSET_FIRST_RETURN)) == (0, 1, 2)
+
+    def test_wrapper_guard_uses_13100_flag(self):
+        from pyhelios.wrappers import ULiDARWrapper as w
+        with patch.object(w, '_LIDAR_13100_AVAILABLE', False):
+            with pytest.raises(RuntimeError, match="1.3.100"):
+                w._require_lidar_13100()
+
+    @pytest.mark.parametrize("count", [-1, 1.5, True])
+    def test_scan_return_source_rejects_bad_count(self, count):
+        from pyhelios.LiDARCloud import ScanReturnSource
+        with pytest.raises(ValueError, match="count"):
+            ScanReturnSource(count, [], lambda first, n: (None, None))
+
+    def test_scan_return_source_rejects_single_string_labels(self):
+        from pyhelios.LiDARCloud import ScanReturnSource
+        with pytest.raises(ValueError, match="sequence"):
+            ScanReturnSource(1, "timestamp", lambda first, n: (None, None))
+
+    def test_scan_return_source_rejects_non_callable(self):
+        from pyhelios.LiDARCloud import ScanReturnSource
+        with pytest.raises(TypeError, match="callable"):
+            ScanReturnSource(1, ["timestamp"], 42)
+
+    def test_from_arrays_validates_shapes(self):
+        import numpy as np
+        from pyhelios.LiDARCloud import ScanReturnSource
+        with pytest.raises(ValueError, match="xyz"):
+            ScanReturnSource.from_arrays(np.zeros((4, 2)))
+        with pytest.raises(ValueError, match="values"):
+            ScanReturnSource.from_arrays(np.zeros((4, 3)), ["timestamp"], np.zeros((3, 1)))
+        with pytest.raises(ValueError, match="required"):
+            ScanReturnSource.from_arrays(np.zeros((4, 3)), ["timestamp"])
+        src = ScanReturnSource.from_arrays(np.arange(12.0).reshape(4, 3), ["t"], np.arange(4.0)[:, None])
+        xyz, values = src.read(1, 2)
+        assert src.count == 4
+        assert xyz.tolist() == [[3.0, 4.0, 5.0], [6.0, 7.0, 8.0]]
+        assert values.tolist() == [[1.0], [2.0]]
+
+    def test_virtual_miss_data_requires_vec3_frames(self):
+        from pyhelios.LiDARCloud import VirtualMissData
+        with pytest.raises(ValueError, match="frame_x"):
+            VirtualMissData(frame_x=(1, 0, 0))
+
+    @pytest.mark.parametrize("bad", [0.0, 1.5, -0.2])
+    def test_begin_leaf_area_rejects_out_of_range_gtheta(self, bad):
+        from pyhelios import LiDARCloud
+        with pytest.raises(ValueError, match=r"\(0, 1\]"):
+            LiDARCloud.beginLeafArea(self._cloud(), 1, 0.05, Gtheta=bad)
+
+    def test_begin_leaf_area_rejects_bad_per_cell_gtheta(self):
+        from pyhelios import LiDARCloud
+        with pytest.raises(ValueError, match=r"\(0, 1\]"):
+            LiDARCloud.beginLeafArea(self._cloud(), 1, 0.05, Gtheta=[0.5, 0.0])
+        with pytest.raises(ValueError, match="at least one"):
+            LiDARCloud.beginLeafArea(self._cloud(), 1, 0.05, Gtheta=[])
+
+    def test_begin_leaf_area_requires_both_block_corners(self):
+        from pyhelios import LiDARCloud
+        with pytest.raises(ValueError, match="together"):
+            LiDARCloud.beginLeafArea(self._cloud(), 1, 0.05, ijk_min=(0, 0, 0))
+
+    def test_streamed_triangulation_validates_filter(self):
+        from pyhelios import LiDARCloud
+        with pytest.raises(ValueError, match="comparator"):
+            LiDARCloud.triangulateHitPointsStreamed(self._cloud(), [], 0.1, 4.0,
+                                                    scalar_field="deviation", comparator=">=")
+        with pytest.raises(ValueError, match="scalar_field"):
+            LiDARCloud.triangulateHitPointsStreamed(self._cloud(), [], 0.1, 4.0, comparator=">")
+
+    def test_streamed_calls_reject_non_sources(self):
+        from pyhelios import LiDARCloud
+        with pytest.raises(ValueError, match="ScanReturnSource"):
+            LiDARCloud.triangulateHitPointsStreamed(self._cloud(), [object()], 0.1, 4.0)
+        with pytest.raises(ValueError, match="ScanReturnSource"):
+            LiDARCloud.gapfillMissesStreamed(self._cloud(), 0, object())
+
+    @pytest.mark.parametrize("bad", [-1, 3, 1.0, True])
+    def test_channel_getters_reject_bad_channel(self, bad):
+        from pyhelios import LiDARCloud
+        with pytest.raises(ValueError, match="LeafAreaChannel"):
+            LiDARCloud.getLeafAreaChannelExtinction(self._cloud(), bad)
+
+    def test_negative_arguments_rejected(self):
+        from pyhelios import LiDARCloud
+        cloud = self._cloud()
+        with pytest.raises(ValueError, match="scanID"):
+            LiDARCloud.getVirtualMisses(cloud, -1)
+        with pytest.raises(ValueError, match="first"):
+            LiDARCloud.getVirtualMissRange(cloud, 0, -1, 1)
+        with pytest.raises(ValueError, match="max_bytes"):
+            LiDARCloud.setMaxTriangulationMemory(cloud, -1)
+        with pytest.raises(ValueError, match="point_count"):
+            LiDARCloud.estimateTriangulationMemory(cloud, -5)
+
+
+@pytest.mark.native_only
+class TestLiDAR13100Native:
+    """The helios-core 1.3.100 large-point-cloud LiDAR additions against the native library.
+
+    Native promises that the chunked inversion, streamed gap-fill and streamed triangulation give
+    the same results as their stored-cloud counterparts, so the tests compare against those.
+    """
+
+    LABELS = ["timestamp", "target_index", "target_count", "is_miss"]
+
+    @staticmethod
+    def _xml():
+        path = get_lidar_asset_path('xml/leaf_cube_LAI2_lw0_01_spherical.xml')
+        if path is None:
+            pytest.skip("LiDAR test assets not available (leaf_cube_LAI2_lw0_01_spherical.xml)")
+        return path
+
+    @staticmethod
+    def _add_scan(lidar):
+        """A raster aimed at the leaf cube from 5 m away (azimuth is measured from +y toward +x)."""
+        half = 0.12
+        return lidar.addScan(origin=vec3(-5, 0, 0.5), Ntheta=150,
+                             theta_range=(math.pi / 2 - half, math.pi / 2 + half),
+                             Nphi=150, phi_range=(math.pi / 2 - half, math.pi / 2 + half),
+                             exit_diameter=0, beam_divergence=0)
+
+    @staticmethod
+    def _add_grid(lidar):
+        lidar.addGrid(center=vec3(0, 0, 0.5), size=vec3(1, 1, 1), ndiv=[2, 2, 2], rotation=0.0)
+
+    def _scan_arrays(self, lidar, scan):
+        """The scan's returns as (xyz, values) arrays sorted by timestamp."""
+        import numpy as np
+        xyz = np.array(lidar.getScanHitXYZColumn(scan), dtype=np.float64)
+        values = np.column_stack([np.array(lidar.getScanHitDataColumn(scan, lbl, float('nan')))
+                                  for lbl in self.LABELS])
+        order = np.argsort(values[:, 0], kind='stable')
+        return xyz[order], values[order]
+
+    def _feed_chunks(self, lidar, scan, xyz, values, chunk):
+        for a in range(0, len(xyz), chunk):
+            lidar.addLeafAreaChunk(scan, xyz[a:a + chunk], self.LABELS, values[a:a + chunk])
+        lidar.endLeafAreaScan(scan)
+        lidar.finishLeafArea()
+
+    @staticmethod
+    def _cell_leaf_area(lidar):
+        return [lidar.getCellLeafArea(i) for i in range(lidar.getGridCellCount())]
+
+    @pytest.mark.parametrize("chunk", [997, 100000])
+    def test_chunked_inversion_matches_calculate_leaf_area(self, chunk):
+        from pyhelios import Context, LiDARCloud
+        with Context() as context:
+            context.loadXML(self._xml(), quiet=True)
+            with LiDARCloud() as lidar:
+                scan = self._add_scan(lidar)
+                self._add_grid(lidar)
+                lidar.syntheticScan(context)
+                xyz, values = self._scan_arrays(lidar, scan)
+                assert int((values[:, 3] == 0).sum()) > 1000, "scan must strike the cube"
+
+                lidar.calculateLeafArea(context, min_voxel_hits=1, element_width=0.05, Gtheta=0.5)
+                reference = self._cell_leaf_area(lidar)
+                assert min(reference) > 0
+
+                lidar.beginLeafArea(1, 0.05, Gtheta=0.5)
+                self._feed_chunks(lidar, scan, xyz, values, chunk)
+                assert self._cell_leaf_area(lidar) == pytest.approx(reference, rel=1e-6)
+
+    def test_chunked_inversion_per_cell_and_block(self):
+        from pyhelios import Context, LiDARCloud
+        with Context() as context:
+            context.loadXML(self._xml(), quiet=True)
+            with LiDARCloud() as lidar:
+                scan = self._add_scan(lidar)
+                self._add_grid(lidar)
+                lidar.syntheticScan(context)
+                xyz, values = self._scan_arrays(lidar, scan)
+                per_cell = [0.4, 0.5, 0.6, 0.5, 0.45, 0.55, 0.5, 0.5]
+
+                lidar.calculateLeafArea(context, min_voxel_hits=1, element_width=0.05, Gtheta=per_cell)
+                reference = self._cell_leaf_area(lidar)
+                lidar.beginLeafArea(1, 0.05, Gtheta=per_cell)
+                self._feed_chunks(lidar, scan, xyz, values, 5000)
+                assert self._cell_leaf_area(lidar) == pytest.approx(reference, rel=1e-6)
+
+                lidar.calculateLeafAreaBlock(context, (0, 0, 1), (1, 1, 1), 1, 0.05, Gtheta=0.5)
+                block_reference = self._cell_leaf_area(lidar)
+                lidar.beginLeafArea(1, 0.05, Gtheta=0.5, ijk_min=(0, 0, 1), ijk_max=(1, 1, 1))
+                self._feed_chunks(lidar, scan, xyz, values, 5000)
+                assert self._cell_leaf_area(lidar) == pytest.approx(block_reference, rel=1e-6)
+
+    def test_session_lifecycle_errors_and_cancel(self):
+        import numpy as np
+        from pyhelios import LiDARCloud
+        with LiDARCloud() as lidar:
+            scan = self._add_scan(lidar)
+            self._add_grid(lidar)
+            with pytest.raises(HeliosError):
+                lidar.addLeafAreaChunk(scan, np.zeros((1, 3)), ["timestamp"], np.zeros((1, 1)))
+            lidar.beginLeafArea(1, 0.05, Gtheta=0.5)
+            with pytest.raises(HeliosError):
+                lidar.beginLeafArea(1, 0.05, Gtheta=0.5)
+            lidar.cancelLeafArea()
+            lidar.cancelLeafArea()  # nothing in progress: a no-op
+            lidar.beginLeafArea(1, 0.05, Gtheta=0.5)
+            lidar.cancelLeafArea()
+
+    def test_add_leaf_area_chunk_validates_shapes(self):
+        import numpy as np
+        from pyhelios import LiDARCloud
+        with LiDARCloud() as lidar:
+            scan = self._add_scan(lidar)
+            with pytest.raises(ValueError, match=r"\(N, 3\)"):
+                lidar.addLeafAreaChunk(scan, np.zeros((4, 2)))
+            with pytest.raises(ValueError, match="values"):
+                lidar.addLeafAreaChunk(scan, np.zeros((4, 3)), ["timestamp"], np.zeros((3, 1)))
+
+    def test_streamed_triangulation_matches_stored(self):
+        from pyhelios import Context, LiDARCloud
+        from pyhelios.LiDARCloud import ScanReturnSource
+        with Context() as context:
+            context.loadXML(self._xml(), quiet=True)
+            with LiDARCloud() as stored:
+                scan = self._add_scan(stored)
+                self._add_grid(stored)
+                stored.syntheticScan(context)
+                xyz, values = self._scan_arrays(stored, scan)
+                stored.triangulateHitPoints(0.05, 5)
+                assert stored.getTriangleCount() > 0
+                stored.calculateLeafArea(context, min_voxel_hits=1, element_width=0.05)
+                ref_G = [stored.getCellGtheta(i) for i in range(stored.getGridCellCount())]
+                ref_LA = self._cell_leaf_area(stored)
+
+            with LiDARCloud() as streamed:
+                scan = self._add_scan(streamed)
+                self._add_grid(streamed)
+                streamed.triangulateHitPointsStreamed(
+                    [ScanReturnSource.from_arrays(xyz, self.LABELS, values)], 0.05, 5)
+                assert streamed.getHitCount() == 0
+                streamed.beginLeafArea(1, 0.05)
+                self._feed_chunks(streamed, scan, xyz, values, 5000)
+                assert [streamed.getCellGtheta(i) for i in range(8)] == pytest.approx(ref_G, rel=1e-6)
+                assert self._cell_leaf_area(streamed) == pytest.approx(ref_LA, rel=1e-6)
+
+    def test_streamed_triangulation_filter_and_sink(self):
+        import numpy as np
+        from pyhelios import Context, LiDARCloud
+        from pyhelios.LiDARCloud import ScanReturnSource
+        with Context() as context:
+            context.loadXML(self._xml(), quiet=True)
+            with LiDARCloud() as stored:
+                scan = self._add_scan(stored)
+                stored.syntheticScan(context)
+                xyz, values = self._scan_arrays(stored, scan)
+            median_time = float(np.median(values[:, 0]))
+
+            counts = {}
+            for key, kwargs in (("all", {}),
+                                ("filtered", dict(scalar_field="timestamp", threshold=median_time,
+                                                  comparator=">"))):
+                with LiDARCloud() as lidar:
+                    self._add_scan(lidar)
+                    self._add_grid(lidar)
+                    triangles = []
+                    lidar.setTriangulationSink(lambda s, verts, ids: triangles.append(len(verts)))
+                    lidar.triangulateHitPointsStreamed(
+                        [ScanReturnSource.from_arrays(xyz, self.LABELS, values)], 0.05, 5, **kwargs)
+                    counts[key] = sum(triangles)
+            assert counts["all"] > 0
+            assert 0 < counts["filtered"] < counts["all"]
+
+    def test_source_exception_propagates_from_streamed_calls(self):
+        from pyhelios import LiDARCloud
+        from pyhelios.LiDARCloud import ScanReturnSource
+
+        class SourceFailure(Exception):
+            pass
+
+        def failing_read(first, n):
+            raise SourceFailure("read failed")
+
+        with LiDARCloud() as lidar:
+            scan = self._add_scan(lidar)
+            self._add_grid(lidar)
+            with pytest.raises(SourceFailure):
+                lidar.gapfillMissesStreamed(scan, ScanReturnSource(100, ["timestamp"], failing_read))
+            with pytest.raises(SourceFailure):
+                lidar.triangulateHitPointsStreamed(
+                    [ScanReturnSource(100, self.LABELS, failing_read)], 0.05, 5)
+
+    def test_source_returning_wrong_shape_is_reported(self):
+        import numpy as np
+        from pyhelios import LiDARCloud
+        from pyhelios.LiDARCloud import ScanReturnSource
+        with LiDARCloud() as lidar:
+            scan = self._add_scan(lidar)
+            src = ScanReturnSource(10, ["timestamp"], lambda first, n: (np.zeros((n, 3)), np.zeros((n, 2))))
+            with pytest.raises(ValueError, match="values of shape"):
+                lidar.gapfillMissesStreamed(scan, src)
+
+    def _gapfilled_reference(self, context):
+        """A scan without recorded misses, gap-filled in a stored cloud: (xyz, timestamps, record, range)."""
+        import numpy as np
+        from pyhelios import LiDARCloud
+        with LiDARCloud() as lidar:
+            scan = self._add_scan(lidar)
+            lidar.syntheticScan(context, record_misses=False)
+            xyz = np.array(lidar.getScanHitXYZColumn(scan), dtype=np.float64)
+            timestamps = np.array(lidar.getScanHitDataColumn(scan, "timestamp", float('nan')))
+            filled = lidar.gapfillMissesCount(scanID=scan)
+            assert filled > 0
+            assert lidar.getVirtualMissCount(scan) == filled
+            record = lidar.getVirtualMisses(scan)
+            miss_range = lidar.getVirtualMissRange(scan, 0, filled)
+        return xyz, timestamps, record, miss_range
+
+    def test_streamed_gapfill_matches_stored_gapfill(self):
+        import numpy as np
+        from pyhelios import Context, LiDARCloud
+        from pyhelios.LiDARCloud import ScanReturnSource
+        with Context() as context:
+            context.loadXML(self._xml(), quiet=True)
+            xyz, timestamps, record, miss_range = self._gapfilled_reference(context)
+            with LiDARCloud() as lidar:
+                scan = self._add_scan(lidar)
+                filled = lidar.gapfillMissesStreamed(
+                    scan, ScanReturnSource.from_arrays(xyz, ["timestamp"], timestamps[:, None]))
+                assert filled == len(miss_range.xyz)
+                streamed = lidar.getVirtualMisses(scan)
+                assert np.array_equal(streamed.vacant, record.vacant)
+                assert (streamed.Ntheta, streamed.Nphi) == (record.Ntheta, record.Nphi)
+                streamed_range = lidar.getVirtualMissRange(scan, 0, filled)
+                assert np.array_equal(streamed_range.xyz, miss_range.xyz)
+                assert np.array_equal(streamed_range.row, miss_range.row)
+                assert np.array_equal(streamed_range.column, miss_range.column)
+
+    def test_virtual_miss_record_round_trips_into_a_fresh_cloud(self):
+        import numpy as np
+        from pyhelios import Context, LiDARCloud
+        with Context() as context:
+            context.loadXML(self._xml(), quiet=True)
+            _, _, record, miss_range = self._gapfilled_reference(context)
+            assert record.has_timestamps
+            assert record.vacant.dtype == np.uint64 and record.vacant.size > 0
+            with LiDARCloud() as lidar:
+                scan = self._add_scan(lidar)
+                lidar.setVirtualMisses(scan, record)
+                count = len(miss_range.xyz)
+                assert lidar.getVirtualMissCount(scan) == count
+                assert lidar.getHitCount() == count
+                restored = lidar.getVirtualMissRange(scan, 0, count)
+                for field in ("xyz", "row", "column", "origin"):
+                    assert np.array_equal(getattr(restored, field), getattr(miss_range, field)), field
+                assert np.allclose(restored.timestamp, miss_range.timestamp, equal_nan=True)
+                # A partial range is the matching slice of the whole.
+                part = lidar.getVirtualMissRange(scan, 10, 5)
+                assert np.array_equal(part.xyz, miss_range.xyz[10:15])
+                with pytest.raises(HeliosError):
+                    lidar.getVirtualMissRange(scan, count - 2, 5)
+
+    def test_get_virtual_misses_requires_misses(self):
+        from pyhelios import LiDARCloud
+        with LiDARCloud() as lidar:
+            scan = self._add_scan(lidar)
+            assert lidar.getVirtualMissCount(scan) == 0
+            with pytest.raises(HeliosError):
+                lidar.getVirtualMisses(scan)
+
+    def test_leaf_area_channels(self):
+        import numpy as np
+        from pyhelios import Context, LiDARCloud
+        from pyhelios.LiDARCloud import LeafAreaChannel
+        with Context() as context:
+            context.loadXML(self._xml(), quiet=True)
+            with LiDARCloud() as lidar:
+                scan = self._add_scan(lidar)
+                self._add_grid(lidar)
+                lidar.syntheticScan(context)
+                assert lidar.leafAreaChannelsEnabled() is False
+                lidar.enableLeafAreaChannels()
+                assert lidar.leafAreaChannelsEnabled() is True
+                lidar.calculateLeafArea(context, min_voxel_hits=1, element_width=0.05, Gtheta=0.5)
+                lad = np.array([lidar.getCellLeafAreaDensity(i) for i in range(8)])
+
+                extinction = lidar.getLeafAreaChannelExtinction(LeafAreaChannel.FIRST_RETURN)
+                beams = lidar.getLeafAreaChannelBeamCount(LeafAreaChannel.FIRST_RETURN)
+                path = lidar.getLeafAreaChannelMeanPathLength(LeafAreaChannel.FIRST_RETURN)
+                assert extinction.shape == beams.shape == path.shape == (8,)
+                assert np.all(beams > 0)
+                assert np.all((path > 0) & (path < 0.9))
+                # Single-return data: the first-return channel is the main inversion at G = 1.
+                assert extinction == pytest.approx(0.5 * lad, rel=1e-3)
+                # No subset label: the subset channels hold no beams.
+                assert np.all(lidar.getLeafAreaChannelBeamCount(LeafAreaChannel.SUBSET) == 0)
+
+                lidar.disableLeafAreaChannels()
+                assert lidar.leafAreaChannelsEnabled() is False
+                with pytest.raises(HeliosError):
+                    lidar.getLeafAreaChannelExtinction(LeafAreaChannel.FIRST_RETURN)
+
+    def test_leaf_area_channel_subset_label(self):
+        import numpy as np
+        from pyhelios import Context, LiDARCloud
+        from pyhelios.LiDARCloud import LeafAreaChannel
+        with Context() as context:
+            context.loadXML(self._xml(), quiet=True)
+            with LiDARCloud() as source:
+                scan = self._add_scan(source)
+                source.syntheticScan(context)
+                xyz, values = self._scan_arrays(source, scan)
+            with LiDARCloud() as lidar:
+                scan = self._add_scan(lidar)
+                self._add_grid(lidar)
+                labels = self.LABELS + ["in_subset"]
+                lidar.addHitPointsBulk(scan, xyz, labels=labels,
+                                       values=np.column_stack([values, np.ones(len(xyz))]))
+                lidar.enableLeafAreaChannels("in_subset")
+                lidar.calculateLeafArea(context, min_voxel_hits=1, element_width=0.05, Gtheta=0.5)
+                first = lidar.getLeafAreaChannelBeamCount(LeafAreaChannel.FIRST_RETURN)
+                # Every pulse is in the subset, so every channel saw the same beams.
+                assert np.all(first > 0)
+                assert np.array_equal(lidar.getLeafAreaChannelBeamCount(LeafAreaChannel.SUBSET), first)
+                assert np.array_equal(
+                    lidar.getLeafAreaChannelBeamCount(LeafAreaChannel.SUBSET_FIRST_RETURN), first)
+
+    def test_triangulation_memory_limit(self):
+        from pyhelios import Context, LiDARCloud
+        with Context() as context:
+            context.loadXML(self._xml(), quiet=True)
+            with LiDARCloud() as lidar:
+                self._add_scan(lidar)
+                self._add_grid(lidar)
+                lidar.syntheticScan(context)
+
+                default_limit = lidar.getMaxTriangulationMemory()
+                assert default_limit >= 0
+                small = lidar.estimateTriangulationMemory(1000)
+                large = lidar.estimateTriangulationMemory(100000)
+                assert 0 < small < large
+                assert lidar.estimateTriangulationMemory(1000, triangles_held=False) <= small
+
+                lidar.setMaxTriangulationMemory(1)
+                assert lidar.getMaxTriangulationMemory() == 1
+                with pytest.raises(HeliosError, match="(?i)memory"):
+                    lidar.triangulateHitPoints(0.05, 5)
+                assert lidar.getTriangleCount() == 0
+
+                lidar.setMaxTriangulationMemory(0)
+                assert lidar.getMaxTriangulationMemory() == 0
+                lidar.triangulateHitPoints(0.05, 5)
+                assert lidar.getTriangleCount() > 0

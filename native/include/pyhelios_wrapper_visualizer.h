@@ -875,20 +875,20 @@ PYHELIOS_API float getExposure(const Visualizer* visualizer);
  * @param visualizer Pointer to the Visualizer
  * @param ambient Ambient reflectance weight
  * @param diffuse Diffuse reflectance weight
- * @param specular Specular (Blinn-Phong highlight) strength; zero removes the highlight
- * @param shininess Specular exponent controlling highlight tightness
+ * @param specular_roughness GGX roughness of the specular highlight, 0.05 (glossy) to 1 (broad sheen)
+ * @param specular_n Refractive index of the surface, 1 to 3; 1 removes the highlight
  */
-PYHELIOS_API void setPhongMaterial(Visualizer* visualizer, float ambient, float diffuse, float specular, float shininess);
+PYHELIOS_API void setPhongMaterial(Visualizer* visualizer, float ambient, float diffuse, float specular_roughness, float specular_n);
 
 /**
  * @brief Get the Phong material parameters used to shade Context primitives (helios-core 1.3.83)
  * @param visualizer Pointer to the Visualizer
  * @param ambient Output parameter for the ambient reflectance weight
  * @param diffuse Output parameter for the diffuse reflectance weight
- * @param specular Output parameter for the specular strength
- * @param shininess Output parameter for the specular exponent
+ * @param specular_roughness Output parameter for the GGX roughness of the specular highlight
+ * @param specular_n Output parameter for the surface refractive index
  */
-PYHELIOS_API void getPhongMaterial(const Visualizer* visualizer, float* ambient, float* diffuse, float* specular, float* shininess);
+PYHELIOS_API void getPhongMaterial(const Visualizer* visualizer, float* ambient, float* diffuse, float* specular_roughness, float* specular_n);
 
 /**
  * @brief Set the hemispheric ambient sky and ground-bounce colors (helios-core 1.3.83)

@@ -9,6 +9,8 @@
 #include <exception>
 #include <cstring>
 #include <cstdio>
+#include <cmath>
+#include <limits>
 #include <atomic>
 #include <unordered_map>
 #include <algorithm>
@@ -6739,16 +6741,60 @@ extern "C" {
         }
     }
 
-    PYHELIOS_API unsigned char* packGPUBuffers(
+    // The four Visualizer lighting parameters a material can carry as material data, in the order they are
+    // written into a group descriptor. A parameter the material does not set is written as NaN, which a
+    // reader takes to mean "use the global value" - the same per-parameter fallback the Visualizer's
+    // Phong material table makes (Visualizer::buildPhongMaterialTable).
+    static const char* const GPU_LIGHTING_PARAM_LABELS[4] = {"phong_ambient", "phong_diffuse", "specular_roughness", "specular_n"};
+
+    // Reads one lighting parameter, accepting float or double data. Anything else, or no data, is NaN.
+    static float readLightingParam(const helios::Material& mat, const char* label) {
+        if (!mat.doesMaterialDataExist(label)) return std::numeric_limits<float>::quiet_NaN();
+        const helios::HeliosDataType type = mat.getMaterialDataType(label);
+        if (type == helios::HELIOS_TYPE_FLOAT) {
+            float value;
+            mat.getMaterialData(label, value);
+            return value;
+        }
+        if (type == helios::HELIOS_TYPE_DOUBLE) {
+            double value;
+            mat.getMaterialData(label, value);
+            return static_cast<float>(value);
+        }
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+
+    // Shared body of packGPUBuffers(), packGPUBuffersWithNormals() and packGPUBuffersWithOptions().
+    // With every option off the buffer is byte-for-byte what packGPUBuffers() has always produced. Each
+    // option sets its own header flag and only ever appends, so a reader that predates it still finds
+    // every other byte where it expects it:
+    //  - normals (flag bit 0): a normals array after faceToUuid;
+    //  - material lighting parameters (flag bit 1): a float32[group_count * 4] array after that (after
+    //    faceToUuid when there are no normals), four per group in GPU_LIGHTING_PARAM_LABELS order.
+    //    Primitives whose materials carry different parameters are split into separate groups so each
+    //    group has one set; a reader that ignores the array simply sees more groups.
+    static unsigned char* packGPUBuffersImpl(
         void* context_ptr,
         unsigned int* uuids,
         unsigned int count,
-        unsigned int* out_size
+        bool include_normals,
+        float crease_angle_degrees,
+        bool include_material_params,
+        unsigned int* out_size,
+        const char* api_name
     ) {
         try {
             clearError();
             if (!context_ptr) {
                 setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Context pointer is null");
+                if (out_size) *out_size = 0;
+                return nullptr;
+            }
+            // Checked before the empty-list early return, and before any mesh needs it, so a bad angle
+            // is reported on every call rather than only when a mesh without normals happens to be packed.
+            if (include_normals && !(crease_angle_degrees >= 0.f && crease_angle_degrees <= 180.f)) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, std::string("ERROR (") + api_name + "): Crease angle of " + std::to_string(crease_angle_degrees) +
+                                                               " degrees is out of range. The crease angle must be between 0 and 180 degrees.");
                 if (out_size) *out_size = 0;
                 return nullptr;
             }
@@ -6765,6 +6811,11 @@ extern "C" {
                 bool tex_color_override;
                 float r, g, b;
                 std::string texture_file;
+                float lighting[4];
+                // Appended to the group key when the material sets any lighting parameter, so primitives with
+                // different parameters land in different groups. Empty otherwise, which keeps the grouping of a
+                // scene without lighting parameters exactly what it was.
+                std::string lighting_key;
             };
             std::unordered_map<unsigned int, MatInfo> mat_cache;
 
@@ -6773,9 +6824,10 @@ extern "C" {
                 unsigned int uuid;
                 unsigned int vert_count;
                 unsigned int tri_count;
-                std::string group_key;  // "" = untextured, "mask:path" = mask, "path" = textured
+                std::string group_key;  // "" = untextured, "mask:path" = mask, "path" = textured (+ lighting key)
                 bool has_texture;
                 bool mask_mode;
+                unsigned int matID;
             };
 
             std::vector<PrimMeta> metas(count);
@@ -6795,7 +6847,7 @@ extern "C" {
                 unsigned int matID = context->getPrimitiveMaterialID(m.uuid);
                 auto it = mat_cache.find(matID);
                 if (it == mat_cache.end()) {
-                    MatInfo info = {false, false, 0.0f, 0.0f, 0.0f, ""};
+                    MatInfo info = {false, false, 0.0f, 0.0f, 0.0f, "", {0.f, 0.f, 0.f, 0.f}, ""};
                     const helios::Material& mat = context->getMaterial(matID);
                     info.texture_file = mat.texture_file;
                     info.has_texture = !mat.texture_file.empty();
@@ -6803,10 +6855,28 @@ extern "C" {
                     info.r = mat.color.r;
                     info.g = mat.color.g;
                     info.b = mat.color.b;
+                    bool any_lighting = false;
+                    for (int k = 0; k < 4; k++) {
+                        info.lighting[k] = include_material_params ? readLightingParam(mat, GPU_LIGHTING_PARAM_LABELS[k]) : std::numeric_limits<float>::quiet_NaN();
+                        if (!std::isnan(info.lighting[k])) any_lighting = true;
+                    }
+                    if (any_lighting) {
+                        // The exact bits, so two materials share a group only when their parameters are identical.
+                        // A control character cannot occur in a texture path, so the key never collides with one.
+                        info.lighting_key.push_back('\x1F');
+                        for (int k = 0; k < 4; k++) {
+                            uint32_t bits;
+                            memcpy(&bits, &info.lighting[k], sizeof(bits));
+                            char hex[9];
+                            snprintf(hex, sizeof(hex), "%08x", bits);
+                            info.lighting_key += hex;
+                        }
+                    }
                     auto inserted = mat_cache.emplace(matID, std::move(info));
                     it = inserted.first;
                 }
                 const MatInfo& mat = it->second;
+                m.matID = matID;
 
                 if (mat.has_texture) {
                     if (mat.tex_color_override) {
@@ -6823,6 +6893,7 @@ extern "C" {
                     m.mask_mode = false;
                     m.has_texture = false;
                 }
+                m.group_key += mat.lighting_key;
 
                 total_verts += m.vert_count;
                 total_tris += m.tri_count;
@@ -6843,6 +6914,7 @@ extern "C" {
                 bool mask_mode;
                 bool has_uvs;
                 bool has_colors;
+                float lighting[4];
                 unsigned int vertex_start;
                 unsigned int vertex_count;
                 unsigned int triangle_start;
@@ -6855,19 +6927,21 @@ extern "C" {
                 unsigned int t_offset = 0;
                 unsigned int gi = 0;
                 while (gi < count) {
-                    const std::string& key = metas[sorted_indices[gi]].group_key;
+                    const PrimMeta& first = metas[sorted_indices[gi]];
+                    const std::string& key = first.group_key;
+                    const MatInfo& first_mat = mat_cache[first.matID];
                     GroupDesc gd;
                     gd.group_key = key;
-                    gd.mask_mode = metas[sorted_indices[gi]].mask_mode;
-                    gd.has_uvs = !key.empty();  // textured or mask both have UVs
-                    gd.has_colors = key.empty() || gd.mask_mode;  // untextured and mask have vertex colors
+                    gd.mask_mode = first.mask_mode;
+                    gd.has_uvs = first.has_texture;  // textured or mask both have UVs
+                    gd.has_colors = !first.has_texture || gd.mask_mode;  // untextured and mask have vertex colors
                     gd.vertex_start = v_offset;
                     gd.triangle_start = t_offset;
+                    for (int k = 0; k < 4; k++) gd.lighting[k] = first_mat.lighting[k];
 
-                    if (gd.mask_mode) {
-                        gd.texture_path = key.substr(5);  // strip "mask:" prefix
-                    } else if (!key.empty()) {
-                        gd.texture_path = key;
+                    // From the material rather than parsed back out of the key, which may now end in a lighting key.
+                    if (first.has_texture) {
+                        gd.texture_path = first_mat.texture_file;
                     }
 
                     unsigned int group_verts = 0;
@@ -6906,10 +6980,12 @@ extern "C" {
             unsigned int uvs_size = total_verts * 2 * sizeof(float);
             unsigned int indices_size = total_tris * 3 * sizeof(uint32_t);
             unsigned int faceToUuid_size = total_tris * sizeof(uint32_t);
+            unsigned int normals_size = include_normals ? total_verts * 3 * sizeof(float) : 0;
+            unsigned int lighting_size = include_material_params ? group_count * 4 * sizeof(float) : 0;
 
             unsigned int total_size = aligned_desc_end +
                 positions_size + colors_size + uvs_size +
-                indices_size + faceToUuid_size;
+                indices_size + faceToUuid_size + normals_size + lighting_size;
 
             // ---- Allocate output buffer ----
             static thread_local std::vector<unsigned char> buffer;
@@ -6918,7 +6994,8 @@ extern "C" {
 
             // ---- Write header ----
             buf[0] = 2;  // version
-            buf[1] = 0;  // flags
+            // flags: bit 0 = normals array appended, bit 1 = lighting parameter array appended
+            buf[1] = (include_normals ? 0x01 : 0) | (include_material_params ? 0x02 : 0);
             buf[2] = group_count & 0xFF;
             buf[3] = (group_count >> 8) & 0xFF;
             *reinterpret_cast<uint32_t*>(buf + 4) = total_verts;
@@ -6952,17 +7029,45 @@ extern "C" {
             unsigned int uv_offset = col_offset + colors_size;
             unsigned int idx_offset = uv_offset + uvs_size;
             unsigned int ftu_offset = idx_offset + indices_size;
+            unsigned int nrm_offset = ftu_offset + faceToUuid_size;
+            unsigned int lighting_offset = nrm_offset + normals_size;
 
             float* positions_ptr = reinterpret_cast<float*>(buf + pos_offset);
             float* colors_ptr = reinterpret_cast<float*>(buf + col_offset);
             float* uvs_ptr = reinterpret_cast<float*>(buf + uv_offset);
             uint32_t* indices_ptr = reinterpret_cast<uint32_t*>(buf + idx_offset);
             uint32_t* ftu_ptr = reinterpret_cast<uint32_t*>(buf + ftu_offset);
+            float* normals_ptr = include_normals ? reinterpret_cast<float*>(buf + nrm_offset) : nullptr;
 
             // Zero-fill UVs (untextured prims will have 0,0 UVs)
             memset(buf + uv_offset, 0, uvs_size);
             // Zero-fill colors (textured-only prims won't set colors)
             memset(buf + col_offset, 0, colors_size);
+            // Zero-fill normals (a primitive with fewer than 3 vertices has no face to take one from)
+            if (include_normals) memset(buf + nrm_offset, 0, normals_size);
+
+            // Lighting parameters, four per group, in descriptor order
+            if (include_material_params) {
+                float* lighting_ptr = reinterpret_cast<float*>(buf + lighting_offset);
+                for (unsigned int gi = 0; gi < group_count; gi++) {
+                    memcpy(lighting_ptr + gi * 4, groups[gi].lighting, 4 * sizeof(float));
+                }
+            }
+
+            // Writes one unit normal. A zero-length normal (a degenerate face) is written as zero, as
+            // Three.js's own computeVertexNormals() leaves it, rather than as the NaNs dividing would give.
+            auto write_normal = [normals_ptr](unsigned int vertex, const helios::vec3& n) {
+                const float magnitude = n.magnitude();
+                const helios::vec3 unit = magnitude > 0.f ? n / magnitude : helios::make_vec3(0, 0, 0);
+                normals_ptr[vertex * 3 + 0] = unit.x;
+                normals_ptr[vertex * 3 + 1] = unit.y;
+                normals_ptr[vertex * 3 + 2] = unit.z;
+            };
+
+            // First output vertex of each primitive, indexed like metas, so the normals pass below can
+            // find a primitive's vertices after the sort.
+            std::vector<unsigned int> vertex_start;
+            if (include_normals) vertex_start.resize(count);
 
             // ---- Second pass: populate arrays ----
             unsigned int v_cursor = 0;  // current vertex write position
@@ -6983,10 +7088,24 @@ extern "C" {
                     positions_ptr[v_cursor * 3 + vi * 3 + 2] = vertices[vi].z;
                 }
 
+                // Write the face normal on every vertex, with the winding the index fan below uses. The
+                // normals pass replaces it for primitives whose object supplies vertex normals.
+                if (include_normals) {
+                    vertex_start[pi] = v_cursor;
+                    if (nv >= 3) {
+                        const helios::vec3 face_normal = helios::cross(vertices[1] - vertices[0], vertices[2] - vertices[0]);
+                        for (unsigned int vi = 0; vi < nv; vi++) {
+                            write_normal(v_cursor + vi, face_normal);
+                        }
+                    }
+                }
+
                 // Write colors (material-resolved)
                 unsigned int matID = context->getPrimitiveMaterialID(m.uuid);
                 const MatInfo& mat = mat_cache[matID];
-                if (m.group_key.empty() || m.mask_mode) {
+                // From the flags, not the key: an untextured group's key is not empty when its material
+                // carries lighting parameters.
+                if (!m.has_texture || m.mask_mode) {
                     // Untextured or mask mode: use material color
                     float cr = mat.r, cg = mat.g, cb = mat.b;
                     if (mat.has_texture && !mat.tex_color_override) {
@@ -7024,17 +7143,120 @@ extern "C" {
                 v_cursor += nv;
             }
 
+            // ---- Vertex normals ----
+            // The same choice the Visualizer makes (VisualizerContext.cpp, buildContextGeometry): a
+            // triangle whose parent object can supply per-vertex normals - a Polymesh that carries them,
+            // or a sphere/tube/cone whose normal is known analytically - is shaded with those, and every
+            // other primitive keeps the face normal written above. A Polymesh that has mesh topology but
+            // no normals gets them computed first; one without topology is a triangle soup with nothing
+            // to average across, and stays faceted.
+            if (include_normals) {
+                enum class NormalSource { Face, Polymesh, Analytic };
+                std::unordered_map<unsigned int, NormalSource> object_source;
+                std::unordered_map<unsigned int, std::vector<unsigned int>> object_prims;  // object ID -> indices into metas
+                std::vector<unsigned int> smooth_objects;  // objects with vertex normals, in first-seen order
+
+                for (unsigned int i = 0; i < count; i++) {
+                    // Only triangles have three vertices; per-vertex normals are defined for no other primitive.
+                    if (metas[i].vert_count != 3) continue;
+                    const unsigned int objID = context->getPrimitiveParentObjectID(metas[i].uuid);
+                    if (objID == 0) continue;
+
+                    auto it = object_source.find(objID);
+                    if (it == object_source.end()) {
+                        NormalSource source = NormalSource::Face;
+                        if (context->doesObjectExist(objID)) {
+                            if (context->getObjectType(objID) == helios::OBJECT_TYPE_POLYMESH) {
+                                if (context->getPolymeshObjectVertexNormalSource(objID) == helios::NORMAL_SOURCE_NONE && context->getPolymeshObjectFaceCount(objID) > 0) {
+                                    context->computePolymeshObjectVertexNormals(objID, crease_angle_degrees);
+                                }
+                                if (context->getPolymeshObjectVertexNormalSource(objID) != helios::NORMAL_SOURCE_NONE) {
+                                    source = NormalSource::Polymesh;
+                                }
+                            } else if (context->doesObjectHaveAnalyticVertexNormals(objID)) {
+                                source = NormalSource::Analytic;
+                            }
+                        }
+                        it = object_source.emplace(objID, source).first;
+                        if (source != NormalSource::Face) smooth_objects.push_back(objID);
+                    }
+                    if (it->second != NormalSource::Face) object_prims[objID].push_back(i);
+                }
+
+                // One object at a time, so a Polymesh's vertex and face tables, or a tube's node tangents,
+                // are fetched once per object rather than once per triangle.
+                for (const unsigned int objID : smooth_objects) {
+                    const std::vector<unsigned int>& prims = object_prims[objID];
+
+                    if (object_source[objID] == NormalSource::Polymesh) {
+                        const std::vector<helios::vec3> mesh_normals = context->getPolymeshObjectVertexNormals(objID);
+                        const std::vector<helios::int3> mesh_faces = context->getPolymeshObjectFaces(objID);
+                        for (const unsigned int i : prims) {
+                            const size_t face_index = context->getPolymeshObjectFaceIndexForPrimitive(objID, metas[i].uuid);
+                            const helios::int3& face = mesh_faces.at(face_index);
+                            write_normal(vertex_start[i] + 0, mesh_normals.at(face.x));
+                            write_normal(vertex_start[i] + 1, mesh_normals.at(face.y));
+                            write_normal(vertex_start[i] + 2, mesh_normals.at(face.z));
+                        }
+                    } else {
+                        std::vector<unsigned int> prim_uuids;
+                        prim_uuids.reserve(prims.size());
+                        for (const unsigned int i : prims) prim_uuids.push_back(metas[i].uuid);
+                        const std::vector<std::vector<helios::vec3>> prim_normals = context->getObjectPrimitiveVertexNormals(objID, prim_uuids);
+                        for (size_t k = 0; k < prims.size(); k++) {
+                            // An object whose transformation is degenerate returns no normals; its face
+                            // normal stays, as it does in the Visualizer.
+                            if (prim_normals.at(k).size() != 3) continue;
+                            for (unsigned int vi = 0; vi < 3; vi++) {
+                                write_normal(vertex_start[prims[k]] + vi, prim_normals.at(k).at(vi));
+                            }
+                        }
+                    }
+                }
+            }
+
             if (out_size) *out_size = total_size;
             return buffer.data();
         } catch (const std::exception& e) {
-            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (packGPUBuffers): ") + e.what());
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (") + api_name + "): " + e.what());
             if (out_size) *out_size = 0;
             return nullptr;
         } catch (...) {
-            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (packGPUBuffers): Unknown error.");
+            setError(PYHELIOS_ERROR_UNKNOWN, std::string("ERROR (") + api_name + "): Unknown error.");
             if (out_size) *out_size = 0;
             return nullptr;
         }
+    }
+
+    PYHELIOS_API unsigned char* packGPUBuffers(
+        void* context_ptr,
+        unsigned int* uuids,
+        unsigned int count,
+        unsigned int* out_size
+    ) {
+        return packGPUBuffersImpl(context_ptr, uuids, count, false, 0.f, false, out_size, "packGPUBuffers");
+    }
+
+    PYHELIOS_API unsigned char* packGPUBuffersWithNormals(
+        void* context_ptr,
+        unsigned int* uuids,
+        unsigned int count,
+        float crease_angle_degrees,
+        unsigned int* out_size
+    ) {
+        return packGPUBuffersImpl(context_ptr, uuids, count, true, crease_angle_degrees, false, out_size, "packGPUBuffersWithNormals");
+    }
+
+    PYHELIOS_API unsigned char* packGPUBuffersWithOptions(
+        void* context_ptr,
+        unsigned int* uuids,
+        unsigned int count,
+        bool include_normals,
+        float crease_angle_degrees,
+        bool include_material_params,
+        unsigned int* out_size
+    ) {
+        return packGPUBuffersImpl(context_ptr, uuids, count, include_normals, crease_angle_degrees, include_material_params, out_size, "packGPUBuffersWithOptions");
     }
 
     // ==================== Visibility Functions ====================
@@ -13243,5 +13465,31 @@ extern "C" {
 #undef PYH1397_REQUIRE_STRING
 #undef PYH1397_REQUIRE_CONTEXT
 #undef PYH1397_CATCH
+
+// helios-core 1.3.98: per-label primitive data revision and spectral texture revision
+PYHELIOS_API uint64_t getPrimitiveDataRevision(helios::Context* context, const char* label) {
+    clearError();
+    try {
+        if (!context) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Context pointer is null"); return 0; }
+        if (!label) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "ERROR (Context::getPrimitiveDataRevision): Label is null"); return 0; }
+        return context->getPrimitiveDataRevision(label);
+    } catch (const std::exception& e) {
+        setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (Context::getPrimitiveDataRevision): ") + e.what()); return 0;
+    } catch (...) {
+        setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (Context::getPrimitiveDataRevision): Unknown error."); return 0;
+    }
+}
+
+PYHELIOS_API uint64_t getSpectralTextureRevision(helios::Context* context) {
+    clearError();
+    try {
+        if (!context) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Context pointer is null"); return 0; }
+        return context->getSpectralTextureRevision();
+    } catch (const std::exception& e) {
+        setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (Context::getSpectralTextureRevision): ") + e.what()); return 0;
+    } catch (...) {
+        setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (Context::getSpectralTextureRevision): Unknown error."); return 0;
+    }
+}
 
 } //extern "C"

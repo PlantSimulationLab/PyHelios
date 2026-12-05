@@ -687,15 +687,24 @@ with Visualizer(width=1200, height=800) as vis:
 
 ### Phong Material and Ambient Light {#PhongMaterial}
 
-Under a Phong lighting model, surfaces are shaded as `ambient*A + diffuse*max(0, N.L) + specular*max(0, N.H)^shininess`, where `A` is the hemispheric ambient term. The four parameters are set with \ref pyhelios.Visualizer.Visualizer::setPhongMaterial "setPhongMaterial(ambient, diffuse, specular, shininess)" and read back with \ref pyhelios.Visualizer.Visualizer::getPhongMaterial "getPhongMaterial()", which returns them as a tuple. The defaults are `(1.0, 0.8, 0.2, 32.0)`.
+The shading model combines a hemispheric ambient term, a Lambertian diffuse term and a specular highlight. The four parameters are set with \ref pyhelios.Visualizer.Visualizer::setPhongMaterial "setPhongMaterial(ambient, diffuse, specular_roughness, specular_n)" and read back with \ref pyhelios.Visualizer.Visualizer::getPhongMaterial "getPhongMaterial()", which returns them as a tuple.
 
-Setting `specular` to zero gives surfaces without a highlight, as in earlier releases.
+| Parameter | Meaning | Default |
+|-----------|---------|---------|
+| `ambient` | Weight of the hemispheric ambient contribution | 1.0 |
+| `diffuse` | Weight of the Lambertian diffuse contribution | 0.8 |
+| `specular_roughness` | GGX roughness of the highlight, from 0.05 (glossy: a small, bright highlight) to 1 (a broad, faint sheen) | 0.25 |
+| `specular_n` | Refractive index of the surface, from 1 to 3, which sets how strongly it reflects. 1 removes the highlight. | 1.5 |
 
-Individual materials can override any of these parameters by attaching `phong_ambient`, `phong_diffuse`, `phong_specular` or `phong_shininess` material data with `Context.setMaterialDataFloat()`. Each parameter falls back individually to the global value, so a material can override only its specular lobe.
+The highlight is a GGX microfacet lobe, the model behind the roughness parameter of most 3D software (Blender's Principled BSDF, glTF, USD), with the exact Fresnel reflectance of a dielectric of the given refractive index. A smoother surface concentrates the reflected light into a smaller, brighter highlight, and every surface reflects more at grazing angles. The reflectance at normal incidence is \f$((n-1)/(n+1))^2\f$, 4% for the default of 1.5. The highlight is the color of the light, not of the surface. A Blinn-Phong exponent \f$k\f$ corresponds roughly to a roughness of \f$\sqrt{2/(k+2)}\f$.
+
+Individual materials can override any of these parameters by attaching `phong_ambient`, `phong_diffuse`, `specular_roughness` or `specular_n` material data with `Context.setMaterialDataFloat()`. Each parameter falls back individually to the global value, so a material can override only its specular lobe. The last two are the radiation plug-in's specular surface layer, so **setting them also makes the material reflect specularly in radiation simulations**, and the Visualizer previews what a radiation camera shows. `Context.loadOBJ()` sets them from the "Ks", "Ns" and "illum" lines of a model's .mtl file.
+
+The `phong_specular` and `phong_shininess` material data of earlier versions are no longer supported: a material carrying either raises an error when its geometry is built. Replace them with `specular_roughness` and, to remove a highlight, `specular_n` = 1.
 
 ```python
-context.setMaterialDataFloat("leaf", "phong_specular", 0.0)   # matte leaves only
-vis.setPhongMaterial(1.0, 0.8, 0.35, 48.0)                    # glossier everything else
+context.setMaterialDataFloat("leaf", "specular_roughness", 0.1)  # glossy, wet-looking leaves only
+vis.setPhongMaterial(1.0, 0.8, 0.25, 1.0)                        # no highlight on everything else
 ```
 
 Ambient light is modeled hemispherically, blending a sky color from above with a ground-bounce color from below according to surface orientation, rather than applying one constant term to every surface. The two colors are set with \ref pyhelios.Visualizer.Visualizer::setAmbientColors "setAmbientColors(sky_color, ground_color)" and read with \ref pyhelios.Visualizer.Visualizer::getAmbientSkyColor "getAmbientSkyColor()" and \ref pyhelios.Visualizer.Visualizer::getAmbientGroundColor "getAmbientGroundColor()". The defaults are a sky of `(0.5, 0.6, 0.75)` and a ground of `(0.35, 0.3, 0.22)`; setting both to the same value recovers the old constant ambient term.

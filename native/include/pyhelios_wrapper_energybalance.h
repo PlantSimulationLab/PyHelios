@@ -162,6 +162,13 @@ PYHELIOS_API void disableCanopyAirspaceModel(EnergyBalanceModel* energy_model);
 PYHELIOS_API void setCanopyAirspaceConvergence(EnergyBalanceModel* energy_model, float tolerance_K, unsigned int max_iterations);
 
 /**
+ * @brief Set the height of the ground from which the canopy airspace model measures heights (helios-core 1.3.100)
+ * @param energy_model Pointer to the EnergyBalanceModel
+ * @param ground_height_m Height of the ground surface in meters, in the vertical coordinate of the primitive vertices; must be finite
+ */
+PYHELIOS_API void setCanopyAirspaceGroundHeight(EnergyBalanceModel* energy_model, float ground_height_m);
+
+/**
  * @brief Enable Monin-Obukhov stability corrections in the canopy airspace model (the default)
  * @param energy_model Pointer to the EnergyBalanceModel
  */

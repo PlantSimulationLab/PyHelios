@@ -2,51 +2,193 @@
 
 # [Unreleased]
 
-- Updated helios-core to the dev/physicsengine branch (Helios 1.3.99 with the physics engine and robotics plug-ins)
+- Updated helios-core to a Helios development branch with the physicsengine and robotics plug-ins (to become the Helios release that includes them)
 
 ## Build
-- The `physicsengine` and `robotics` plugins are built by default (MuJoCo 3.16.0 is downloaded and built with them); PyPI wheels do not include them yet
-
-## Context
-- Results seeded with `seedRandomGenerator()` (plant growth, canopies, scans) differ from earlier versions, since Helios's random distributions are now the same on every platform
-
-## EnergyBalance
-- `evaluateAirEnergyBalance()` now raises an error when the air temperature comes out non-finite (such as for a canopy with no height), instead of returning NaN
+- The `physicsengine` and `robotics` plugins are built by default, downloading and building MuJoCo 3.16.0; PyPI wheels do not include them yet
 
 ## PhysicsEngine
 - Added the `PhysicsEngine` plugin, which simulates plants, articulations, kinematic boxes and robot models with MuJoCo in many parallel instances
-- Added `PlantArticulation` and `NearestPlantOrgan`, for choosing which plant links to simulate and finding the organ nearest a point
+- Added `PlantPhysicsArticulation`, which chooses which links of a plant are simulated, and how
+- Added `NearestPlantOrgan`, which finds the plant organ nearest a point, at rest or where the plant is now in a simulation
 - Added `ContactSensor`, which splits the contact force on a robot body by what touches it
-- Added `PlantPhysicsParameters.stiffness_scaled_links` and `stiffness_scales`, which scale chosen plant joints' stiffness, damping and armature
-- Added `PhysicsEngineParameters.ground_friction` and `ground_rolling_friction`, without which fallen links slide or roll on the ground indefinitely
-- Added `NearestPlantOrgan.find_live()` and `PhysicsEngine.getLinkPointPosition()`, which follow a plant's links where they are now in a simulation
-- Added `PhysicsEngineParameters.soft_contact_radius` (with its stiffness, damping and force cap) and `PhysicsEngine.getSoftContactForce()`, with which wood thinner than the radius makes soft, force-capped contact with robots instead of rigid contact
-- Added `PhysicsLink.rupture_moment` and `PlantPhysicsParameters.modulus_of_rupture`, with which overloaded wood breaks and hangs limp in each instance until it is reset, and `isLinkBroken()`, `getBrokenLinkCount()` and `setBreakageEnabled()`
+- Added `PlantPhysicsParameters.stiffness_scaled_links` and `stiffness_scales`, which scale the stiffness of chosen plant joints
+- Added `PhysicsEngineParameters.ground_friction` and `ground_rolling_friction`, so that fallen links come to rest on the ground
+- Added soft, force-capped contact between robots and wood thinner than `PhysicsEngineParameters.soft_contact_radius`
+- Added breaking wood: a plant joint whose bending moment passes `PlantPhysicsParameters.modulus_of_rupture` breaks and hangs limp until its instance is reset
 
 ## Robotics
-- Added `FruitHarvestTask`, the robotics plugin's fruit-picking reinforcement learning task, with its wrist camera and movie rendering
-- Added `Robot`, `VacuumCup`, `VacuumCupGripAction`, `ToolVelocityAction`, `ProtectiveStop`, `JointPositionAction`, `JointVelocityAction`, `ControlLoop` and `ParallelRobotSimulations`, with methods that read or set every copy in one call
+- Added `Robot`, which loads a URDF or MJCF robot into a physics simulation with servo-driven joints, inverse kinematics and tool force
+- Added `ControlLoop` and `ParallelRobotSimulations`, which step many copies of a robot simulation in parallel and read or set every copy in one call
+- Added the end effectors `VacuumCup` and `ParallelGripper`, with their grip actions
+- Added the robot actions `ToolVelocityAction`, `JointPositionAction`, `JointVelocityAction` and `BaseVelocityAction`
+- Added `ProtectiveStop`, which stops a robot when its contact force passes a limit
 - Added `RobotCamera`, which renders color, depth, primitive and object images of a simulation instance
-- Added `BaseVelocityAction`, which drives a mobile base on planar joints from forward, sideways and turn-rate commands in the base's own frame
-- Added `ParallelGripper`, `ParallelGripperAction` and `ParallelGripperParameters`: a two-finger gripper that grasps a fruit centred between its fingers and holds it until the load passes its slip limits
+- Added `FruitHarvestTask`, the robotics plugin's fruit-picking reinforcement learning task, with its wrist camera and movie rendering
 
 ## RobotLearning
-- Added `pyhelios.robotlearning.FruitHarvestVecEnv`, a Stable-Baselines3 vector environment over the fruit harvest task, with its scripted controller and `evaluate()`
-- Added `RobotTask` and `make_vec_env()`, which turn a robot task written in Python into a Stable-Baselines3 vector environment
-- Added `record()`, `render_movie()` and `export_policy()` (to ONNX) for robot learning environments
-- Added the `rl` install extra: `pip install pyhelios3d[rl]`
-- Added `RobotTask.after_step()` and `RobotTask.episode_info()`, for bookkeeping between a control step and its observation and for extra infos of finished episodes
-- Added the `two_arm_apple_harvest` task (`pyhelios.robotlearning.tasks.two_arm_harvest`): a gantry with two suction arms that picks as many apples as it can from a fruiting wall and delivers them to a bin
-- `make_vec_env()` finds the tasks shipped in `pyhelios.robotlearning.tasks` by name without their module being imported first
-- Added a `live` option to `NearestOrgan`, which finds the nearest organ where the plant is now rather than in its rest shape
-- Added a `ground_clipping` option to `Scene.add_plant_from_library()`, which prunes shoots that grow below a given height
-- Added an `after_growth` option to `Scene.add_plant_from_library()`, a function called on each grown plant before it is simulated, such as to prune it
-- A scene's plants are now grown in one `PlantArchitecture`, so that a scene can hold several plants; each grows as it would alone from its seed
-- Added the `three_level_apple_harvest` task: a harvester with three stacked suction arms that cannot pass each other picks from a row of fruiting-wall trees while driving down it at constant speed
-- Added `pyhelios.robotlearning.tasks.harvest_scheduling`, which assigns fruit to the arms of a multi-level harvester with CP-SAT (optimal within its time limit) and plans when each arm sets off so that no arm waits in its neighbors' way, with an earliest-deadline-first fallback and an upper bound
-- Added `ortools` to the `rl` install extra
-- Fixed `two_arm_apple_harvest` trees whose hanging shoots grew through the ground, which could make the simulation diverge on its first step
-- Fixed `two_arm_apple_harvest` measuring a held fruit's stem bend from the tree as grown rather than as the fruit hangs once the tree has settled, so untouched fruit read 10-50° of bend and came off with a fraction of their detach force
+- Added `pyhelios.robotlearning` (experimental: its interfaces may still change), which turns a robot task written in Python as a `RobotTask` into a Stable-Baselines3 vector environment with `make_vec_env()`
+- Added `FruitHarvestVecEnv`, a Stable-Baselines3 vector environment over the fruit harvest task, with its scripted controller
+- Added `evaluate()`, `record()`, `render_movie()` and `export_policy()` (to ONNX) for robot learning environments
+- Added the `two_arm_apple_harvest` task, in which a gantry with two suction arms picks apples from a fruiting wall into a bin
+- Added the `three_level_apple_harvest` task, in which a harvester with three stacked suction arms that cannot pass each other picks apples from a row of fruiting-wall trees while driving down it
+- Added `harvest_scheduling`, which assigns fruit to the arms of a multi-level harvester and decides when each arm sets off, using CP-SAT or earliest-deadline-first
+- Added the `rl` install extra (`pip install pyhelios3d[rl]`), with Stable-Baselines3, ONNX export, movie writing and OR-Tools
+
+# [v0.1.44] 2026-12-04
+
+- Updated helios-core to v1.3.100
+
+## SimpleCanopy
+- Added the `simplecanopy` plug-in as `SimpleCanopyModel`, which computes per-plant absorbed direct and diffuse radiation and sunlit/shaded leaf fractions from envelopes fit to each plant's crown
+- Added crown envelope fitting for every plant of a `PlantArchitecture` (`fitCrownEnvelopes()`) or from primitive UUIDs (`fitCrownEnvelopeFromUUIDs()`)
+- Added shared envelopes for groups of plants whose foliage intermingles (`fitGroupEnvelopes()`, `fitGroupEnvelopeFromUUIDs()`)
+- Added moment-matched envelope sizing as an alternative to percentile trimming (`setEnvelopeSizing()`)
+- Added `setCrownEnvelope()`, which injects an envelope with a given leaf-angle distribution instead of fitting one
+- Added canopy-wide sampling with shading between crowns (`setSamplingMode()`)
+- Added periodic lateral boundaries for row crops (`setLateralBC()`, `setCanopyFootprint()`)
+- Added leaf scattering and soil reflection, set per band with `setBand()`
+- Added uneven terrain that shades crowns and reflects radiation (`setTerrain()`)
+- Added sunlit and shaded proxy leaves (`createProxyLeaves()`), so the leaf-level plug-ins can be run on two primitives per plant
+- Added `runLongwave()`, which writes absorbed longwave radiation to the proxy leaves
+- Added `getPlantLeafExchange()`, which scales the proxy leaves' photosynthesis, transpiration and temperature up to a plant
+- Added fruit probes placed from plant geometry, at given positions or from a fruit distribution (`addFruitProbesFromPlant()`, `addFruitProbes()`, `addFruitProbesFromDistribution()`)
+- Added fruit temperature results (`getFruitProbeStates()`, `getPlantFruitTemperature()`, `getFruitFractionAbove()`)
+
+## Context
+- `loadOBJ()` now reads the "Ks", "Ns" and "illum" lines of a .mtl file as a specular surface layer, so models exported from Blender reflect specularly in radiation simulations; a malformed line now raises an error
+- `writeOBJ()` now writes "Ks" and "Ns" only for materials with a specular layer, instead of "Ks 0.0 0.0 0.0" for every material
+- Added `include_normals` and `crease_angle_degrees` to `packGPUBuffers()`, which append the per-vertex normals the Visualizer shades with to the buffer
+- Added `include_material_params` to `packGPUBuffers()`, which appends each group's per-material lighting parameters to the buffer
+
+## Visualizer
+- **Breaking change:** `setPhongMaterial()` and `getPhongMaterial()` now take and return `(ambient, diffuse, specular_roughness, specular_n)` for the new GGX highlight, instead of the Blinn-Phong `specular` and `shininess`
+- Per-material highlights are now set with the material data "specular_roughness" and "specular_n"; "phong_specular" and "phong_shininess" raise an error when the geometry is built
+
+## LiDAR
+- Added `gapfillMissesStreamed()` and `triangulateHitPointsStreamed()`, which read a scan's returns through a `ScanReturnSource` callback instead of storing them in the cloud
+- Added a chunked leaf-area inversion (`beginLeafArea()`, `addLeafAreaChunk()`, `endLeafAreaScan()`, `finishLeafArea()`, `cancelLeafArea()`) that gives the results of `calculateLeafArea()` without storing the returns
+- Added `getVirtualMisses()` and `setVirtualMisses()`, which save and restore a scan's gap-filled misses as a compact `VirtualMissData` record
+- Added `getVirtualMissRange()`, returning the positions, times, raster cells and origins of a range of a scan's gap-filled misses
+- `getVirtualMissCount()` now also takes a scan ID
+- Added `enableLeafAreaChannels()` and the `getLeafAreaChannel*()` readers, which gather first-return and subset inversions in the same pass as the leaf-area inversion
+- Added `setMaxTriangulationMemory()`, `getMaxTriangulationMemory()` and `estimateTriangulationMemory()`
+- Triangulation now raises an error before it would exceed the memory limit, instead of exhausting the machine's memory
+- `calculateLeafArea()` now reads dense voxels at their Beer's-law value instead of a linear approximation that read them low
+- `calculateLeafArea()` now subtracts the finite-sample bias of the Beer's-law inversion, so leaf area results change slightly
+- Fixed `gapfillMisses()` and `calculateLeafArea()` rejecting real multi-return scans with exact per-pulse timestamps as if their timestamps had been rounded
+- Fixed `calculateLeafArea()` reading too little leaf area in voxels entered by more than 16.8 million beams of one scan
+- Fixed `triangulateHitPoints()` building a wrong mesh for multi-return data with returns in exactly the same direction
+- Fixed `triangulateHitPoints()` leaving a scan out of the triangulation, with no error, when one of its returns lay at the scan origin
+
+## EnergyBalance
+- Added `setCanopyAirspaceGroundHeight()`, giving the ground height for the canopy airspace model when there are no ground primitives
+- The canopy airspace model now reads primitive data "represented_leaf_area", so a primitive can stand in for many leaves
+- Fixed the canopy airspace model measuring within-canopy wind speed and layer heights from the lowest leaf instead of the ground, which under-predicted boundary-layer conductance for tree canopies
+
+## BoundaryLayerConductance
+- Added `getLeafEllipse()`, returning the equivalent leaf ellipse the "Graefe" model takes for a set of primitives
+- Fixed `setBoundaryLayerModel()` rejecting the "Graefe" model
+
+## PlantArchitecture
+- Added `ShootParameters.terminal_inflorescence_follows_phenology`, which lets a grass's terminal inflorescence wait for the phenological thresholds instead of appearing with the last phytomer
+- Fixed `inflorescence_maturity_period` having no effect on axillary floral buds
+- Fixed the "apple", "pistachio" and "walnut" trunks bending over when built tall
+- Fixed flowers and fruit running past the base of their peduncle for shoot types with many flowers per peduncle, such as the "pistachio" model
+
+## Photosynthesis
+- Added `FarquharModelCoefficients.setTPU()` and `getTPUTempResponse()`, which set and read the TPU rate and its temperature response and turn the TPU limitation on
+- The Farquhar coefficient array now carries TPU, so a library species read with `getSpeciesCoefficients()` or `getFarquharModelCoefficients()` and written back keeps its TPU instead of falling to the default of 2 umol/m²/s
+- Fixed the one-argument `FarquharModelCoefficients` setters (`setVcmax()`, `setJmax()`, `setRd()`, `setQuantumEfficiency_alpha()`, `setLightResponseCurvature_theta()`) giving the rate an Arrhenius response with dHa = 60 kJ/mol instead of a constant
+- The two- and three-argument `FarquharModelCoefficients` setters now report dHd = 10·dHa, the deactivation energy Helios uses for them
+- `FarquharModelCoefficients` setters now raise an error for an optimum temperature outside 0-100 °C, or for `dhd` given without `topt`, instead of passing it on or ignoring it
+
+## RadiationModel
+- Fixed the Vulkan backend returning wrong results, or crashing, on GPUs without float atomic add, such as Intel integrated graphics on Windows
+- The Vulkan backend now raises an error naming the device when it supports too few descriptor sets, instead of crashing
+
+# [v0.1.43] 2026-11-26
+
+- Updated helios-core to v1.3.99
+
+## Context
+- Added `getPrimitiveDataRevision(label)`, a counter that advances only when primitive data with that label is set, changed or removed
+- Added `getSpectralTextureRevision()`, a counter that advances when a primitive's spectral texture or palette changes
+- Seeded random sequences now match on every platform, and differ once from earlier versions for the same seed
+- Fixed `writeXML()` losing precision on float and double values, and string data with spaces or XML markup not surviving a round trip
+- `setPrimitiveData*()` for a list of UUIDs now raises an error naming a UUID that does not exist, before any data is set
+
+## Global
+- PyHelios no longer changes the process working directory during PlantArchitecture, RadiationModel, SolarPosition, LeafOptics, Visualizer and WeberPennTree calls
+- Importing PyHelios now raises an error naming both libraries when it would load a second OpenMP runtime into the process, instead of the process later aborting with "OMP: Error #15" (GitHub issue #23)
+
+## Build
+- Source builds on macOS now link the OpenMP runtime of the active Python environment (e.g. conda's libomp) when it has one, instead of always using Homebrew's (GitHub issue #23)
+- The build now prints which OpenMP runtime the library was linked against
+
+## RadiationModel
+- Fixed radiation camera images on macOS showing zero radiance for every other primitive (e.g. two black quadrants of a 2x2-subdivided tile) (GitHub issue #23)
+- Fixed surfaces near the corners of an `"xy"` periodic domain receiving too little radiation on the Vulkan and OptiX 6 backends
+- Large radiation cameras are now rendered in smaller tiles on the Vulkan and OptiX 8 backends, so they no longer trip the display driver's watchdog
+
+## SolarPosition
+- Fixed the sun azimuth being mirrored east-west when the local solar time fell outside 0-24 h (e.g. UTC times far from the prime meridian)
+
+## StomatalConductance
+- Added the Buckley et al. (2026) model: `Buckley2026Coefficients` and `setBuckley2026Coefficients()`, for all primitives, a list of UUIDs or a material
+- Added the Buckley et al. (2026) species library: `setBuckley2026CoefficientsFromLibrary()` and `getBuckley2026CoefficientsFromLibrary()`
+- `run()` now raises an error when a primitive's assigned coefficients cannot be read, instead of silently using the defaults
+
+## Photosynthesis
+- Added the optional Farquhar outputs "electron_transport_rate" and "dark_respiration", also written automatically when the Buckley et al. (2026) stomatal model is selected
+- Fixed the empirical model returning NaN below 273 K, and 0 instead of the dark respiration rate for a dark leaf with closed stomata
+- `run()` now raises an error when a primitive's assigned coefficients cannot be read, instead of silently using the defaults
+
+## PlantHydraulics
+- Added `outputPlantConductancePrimitiveData()`, which writes the whole-plant conductance "plant_hydraulic_conductance" and the plant's "soil_water_potential"
+- Fixed time-stepped `run()` simulating a different length of time than `timespan`; `timestep` is now the first step of an adaptive run that ends exactly at `timespan`
+- `run()` now raises an error for a negative or NaN hydraulic conductance instead of computing with it
+
+## PlantArchitecture
+- Added re-posing of grown plants at their joints: `getPlantJoints()`, `getPlantJointFrame()`, `setPlantJointPose()`, `setPlantJointPoses()`, `getPlantJointPose()`, `isPlantPosed()`, `resetPlantPose()` and `bakePlantPose()`, with the `PlantJointType`, `PlantJointID`, `PlantJointPose` and `PlantJointFrame` types
+- Added `setPlantJointLength()`, which sets the length of a grown internode or petiole in meters
+- Added `setShootNodePositions()`, which re-poses a grown shoot so its nodes lie at given positions
+- Added `getPlantArticulation()`, which returns the links and joints written by `writePlantStructureUSD()` as Python objects
+- `setPetioleNodePositions()` now carries the petiole's leaves to the new centerline instead of leaving them detached
+- The "bougainvillea" and "cherrytomato" library models now branch far less, and the "olive" trunk thickens with age
+- Fixed lateral shoots widening after their first phytomer (GitHub issue #110)
+- Fixed a plant read with `readPlantStructureXML()` breaking dormancy again on its first `advanceTime()`
+- Added `setPlantPhenologicalSpread()`, which spreads budbreak, flowering and fruit maturity of a plant over windows of days
+- Added `setLeafDroop()` and `doesLeafDroop()`, which turn the self-weight droop of one leaf on or off
+- Added `setLeafMidrib()`, `getLeafMidrib()`, `clearLeafMidrib()` and `hasLeafMidrib()`, which lay a leaf blade along a prescribed midrib polyline, with the `LeafMidrib` type
+- Added the `PlantJointPose` fields `bend_degrees` and `bend_lateral_degrees`, which bend a petiole smoothly along its length
+- Added `setPetioleTipPosition()`, which bends and lengthens a petiole so its tip reaches a given point
+- Added `setGeometryUpdateScheduling()`, which sets how often the Context geometry is updated during growth with collision detection on
+- The calibrated tomato example now converts its fitted leaf curvature to the 1.3.99 meaning, so its blades keep the curl they were fitted with
+- `LeafPrototype.longitudinal_curvature` is now the angle in radians the blade bends through from base to tip; multiply older values by `longitudinal_curvature_exponent` + 1 to keep their look
+- A leaf prototype with a non-finite blade shape value now raises an error instead of building a blade of NaN vertices
+- The almond, apple and grapevine library models now spread their bloom or fruit set over 8 to 15 days instead of a single day
+- Fixed `ShootParameters.vegetative_bud_break_time` being counted from the age of the bud's node instead of from when the bud became active
+- `ShootParameters.vegetative_bud_break_time` now also delays a shoot tip's first new node after dormancy, so the walnut and redbud models leaf out later
+- Fixed `duplicatePlantInstance()` not copying the source plant's seasonal state, flowers, fruit and girth
+- Fixed the carbohydrate model slowing carbon-limited shoots as if every shoot type had a 3-day minimum phyllochron
+- Fixed peduncles drawing black in models that did not set a peduncle color, including almond, apple and walnut
+- Fixed the olive trunk bending over as it was built taller
+
+## EnergyBalance
+- `run()` now raises an error for an out-of-range air temperature, humidity or pressure instead of silently substituting defaults
+- Fixed the GPU solver printing one "did not converge" line per primitive, even with messages disabled
+
+## LiDAR
+- `syntheticScan()` with `scan_grid_only=True` and no grid now raises an error instead of scanning against an inverted bounding box
+- `syntheticScan()` now warns when a `RETURN_MODE_MULTI` scan has a `max_returns` other than 1, which that mode ignores
+
+## Visualizer
+- Fixed the background, colorbar, `displayImage()` and other window-space overlays being drawn too dark; they now appear in the colors of their source images
+- Fixed headless `printWindow()` producing skewed images, or crashing, when the window width was not a multiple of 4
+
+## SolarPosition
+- Fixed `calibrateTurbidityFromTimeseries()` overwriting the atmospheric conditions set with `setAtmosphericConditions()`
 
 # [v0.1.42] 2026-11-14
 

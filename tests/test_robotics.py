@@ -667,7 +667,7 @@ class TestFruitHarvestTaskStatics:
         assert (face.x, face.y, face.z) == pytest.approx((0.32, 0, 0))
 
     def test_candidates_flexible_wood_and_plant_physics(self, check_native_library):
-        from pyhelios import Context, PlantArchitecture, PlantArticulation, PlantArticulationLinkType
+        from pyhelios import Context, PlantArchitecture, PlantPhysicsArticulation, PlantArticulationLinkType
         parameters = small_harvest_parameters()
         with Context() as context:
             plants = PlantArchitecture(context)
@@ -677,7 +677,7 @@ class TestFruitHarvestTaskStatics:
             plant_physics = FruitHarvestTask.plantArticulationParameters(parameters)
             assert plant_physics.fruit_mass == pytest.approx(parameters.fruit_mass)
             assert plant_physics.elastic_modulus == pytest.approx(parameters.wood_elastic_modulus, rel=1e-6)
-            articulation = PlantArticulation(plants, plant, plant_physics)
+            articulation = PlantPhysicsArticulation(plants, plant, plant_physics)
             types = articulation.getLinkTypes()
             candidates = FruitHarvestTask.chooseCandidateFruit(articulation, parameters)
             assert 1 <= len(candidates) <= parameters.candidates_per_tree

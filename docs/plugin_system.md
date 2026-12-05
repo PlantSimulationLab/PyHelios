@@ -15,6 +15,7 @@ Plug-ins build on the Helios core engine and operate on the geometry and data he
 - \ref RadiationDoc "Radiation Model: GPU-accelerated ray-tracing radiation transport model (all platforms via Vulkan; NVIDIA systems via OptiX)."
 - \ref RoboticsDoc "Robotics: robot arms, end effectors and parallel robot simulations, with the fruit harvest reinforcement learning task."
 - \ref RobotLearningDoc "Robot Learning: robot tasks written in Python as vector environments for reinforcement learning, with evaluation, movies and ONNX export."
+- \ref SimpleCanopyDoc "Simple Canopy: per-plant absorbed radiation and sunlit/shaded leaf fractions from crown envelopes, without ray-tracing individual leaves, with proxy leaves and fruit probes for the leaf-level models."
 - \ref SoilTransportDoc "Soil Transport: variably saturated soil water flow (Richards equation) with irrigation, evaporation and root water uptake."
 - \ref SolarPositionDoc "Solar Position: model for the position of the sun in the sky, as well as solar radiation flux and longwave flux from the sky."
 - \ref StomatalConductanceDoc "Stomatal Conductance Model: model for the conductance of water vapor through stomatal pores."

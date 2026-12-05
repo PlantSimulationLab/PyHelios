@@ -641,49 +641,6 @@ class TestPlantArchitectureUSDValidation:
             plantarch.getGrowthFrameCount(-1)
 
 
-@pytest.mark.cross_platform
-class TestPlantArchitectureAssets:
-    """Test PlantArchitecture asset management"""
-
-    def test_working_directory_context_manager(self):
-        """Test the working directory context manager"""
-        from pyhelios.PlantArchitecture import _plantarchitecture_working_directory
-
-        # Test working directory context manager - skip if assets not built
-        try:
-            with _plantarchitecture_working_directory() as working_dir:
-                assert working_dir is not None
-                assert working_dir.exists(), f"Working directory must exist: {working_dir}"
-        except RuntimeError as e:
-            # Assets not available - skip test with informative message
-            error_msg = str(e).lower()
-            if any(keyword in error_msg for keyword in ['plantarchitecture', 'assets', 'not found', 'build']):
-                pytest.skip(f"PlantArchitecture assets not available: {e}")
-
-    def test_working_directory_asset_validation(self):
-        """Test working directory asset validation - this test verifies the function works correctly"""
-        from pyhelios.PlantArchitecture import _plantarchitecture_working_directory
-
-        # Test that the working directory function can be called successfully
-        # In our current development environment, assets should be available
-        try:
-            with _plantarchitecture_working_directory() as working_dir:
-                # Verify we get a valid working directory
-                assert working_dir is not None
-                assert working_dir.exists(), f"Working directory should exist: {working_dir}"
-
-                # Verify the expected structure exists
-                plantarch_dir = working_dir / 'plugins' / 'plantarchitecture'
-                assert plantarch_dir.exists(), f"PlantArchitecture directory should exist: {plantarch_dir}"
-
-        except RuntimeError as e:
-            # If assets are missing, we should get an informative error message
-            error_msg = str(e).lower()
-            assert any(keyword in error_msg for keyword in
-                      ['plantarchitecture', 'asset', 'build', 'directory']), \
-                   f"Error message should mention missing assets: {e}"
-
-
 @pytest.mark.integration
 class TestPlantArchitectureIntegration:
     """Integration tests for PlantArchitecture with Context"""
