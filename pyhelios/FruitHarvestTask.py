@@ -11,6 +11,7 @@ For training with Gymnasium-style libraries such as Stable-Baselines3, see
 pyhelios.robotlearning.FruitHarvestVecEnv, which wraps this class.
 """
 
+import os
 import logging
 import math
 import numbers
@@ -27,7 +28,6 @@ from .plugins.registry import get_plugin_registry
 from .wrappers import URoboticsWrapper as robotics_wrapper
 from .wrappers.DataTypes import vec3
 from .exceptions import HeliosError
-from .assets import get_asset_manager
 
 logger = logging.getLogger(__name__)
 
@@ -316,15 +316,15 @@ def _robotics_assets():
     Check that the build holds the robotics plug-in's assets before a native call that opens them. Helios finds them through
     HELIOS_BUILD, which PyHelios sets at import, so the process working directory is left alone.
     """
-    working_dir = get_asset_manager()._get_helios_build_path()
-    if not working_dir or not working_dir.exists():
-        working_dir = Path(__file__).parent.parent / 'pyhelios_build' / 'build'
-        if not (working_dir / 'lib').exists():
-            raise FruitHarvestTaskError(f"PyHelios build directory not found at {working_dir}. The robotics plug-in requires native libraries to be built. Run: build_scripts/build_helios")
-    robot_model = working_dir / 'plugins' / 'robotics' / 'assets' / 'harvest_arm.urdf'
+    build = os.environ.get("HELIOS_BUILD")
+    if not build:
+        raise FruitHarvestTaskError("HELIOS_BUILD is not set, so the robotics plug-in cannot find its assets. PyHelios sets it at import from the "
+                                    "build it finds; build the native libraries with: build_scripts/build_helios")
+    robot_model = Path(build) / 'plugins' / 'robotics' / 'assets' / 'harvest_arm.urdf'
     if not robot_model.exists():
-        raise FruitHarvestTaskError(f"The harvest arm's robot model was not found at {robot_model}. The build did not copy the robotics plug-in's assets. Run: build_scripts/build_helios --clean")
-    yield working_dir
+        raise FruitHarvestTaskError(f"The harvest arm's robot model was not found at {robot_model} (from HELIOS_BUILD). The build did not copy the "
+                                    "robotics plug-in's assets. Run: build_scripts/build_helios --clean")
+    yield Path(build)
 
 
 def _articulation_pointer(articulation):

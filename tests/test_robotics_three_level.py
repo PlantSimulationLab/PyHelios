@@ -150,6 +150,15 @@ class TestHedge:
             self.cuts.append((shoot, node))
             self.shoots[shoot] = self.shoots[shoot][:node + 1]
 
+    def test_a_failing_plant_query_is_not_hidden(self):
+        """A plant that cannot be read must raise, not come back unhedged as if nothing reached beyond the hedge line"""
+        plants = self.Plants({0: [(0, 0, 0), (0, 0, 0.1)], 1: [(0, 0, 0.1), (0.9, 0, 0.1)]})
+        def broken(plant, shoot):
+            raise RuntimeError("PlantArchitecture has been destroyed")
+        plants.getShootInternodeVertices = broken
+        with pytest.raises(RuntimeError, match="destroyed"):
+            hedge(plants, 0, 0.62)
+
     def test_shoots_are_cut_back_to_the_hedge_line_on_both_sides(self):
         line = lambda x0, x1: [[x, 0.0, 1.0] for x in np.linspace(x0, x1, int(round(abs(x1 - x0) / 0.1)) + 1)]
         plants = self.Plants({0: line(0.0, 0.3), 1: line(0.0, 0.9), 2: line(0.0, -0.8), 3: line(0.0, 0.5)})

@@ -199,6 +199,19 @@ class TestSchedule:
             if heading is None:
                 assert plan.next_job(1).depart > 0.0, plan  # greedy, with no arm under way, sets off as late as it can
 
+    def test_an_option_that_rounding_leaves_no_room_for_does_not_sink_the_whole_solve(self):
+        """
+        An arm free in 0.01 s whose move to fruit 0 takes 0.76 s: its earliest start rounds up to tick 16 (0.77 s), the same tick as its
+        latest (0.82 s, rounded down). Setting off and moving rounded up separately (ticks 1 + 16) cannot fit there, which must only rule
+        that option out, not make the model infeasible, so that the solver still plans fruit 1 rather than falling back to greedy.
+        """
+        s = settings(level_ranges=[(0.3, 1.9)])
+        fruits = [Fruit(0, -0.3, 0.282, 1.304), Fruit(1, -0.3, 2.0, 1.0)]
+        arms = [ArmState(1.0, free_in=0.01)]
+        plan = schedule(fruits, arms, 0.0, 0.1, s, horizon=60.0)
+        check_plan(plan, fruits, arms, 0.0, 0.1, s)
+        assert plan.picked == 1 and plan.status in ("optimal", "feasible"), plan
+
     def test_no_fruit(self):
         plan = schedule([], [ArmState(0.5), ArmState(1.0), ArmState(1.5)], 0.0, 0.05, settings())
         assert plan.picked == 0 and plan.next_job(0) is None

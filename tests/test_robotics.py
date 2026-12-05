@@ -44,6 +44,50 @@ def small_harvest_parameters(**overrides) -> FruitHarvestTaskParameters:
 # ----------------------------------------------------------------------------------------------
 
 @pytest.mark.cross_platform
+def test_robot_functions_compiled_only_with_plantarchitecture_are_optional():
+    """
+    A build may have robotics without plantarchitecture. Functions the native robot wrapper compiles only with plantarchitecture must
+    not be in URobotWrapper's required prototypes, or a single missing symbol marks the whole robot API unavailable.
+    """
+    import re
+    from pyhelios.wrappers import URobotWrapper
+    source = (REPO_ROOT / "native" / "src" / "pyhelios_wrapper_robot.cpp").read_text()
+    plant_only = set()
+    for block in re.findall(r"#ifdef PLANTARCHITECTURE_PLUGIN_AVAILABLE(.*?)#endif", source, re.S):
+        plant_only.update(re.findall(r"PYHELIOS_API\s+[\w\s\*]+?\b(\w+)\s*\(", block))
+    assert plant_only, "expected plant-only functions in the robot wrapper"
+    assert not plant_only & set(URobotWrapper._PROTOTYPES), plant_only & set(URobotWrapper._PROTOTYPES)
+    assert plant_only <= set(URobotWrapper._PLANT_PROTOTYPES)
+
+
+@pytest.mark.cross_platform
+@pytest.mark.parametrize("render", ["renderMovieFrame", "renderWristFrame", "renderWristCameras"])
+def test_render_buffers_must_be_contiguous_uint8(render):
+    """The native renderers write image.size bytes from the buffer's start: a strided view would have pixels written over the rows
+    and columns it skips, and another dtype would be miscounted"""
+    strided = np.zeros((8, 16, 3), np.uint8)[:, ::2]
+    args = {"renderMovieFrame": (0, [], [], [0, 0, 0], [0, 0, 1]), "renderWristFrame": (0, [], []), "renderWristCameras": ()}[render]
+    for bad in (strided, np.zeros((8, 8, 3), np.float32)):
+        with pytest.raises(ValueError, match="C-contiguous numpy uint8"):
+            getattr(robotics_wrapper, render)(None, *args, bad)
+
+
+@pytest.mark.cross_platform
+def test_robotics_asset_check_uses_the_path_helios_reads(monkeypatch, tmp_path):
+    """The robotics plug-in finds its robot model only through HELIOS_BUILD: the check before a native call must look there, and fail
+    with an actionable message when it is unset, rather than pass on another directory that the native code never reads"""
+    from pyhelios.FruitHarvestTask import _robotics_assets, FruitHarvestTaskError
+    monkeypatch.delenv("HELIOS_BUILD", raising=False)
+    with pytest.raises(FruitHarvestTaskError, match="HELIOS_BUILD"):
+        with _robotics_assets():
+            pass
+    monkeypatch.setenv("HELIOS_BUILD", str(tmp_path))  # a directory without the robotics assets
+    with pytest.raises(FruitHarvestTaskError, match="harvest_arm.urdf"):
+        with _robotics_assets():
+            pass
+
+
+@pytest.mark.cross_platform
 class TestRoboticsMetadata:
 
     @pytest.mark.parametrize("plugin, symbol", [("physicsengine", "createPhysicsEngine"), ("robotics", "createFruitHarvestTask")])

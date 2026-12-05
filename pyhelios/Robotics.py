@@ -962,6 +962,9 @@ class ParallelRobotSimulations(_NativeObject):
         copy at once): the link index, the offset from the point to the organ's axis (copies, 3) and the distance to its surface.
         finders has one NearestPlantOrgan per variant, built from that variant's plant; articulationIDs is one ID for all copies or one per copy.
         """
+        if not rw._ROBOT_PLANT_FUNCTIONS_AVAILABLE:
+            raise NotImplementedError("ParallelRobotSimulations.nearestPlantOrganFindLiveAll() needs the plantarchitecture plug-in, which this build "
+                                      "does not have. Rebuild with it: build_scripts/build_helios")
         finders = list(finders)
         if len(finders) != len(self.variants):
             raise ValueError(f"expected one NearestPlantOrgan per variant ({len(self.variants)}), got {len(finders)}")

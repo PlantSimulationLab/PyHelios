@@ -251,12 +251,10 @@ def hedge(plants, plant_id: int, half_width: float, row_x: float = 0.0) -> int:
         changed = False
         hierarchy = plants.getShootHierarchyMap(plant_id)
         shoots = set(hierarchy) | {child for children in hierarchy.values() for child in children}
+        # The map is read afresh after every cut, so every shoot in it still exists
         for shoot in sorted(shoots):
-            try:
-                vertices = np.asarray(plants.getShootInternodeVertices(plant_id, shoot), float)
-                nodes = plants.getShootNodeCount(plant_id, shoot)
-            except Exception:
-                continue  # removed with a parent cut earlier in this pass
+            vertices = np.asarray(plants.getShootInternodeVertices(plant_id, shoot), float)
+            nodes = plants.getShootNodeCount(plant_id, shoot)
             if nodes == 0 or vertices.shape[0] < 2:
                 continue
             beyond = np.flatnonzero(np.abs(vertices[:, 0] - row_x) > half_width)

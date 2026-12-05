@@ -224,7 +224,6 @@ _PROTOTYPES = {
     "toolVelocityActionGetTargetAll": ([_S, P(_TV), _FP], None),
     "physicsEngineGetLinkPositionAll": ([_S, _UP, _UP, _FP], None),
     "physicsEngineIsLinkDetachedAll": ([_S, _UP, _UP, _IP], None),
-    "nearestPlantOrganFindLiveAll": ([_S, P(ctypes.c_void_p), _UP, _FP, _UP, _FP, _FP], None),
     "physicsEngineGetBrokenLinkCountAll": ([_S, _UP], None),
     "physicsEngineGetDetachableLinkLoadAll": ([_S, _UP, _UP, _FP], None),
     "physicsEngineSetDetachForceFor": ([_S, _UP, _U, _UP, _UP, _FP], None),
@@ -300,6 +299,24 @@ def _set_prototypes() -> bool:
         return False
 
 
+#: Compiled only when the plantarchitecture plug-in is in the build
+_PLANT_PROTOTYPES = {
+    "nearestPlantOrganFindLiveAll": ([_S, P(ctypes.c_void_p), _UP, _FP, _UP, _FP, _FP], None),
+}
+
+
+def _set_plant_prototypes() -> bool:
+    try:
+        for name, (argtypes, restype) in _PLANT_PROTOTYPES.items():
+            fn = getattr(helios_lib, name)
+            fn.argtypes = argtypes
+            fn.restype = restype
+            fn.errcheck = _check_error
+        return True
+    except AttributeError:
+        return False
+
+
 def _set_camera_prototypes() -> bool:
     try:
         for name, (argtypes, restype) in _CAMERA_PROTOTYPES.items():
@@ -315,8 +332,9 @@ def _set_camera_prototypes() -> bool:
 
 
 _ROBOT_FUNCTIONS_AVAILABLE = _set_prototypes()
-# RobotCamera is compiled only when the visualizer plug-in is in the build
+# RobotCamera is compiled only when the visualizer plug-in is in the build, and plant queries only with plantarchitecture
 _ROBOT_CAMERA_FUNCTIONS_AVAILABLE = _ROBOT_FUNCTIONS_AVAILABLE and _set_camera_prototypes()
+_ROBOT_PLANT_FUNCTIONS_AVAILABLE = _ROBOT_FUNCTIONS_AVAILABLE and _set_plant_prototypes()
 
 
 def require_available() -> None:

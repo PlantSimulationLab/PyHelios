@@ -226,15 +226,17 @@ def schedule(fruits: Sequence[Fruit], arms: Sequence[ArmState], platform_y: floa
         for a in range(settings.arm_count):
             if not can_reach(a, fruit.z, settings):
                 continue
-            first = max(earliest, arms[a].free_in + travel_seconds(arms[a].height, fruit.z, settings))
-            if up(first) > down(latest):
+            # In ticks as the constraints below round them: setting off once free, then moving to the fruit's height
+            free = up(arms[a].free_in) if arms[a].free_in > 0 else 0
+            first = max(up(earliest), free + up(travel_seconds(arms[a].height, fruit.z, settings)))
+            if first > down(latest):
                 continue
             present = model.NewBoolVar(f"f{i}a{a}")
-            start = model.NewIntVar(up(first), down(latest), f"s{i}a{a}")
+            start = model.NewIntVar(first, down(latest), f"s{i}a{a}")
             end = model.NewIntVar(0, end_of_horizon, f"e{i}a{a}")
             model.Add(end == start + up(total))
             jobs[(i, a)] = (present, start, end)
-            windows[(i, a)] = (up(first), down(latest), up(total))
+            windows[(i, a)] = (first, down(latest), up(total))
             options.append(present)
         if options:
             model.AddAtMostOne(options)
@@ -245,11 +247,12 @@ def schedule(fruits: Sequence[Fruit], arms: Sequence[ArmState], platform_y: floa
     depart = {}
     for (i, a), (present, start, end) in jobs.items():
         depart[(i, a)] = model.NewIntVar(0, windows[(i, a)][1], f"d{i}a{a}")
-        model.Add(start >= depart[(i, a)] + up(travel_seconds(arms[a].height, candidates[i][0].z, settings)))
+        # Only for a job the plan makes: an option it leaves out must not constrain anything
+        model.Add(start >= depart[(i, a)] + up(travel_seconds(arms[a].height, candidates[i][0].z, settings))).OnlyEnforceIf(present)
         free = up(arms[a].free_in) if arms[a].free_in > 0 else 0
-        model.Add(depart[(i, a)] >= free)
+        model.Add(depart[(i, a)] >= free).OnlyEnforceIf(present)
         if candidates[i][0].id == arms[a].heading_for:
-            model.Add(depart[(i, a)] == 0)
+            model.Add(depart[(i, a)] == 0).OnlyEnforceIf(present)
 
     def order(key_a, key_b, gap_ticks, name):
         """

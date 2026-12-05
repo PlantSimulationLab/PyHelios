@@ -7,6 +7,7 @@ pyhelios/PhysicsEngine.py call the prototyped functions through `lib`.
 """
 
 import ctypes
+import os
 from typing import List, Sequence
 
 import numpy as np
@@ -348,8 +349,15 @@ def vec3_buffer():
     return (ctypes.c_float * 3)()
 
 
-def encode(text: str) -> bytes:
-    return str(text).encode('utf-8')
+def encode(text) -> bytes:
+    """A string (or path) for native code, which reads it up to its first NUL: so it must be text, and must not contain one"""
+    if isinstance(text, os.PathLike):
+        text = os.fspath(text)
+    if not isinstance(text, str):
+        raise ValueError(f"expected a string, got {type(text).__name__}")
+    if "\0" in text:
+        raise ValueError(f"{text!r} contains a NUL character, at which native code would cut it")
+    return text.encode('utf-8')
 
 
 def string_array(strings: Sequence[str]):

@@ -212,6 +212,12 @@ def _require_buffer(array: np.ndarray, dtype, size: int, name: str) -> None:
         raise ValueError(f"{name} must be a C-contiguous numpy array of {size} {np.dtype(dtype).name} values")
 
 
+def _require_image(image: np.ndarray, name: str) -> None:
+    """An image buffer the native code writes into: a C-contiguous uint8 array, since it writes image.size bytes from its start"""
+    if not isinstance(image, np.ndarray) or image.dtype != np.uint8 or not image.flags['C_CONTIGUOUS']:
+        raise ValueError(f"{name} must be a C-contiguous numpy uint8 array")
+
+
 # ---------------------------------------------------------------- settings
 
 def getDefaultFruitHarvestTaskParameters() -> CFruitHarvestTaskParameters:
@@ -366,9 +372,8 @@ def enableWristCamera(task, width: int, height: int) -> None:
 
 
 def renderWristCameras(task, images: np.ndarray) -> None:
+    _require_image(images, "images")
     _require_task(task)
-    if not isinstance(images, np.ndarray) or images.dtype != np.uint8 or not images.flags['C_CONTIGUOUS']:
-        raise ValueError("images must be a C-contiguous numpy uint8 array")
     helios_lib.fruitHarvestTaskRenderWristCameras(task, _bptr(images), images.size)
 
 
@@ -427,6 +432,7 @@ def enableMovieCamera(task, width: int, height: int) -> None:
 
 
 def renderMovieFrame(task, copy: int, link_poses, robot_joints, eye, look_at, image: np.ndarray) -> None:
+    _require_image(image, "image")
     _require_task(task)
     poses = _float_array(link_poses, "link_poses")
     joints = _float_array(robot_joints, "robot_joints")
@@ -436,6 +442,7 @@ def renderMovieFrame(task, copy: int, link_poses, robot_joints, eye, look_at, im
 
 
 def renderWristFrame(task, copy: int, link_poses, robot_joints, image: np.ndarray) -> None:
+    _require_image(image, "image")
     _require_task(task)
     poses = _float_array(link_poses, "link_poses")
     joints = _float_array(robot_joints, "robot_joints")

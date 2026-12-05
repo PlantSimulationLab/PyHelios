@@ -74,6 +74,18 @@ def test_the_physics_engine_and_plant_architecture_articulations_are_both_export
 
 
 @pytest.mark.cross_platform
+def test_names_for_native_code_must_be_text_without_nul():
+    """Link names and labels go to native code joined with NUL separators: a name containing NUL would shift every later name, and a
+    non-string one would silently become its repr"""
+    from pathlib import Path
+    from pyhelios.wrappers import UPhysicsEngineWrapper as pe
+    assert pe.encode("arm") == b"arm" and pe.encode(Path("a/b.urdf")) == str(Path("a/b.urdf")).encode()
+    for bad in ("a\0b", None, 3):
+        with pytest.raises(ValueError):
+            pe.encode(bad)
+
+
+@pytest.mark.cross_platform
 class TestPhysicsEngineStructs:
 
     def test_ctypes_structs_match_c_header(self):
