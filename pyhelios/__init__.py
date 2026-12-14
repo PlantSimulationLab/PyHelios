@@ -78,11 +78,26 @@ except (AttributeError, ImportError):
     EnergyBalanceModelError = None
 
 try:
-    from .Visualizer import Visualizer, VisualizerError
+    from .Visualizer import (
+        Visualizer,
+        VisualizerError,
+        LightSourceType,
+        PathTraceSettings,
+        PathTraceNishitaSky,
+        PathTraceDevice,
+        PathTraceViewTransform,
+        PathTracePixelFilter,
+    )
 except (AttributeError, ImportError):
     # Visualizer functions not available in current library
     Visualizer = None
     VisualizerError = None
+    LightSourceType = None
+    PathTraceSettings = None
+    PathTraceNishitaSky = None
+    PathTraceDevice = None
+    PathTraceViewTransform = None
+    PathTracePixelFilter = None
 
 try:
     from .SolarPosition import SolarPosition, SolarPositionError
@@ -182,28 +197,128 @@ except (AttributeError, ImportError):
     isSoilTextureAvailable = None
 
 try:
+    from .FruitHarvestTask import (
+        FruitHarvestTask,
+        FruitHarvestTaskError,
+        FruitHarvestTaskParameters,
+        VacuumCupParameters,
+        FruitHarvestOutcome,
+        FruitHarvestEpisodeRecord,
+        FruitHarvestCameraView,
+        FruitHarvestJointServo,
+    )
+except (AttributeError, ImportError):
+    # Robotics functions not available in current library
+    FruitHarvestTask = None
+    FruitHarvestTaskError = None
+    FruitHarvestTaskParameters = None
+    VacuumCupParameters = None
+    FruitHarvestOutcome = None
+    FruitHarvestEpisodeRecord = None
+    FruitHarvestCameraView = None
+    FruitHarvestJointServo = None
+
+try:
+    from .PhysicsEngine import (
+        PhysicsEngine,
+        PhysicsEngineError,
+        PhysicsEngineParameters,
+        USDExportParameters,
+        PlantPhysicsParameters,
+        PhysicsShapeType,
+        PhysicsJointType,
+        PlantArticulationLinkType,
+        PhysicsCollisionShape,
+        PhysicsLink,
+        PhysicsArticulation,
+        ContactSensor,
+        PlantPhysicsArticulation,
+        NearestPlantOrgan,
+        plantLinkLabel,
+    )
+except (AttributeError, ImportError):
+    # PhysicsEngine functions not available in current library
+    PhysicsEngine = None
+    PhysicsEngineError = None
+    PhysicsEngineParameters = None
+    USDExportParameters = None
+    PlantPhysicsParameters = None
+    PhysicsShapeType = None
+    PhysicsJointType = None
+    PlantArticulationLinkType = None
+    PhysicsCollisionShape = None
+    PhysicsLink = None
+    PhysicsArticulation = None
+    ContactSensor = None
+    PlantPhysicsArticulation = None
+    NearestPlantOrgan = None
+    plantLinkLabel = None
+
+try:
+    from .Robotics import (
+        Robot,
+        RoboticsError,
+        VacuumCup,
+        VacuumCupGripAction,
+        ParallelGripper,
+        ParallelGripperAction,
+        ParallelGripperParameters,
+        ToolVelocityAction,
+        ProtectiveStop,
+        JointPositionAction,
+        JointVelocityAction,
+        BaseVelocityAction,
+        ControlLoop,
+        ParallelRobotSimulations,
+        RobotCamera,
+        RobotCameraParameters,
+    )
+except (AttributeError, ImportError):
+    # Robotics functions not available in current library
+    Robot = None
+    RoboticsError = None
+    VacuumCup = None
+    VacuumCupGripAction = None
+    ParallelGripper = None
+    ParallelGripperAction = None
+    ParallelGripperParameters = None
+    ToolVelocityAction = None
+    ProtectiveStop = None
+    JointPositionAction = None
+    JointVelocityAction = None
+    BaseVelocityAction = None
+    ControlLoop = None
+    ParallelRobotSimulations = None
+    RobotCamera = None
+    RobotCameraParameters = None
+
+try:
     from .PhotosynthesisModel import (
         PhotosynthesisModel,
         PhotosynthesisModelError,
         AVAILABLE_C4_SPECIES,
+        LeafNitrogenPhotosynthesisScaling,
     )
 except (AttributeError, ImportError):
     # PhotosynthesisModel functions not available in current library
     PhotosynthesisModel = None
     PhotosynthesisModelError = None
     AVAILABLE_C4_SPECIES = []
+    LeafNitrogenPhotosynthesisScaling = None
 
 try:
     from .PlantArchitecture import PlantArchitecture, PlantArchitectureError
     from .PlantArchitecture import (PlantJointType, PlantJointID, PlantJointPose, PlantJointFrame,
                                     PlantArticulation, PlantArticulationLink, PlantArticulationJoint,
-                                    PlantArticulationLinkType, LeafMidrib)
+                                    PlantArticulationLinkType, LeafMidrib, FloralPlacement,
+                                    FloralOrganState, FloralBudState)
 except (AttributeError, ImportError):
     # PlantArchitecture functions not available in current library
     PlantArchitecture = None
     PlantArchitectureError = None
     PlantJointType = PlantJointID = PlantJointPose = PlantJointFrame = PlantArticulation = None
     PlantArticulationLink = PlantArticulationJoint = PlantArticulationLinkType = LeafMidrib = None
+    FloralPlacement = FloralOrganState = FloralBudState = None
 
 # Typed plant architecture parameter model (pure Python, always importable)
 from .plant_architecture_params import (

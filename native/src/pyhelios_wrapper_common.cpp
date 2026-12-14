@@ -240,6 +240,62 @@ extern "C" {
         }
     }
 
+    //=============================================================================
+    // EXR images (core/global.h; helios-core v1.3.101+)
+    //=============================================================================
+
+    static thread_local std::vector<float> s_exr_channel_values;
+    static thread_local std::string s_exr_channel_names;
+
+    PYHELIOS_API const float* readEXR(const char* filename, unsigned int* width, unsigned int* height, unsigned int* channel_count, const char** channel_names, unsigned int* channel_names_size) {
+        clearError();
+        try {
+            if (!width || !height || !channel_count || !channel_names || !channel_names_size) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "ERROR (readEXR): Output pointer is null"); return nullptr; }
+            *width = 0;
+            *height = 0;
+            *channel_count = 0;
+            *channel_names = nullptr;
+            *channel_names_size = 0;
+            if (!filename) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "ERROR (readEXR): File name pointer is null"); return nullptr; }
+            uint w = 0;
+            uint h = 0;
+            std::vector<std::vector<float>> data;
+            std::vector<std::string> names;
+            helios::readEXR(std::string(filename), w, h, data, names);
+            if (data.size() != names.size()) {
+                setError(PYHELIOS_ERROR_RUNTIME, "ERROR (readEXR): Read " + std::to_string(data.size()) + " channels but " + std::to_string(names.size()) + " channel names.");
+                return nullptr;
+            }
+            const size_t pixel_count = size_t(w) * size_t(h);
+            s_exr_channel_values.clear();
+            s_exr_channel_values.reserve(pixel_count * data.size());
+            for (size_t c = 0; c < data.size(); c++) {
+                if (data[c].size() != pixel_count) {
+                    setError(PYHELIOS_ERROR_RUNTIME, "ERROR (readEXR): Channel '" + names[c] + "' has " + std::to_string(data[c].size()) + " values for a " + std::to_string(w) + " x " + std::to_string(h) + " image.");
+                    return nullptr;
+                }
+                s_exr_channel_values.insert(s_exr_channel_values.end(), data[c].begin(), data[c].end());
+            }
+            s_exr_channel_names.clear();
+            for (const auto& name : names) {
+                s_exr_channel_names += name;
+                s_exr_channel_names.push_back('\0');
+            }
+            *width = w;
+            *height = h;
+            *channel_count = static_cast<unsigned int>(names.size());
+            *channel_names = s_exr_channel_names.data();
+            *channel_names_size = static_cast<unsigned int>(s_exr_channel_names.size());
+            return s_exr_channel_values.empty() ? nullptr : s_exr_channel_values.data();
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_FILE_IO, std::string("ERROR (readEXR): ") + e.what());
+            return nullptr;
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (readEXR): Unknown error.");
+            return nullptr;
+        }
+    }
+
     static thread_local std::vector<unsigned short> s_class_area_classes;
     static thread_local std::vector<float> s_class_area_fractions;
 

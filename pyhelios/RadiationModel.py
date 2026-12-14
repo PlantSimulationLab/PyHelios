@@ -2255,8 +2255,10 @@ class RadiationModel:
         Helios auto-creates internal radiation bands covering 400-750 nm at the resolution
         specified by ``camera_properties.excitation_bin_width_nm``.
 
-        Leaves fluoresce only if they carry ``fluspect_spectrum`` primitive data (authored by
-        :class:`LeafOptics`). Every such leaf must also carry ``electron_transport_ratio``
+        Leaves fluoresce only if they have ``fluspect_spectrum`` (authored by :class:`LeafOptics`),
+        as primitive data or as material data on their named material, whose value takes
+        precedence (helios-core 1.3.101+; see :meth:`LeafOptics.runOnMaterial`). Every such leaf
+        must also carry ``electron_transport_ratio``
         (the relative light saturation Ja/Je written by the Farquhar or C4 photosynthesis
         model when that optional output is requested) when a SIF band is run; otherwise
         :meth:`runBand` raises an error.
@@ -2438,7 +2440,12 @@ class RadiationModel:
         Note:
             If geometry has already been built, this re-uploads it and rebuilds the
             acceleration structure, which is not cheap. Prefer calling it before
-            :meth:`updateGeometry`.
+            :meth:`updateGeometry`. The upload happens at once only while the Context's
+            geometry is still the one that was built; if primitives have been added, deleted,
+            moved or reshaped since, a geometry built from the whole Context is rebuilt by the
+            next :meth:`runBand`, and one built from a list of primitives makes
+            :meth:`runBand` raise an error until :meth:`updateGeometry` is called again
+            (helios-core 1.3.101+).
 
         Example:
             >>> with RadiationModel(context) as radiation:
@@ -2471,7 +2478,10 @@ class RadiationModel:
 
         Note:
             If geometry has already been built, this re-uploads it and rebuilds the
-            acceleration structure.
+            acceleration structure, under the same conditions as
+            :meth:`enableCameraFluxSmoothing`: if the Context's geometry changed since the build,
+            a geometry built from the whole Context is rebuilt by the next :meth:`runBand`, and
+            one built from a list of primitives needs :meth:`updateGeometry` first.
         """
         from .wrappers import URadiationModelWrapper as radiation_wrapper
         self._check_context_alive()

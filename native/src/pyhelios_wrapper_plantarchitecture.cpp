@@ -452,6 +452,7 @@ nlohmann::json leafPrototypeToJSON(const LeafPrototype& p) {
     j["lateral_curvature"] = randomParameterFloatToJSON(p.lateral_curvature);
     j["petiole_roll"] = randomParameterFloatToJSON(p.petiole_roll);
     j["roll_fraction"] = randomParameterFloatToJSON(p.roll_fraction);
+    j["sweep_curvature"] = randomParameterFloatToJSON(p.sweep_curvature);
     j["wave_period"] = randomParameterFloatToJSON(p.wave_period);
     j["wave_amplitude"] = randomParameterFloatToJSON(p.wave_amplitude);
     j["longitudinal_curvature_exponent"] = randomParameterFloatToJSON(p.longitudinal_curvature_exponent);
@@ -500,6 +501,7 @@ void jsonToLeafPrototype(LeafPrototype& p, const nlohmann::json& j, std::minstd_
     if (j.contains("lateral_curvature")) p.lateral_curvature = jsonToRandomParameterFloat(j["lateral_curvature"], generator);
     if (j.contains("petiole_roll")) p.petiole_roll = jsonToRandomParameterFloat(j["petiole_roll"], generator);
     if (j.contains("roll_fraction")) p.roll_fraction = jsonToRandomParameterFloat(j["roll_fraction"], generator);
+    if (j.contains("sweep_curvature")) p.sweep_curvature = jsonToRandomParameterFloat(j["sweep_curvature"], generator);
     if (j.contains("wave_period")) p.wave_period = jsonToRandomParameterFloat(j["wave_period"], generator);
     if (j.contains("wave_amplitude")) p.wave_amplitude = jsonToRandomParameterFloat(j["wave_amplitude"], generator);
     if (j.contains("longitudinal_curvature_exponent")) p.longitudinal_curvature_exponent = jsonToRandomParameterFloat(j["longitudinal_curvature_exponent"], generator);
@@ -751,6 +753,10 @@ nlohmann::json nitrogenParametersToJSON(const NitrogenParameters& n) {
         {"leaf_senescence_duration_fraction", n.leaf_senescence_duration_fraction},
         {"stress_senescence_advance_fraction", n.stress_senescence_advance_fraction},
         {"fruit_N_area", n.fruit_N_area},
+        {"light_dependent_leaf_N", n.light_dependent_leaf_N},
+        {"leaf_N_light_half_saturation", n.leaf_N_light_half_saturation},
+        {"leaf_light_history_time_constant", n.leaf_light_history_time_constant},
+        {"leaf_N_shade_export_rate", n.leaf_N_shade_export_rate},
     };
 }
 
@@ -760,7 +766,15 @@ NitrogenParameters jsonToNitrogenParameters(const nlohmann::json& j) {
     PYH_N(target_leaf_N_area) PYH_N(minimum_leaf_N_area) PYH_N(root_allocation_fraction)
     PYH_N(max_N_accumulation_rate) PYH_N(leaf_remobilization_rate) PYH_N(leaf_remobilization_efficiency)
     PYH_N(leaf_senescence_duration_fraction) PYH_N(stress_senescence_advance_fraction) PYH_N(fruit_N_area)
+    PYH_N(leaf_N_light_half_saturation) PYH_N(leaf_light_history_time_constant) PYH_N(leaf_N_shade_export_rate)
     #undef PYH_N
+    if (j.contains("light_dependent_leaf_N")) {
+        const auto& v = j["light_dependent_leaf_N"];
+        if (!v.is_boolean()) {
+            throw std::invalid_argument("NitrogenParameters.light_dependent_leaf_N must be a bool");
+        }
+        n.light_dependent_leaf_N = v.get<bool>();
+    }
     return n;
 }
 
@@ -950,7 +964,7 @@ R guardedPhytomerCall(PlantArchitecture* plantarch, const char* function_name, R
     return error_value;
 }
 
-//! Unpack the flat LeafShapeValues layout of getLeafShape() (12 floats, 2 uints).
+//! Unpack the flat LeafShapeValues layout of getLeafShape() (13 floats, 2 uints).
 static LeafShapeValues unpackLeafShape(const float* values, const unsigned int* subdivisions) {
     LeafShapeValues shape;
     shape.aspect_ratio = values[0];
@@ -963,6 +977,7 @@ static LeafShapeValues unpackLeafShape(const float* values, const unsigned int* 
     shape.wave_amplitude = values[7];
     shape.roll_fraction = values[8];
     shape.lattice_offset = helios::make_vec3(values[9], values[10], values[11]);
+    shape.sweep_curvature = values[12];
     shape.subdivisions_x = subdivisions[0];
     shape.subdivisions_y = subdivisions[1];
     return shape;
@@ -5079,6 +5094,7 @@ extern "C" {
             freeze(pp.leaf.prototype.lateral_curvature);
             freeze(pp.leaf.prototype.petiole_roll);
             freeze(pp.leaf.prototype.roll_fraction);
+            freeze(pp.leaf.prototype.sweep_curvature);
             freeze(pp.leaf.prototype.wave_period);
             freeze(pp.leaf.prototype.wave_amplitude);
             freeze(pp.leaf.prototype.flexibility);
@@ -5333,9 +5349,10 @@ extern "C" {
         });
     }
 
-    // LeafShapeValues flat layout: floats[12] = {aspect_ratio, midrib_fold_fraction, longitudinal_curvature,
+    // LeafShapeValues flat layout: floats[13] = {aspect_ratio, midrib_fold_fraction, longitudinal_curvature,
     // longitudinal_curvature_exponent, lateral_curvature, petiole_roll, wave_period, wave_amplitude, roll_fraction,
-    // lattice_offset.x, lattice_offset.y, lattice_offset.z}; subdivisions[2] = {subdivisions_x, subdivisions_y}.
+    // lattice_offset.x, lattice_offset.y, lattice_offset.z, sweep_curvature (helios-core 1.3.101)};
+    // subdivisions[2] = {subdivisions_x, subdivisions_y}.
     PYHELIOS_API int getLeafShape(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int leaf_index, float* values,
                                   unsigned int* subdivisions) {
         return guardedPhytomerCall(plantarch, "getLeafShape", -1, [&]() {
@@ -5358,6 +5375,7 @@ extern "C" {
             values[9] = shape.lattice_offset.x;
             values[10] = shape.lattice_offset.y;
             values[11] = shape.lattice_offset.z;
+            values[12] = shape.sweep_curvature;
             subdivisions[0] = shape.subdivisions_x;
             subdivisions[1] = shape.subdivisions_y;
             return 0;
@@ -5568,7 +5586,8 @@ extern "C" {
     // helios-core 1.3.98: re-posing grown plants at their joints, and the articulated
     // rigid-body description of a plant.
     //
-    // A PlantJointID crosses the boundary as 5 uints: [type, shootID, node_index, petiole_index, bud_index].
+    // A PlantJointID crosses the boundary as 6 uints: [type, shootID, node_index, petiole_index, bud_index, flower_index]
+    // (flower_index and PLANT_JOINT_PEDICEL since helios-core 1.3.101).
     // A PlantJointPose crosses as 6 floats: [pitch_degrees, yaw_degrees, roll_degrees, length_scale, bend_degrees, bend_lateral_degrees].
     // A PlantJointFrame crosses as 13 floats: [pivot(3), parent_axis(3), organ_axis(3), pitch_axis(3), length].
     // ===================================================================================
@@ -5577,8 +5596,8 @@ extern "C" {
         if (!j) {
             throw std::invalid_argument("Joint identifier array is null");
         }
-        if (j[0] > static_cast<unsigned int>(PLANT_JOINT_PEDUNCLE)) {
-            throw std::invalid_argument("Joint type " + std::to_string(j[0]) + " is not a valid PlantJointType (0-" + std::to_string(static_cast<int>(PLANT_JOINT_PEDUNCLE)) + ")");
+        if (j[0] > static_cast<unsigned int>(PLANT_JOINT_PEDICEL)) {
+            throw std::invalid_argument("Joint type " + std::to_string(j[0]) + " is not a valid PlantJointType (0-" + std::to_string(static_cast<int>(PLANT_JOINT_PEDICEL)) + ")");
         }
         PlantJointID id;
         id.type = static_cast<PlantJointType>(j[0]);
@@ -5586,6 +5605,7 @@ extern "C" {
         id.node_index = j[2];
         id.petiole_index = j[3];
         id.bud_index = j[4];
+        id.flower_index = j[5];
         return id;
     }
 
@@ -5595,6 +5615,7 @@ extern "C" {
         out[2] = id.node_index;
         out[3] = id.petiole_index;
         out[4] = id.bud_index;
+        out[5] = id.flower_index;
     }
 
     static PlantJointPose unpackJointPose(const float* p) {
@@ -5621,9 +5642,9 @@ extern "C" {
                 throw std::invalid_argument("Count out-pointer is null");
             }
             const std::vector<PlantJointID> joints = plantarch->getPlantJoints(plantID);
-            joints_flat.assign(joints.size() * 5, 0u);
+            joints_flat.assign(joints.size() * PYHELIOS_JOINT_ID_SIZE, 0u);
             for (size_t i = 0; i < joints.size(); ++i) {
-                packJointID(joints[i], &joints_flat[5 * i]);
+                packJointID(joints[i], &joints_flat[PYHELIOS_JOINT_ID_SIZE * i]);
             }
             *count = static_cast<unsigned int>(joints.size());
             return joints_flat.empty() ? nullptr : joints_flat.data();
@@ -5664,7 +5685,7 @@ extern "C" {
             joint_vec.reserve(count);
             pose_vec.reserve(count);
             for (unsigned int i = 0; i < count; ++i) {
-                joint_vec.push_back(unpackJointID(joints + 5 * i));
+                joint_vec.push_back(unpackJointID(joints + PYHELIOS_JOINT_ID_SIZE * i));
                 pose_vec.push_back(unpackJointPose(poses + 6 * i));
             }
             plantarch->setPlantJointPoses(plantID, joint_vec, pose_vec);
@@ -5773,7 +5794,7 @@ extern "C" {
         });
     }
 
-    // Per link: ints[8] = [type, parent_index, source_objID, joint(5)];
+    // Per link: ints[PYHELIOS_ARTICULATION_LINK_INTS] = [type, parent_index, source_objID, joint(PYHELIOS_JOINT_ID_SIZE)];
     //           floats[14] = [position(3), qw, qx, qy, qz, radius, half_length, mass, inertia_diagonal(3)]
     PYHELIOS_API int copyPlantArticulationLinks(int* link_ints, float* link_floats, unsigned int link_count) {
         try {
@@ -5788,13 +5809,13 @@ extern "C" {
             }
             for (unsigned int i = 0; i < link_count; ++i) {
                 const PlantArticulationLink& l = s_articulation_cache.links[i];
-                int* li = link_ints + 8 * i;
+                int* li = link_ints + PYHELIOS_ARTICULATION_LINK_INTS * i;
                 li[0] = static_cast<int>(l.type);
                 li[1] = l.parent_index;
                 li[2] = static_cast<int>(l.source_objID);
-                unsigned int jid[5];
+                unsigned int jid[PYHELIOS_JOINT_ID_SIZE];
                 packJointID(l.joint, jid);
-                for (int k = 0; k < 5; ++k) {
+                for (int k = 0; k < PYHELIOS_JOINT_ID_SIZE; ++k) {
                     li[3 + k] = static_cast<int>(jid[k]);
                 }
                 float* lf = link_floats + 14 * i;
@@ -6007,6 +6028,234 @@ extern "C" {
                 throw std::invalid_argument("Tip position array is null");
             }
             plantarch->setPetioleTipPosition(plantID, shootID, node_index, petiole_index, helios::make_vec3(tip_position[0], tip_position[1], tip_position[2]));
+            return 0;
+        });
+    }
+
+    // ===================================================================================
+    // helios-core 1.3.101: floral bud prescription, leaf sweep, self-intersection pruning, leaf PAR
+    // ===================================================================================
+
+    PYHELIOS_API int getPlantArchitectureMarshalLayout(unsigned int* joint_id_size, unsigned int* leaf_shape_floats) {
+        clearError();
+        if (!joint_id_size || !leaf_shape_floats) {
+            setError(PYHELIOS_ERROR_INVALID_PARAMETER, "ERROR (getPlantArchitectureMarshalLayout): Output pointer is null");
+            return -1;
+        }
+        *joint_id_size = PYHELIOS_JOINT_ID_SIZE;
+        *leaf_shape_floats = PYHELIOS_LEAF_SHAPE_FLOATS;
+        return 0;
+    }
+
+    PYHELIOS_API int setPeduncleTipPosition(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                            const float* tip_position) {
+        return guardedPhytomerCall(plantarch, "setPeduncleTipPosition", -1, [&]() -> int {
+            if (!tip_position) {
+                throw std::invalid_argument("Tip position array is null");
+            }
+            plantarch->setPeduncleTipPosition(plantID, shootID, node_index, petiole_index, bud_index, helios::make_vec3(tip_position[0], tip_position[1], tip_position[2]));
+            return 0;
+        });
+    }
+
+    PYHELIOS_API int setPeduncleNodePositions(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                              const float* node_positions, const float* node_radii, int node_count) {
+        return guardedPhytomerCall(plantarch, "setPeduncleNodePositions", -1, [&]() -> int {
+            std::vector<helios::vec3> positions;
+            std::vector<float> radii;
+            if (!unpackNodesAndRadii(node_positions, node_radii, node_count, "setPeduncleNodePositions", positions, radii)) {
+                return -1;
+            }
+            plantarch->setPeduncleNodePositions(plantID, shootID, node_index, petiole_index, bud_index, positions, radii);
+            return 0;
+        });
+    }
+
+    PYHELIOS_API int setPeduncleFlowerGeometry(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                               const float* flower_bases, const float* flower_rotations, const float* flower_sizes, int flower_count) {
+        return guardedPhytomerCall(plantarch, "setPeduncleFlowerGeometry", -1, [&]() -> int {
+            if (!flower_bases || !flower_rotations || !flower_sizes) {
+                throw std::invalid_argument("Flower base, rotation or size array is null");
+            }
+            if (flower_count < 1) {
+                throw std::invalid_argument("At least one flower is required");
+            }
+            std::vector<helios::vec3> bases;
+            std::vector<AxisRotation> rotations;
+            bases.reserve(flower_count);
+            rotations.reserve(flower_count);
+            for (int i = 0; i < flower_count; ++i) {
+                bases.push_back(helios::make_vec3(flower_bases[3 * i], flower_bases[3 * i + 1], flower_bases[3 * i + 2]));
+                // (pitch, yaw, roll) in radians, matching the AxisRotation constructor order.
+                rotations.emplace_back(flower_rotations[3 * i], flower_rotations[3 * i + 1], flower_rotations[3 * i + 2]);
+            }
+            std::vector<float> sizes(flower_sizes, flower_sizes + flower_count);
+            plantarch->setPeduncleFlowerGeometry(plantID, shootID, node_index, petiole_index, bud_index, bases, rotations, sizes);
+            return 0;
+        });
+    }
+
+    PYHELIOS_API int setPeduncleFlowerCount(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                            unsigned int flower_count) {
+        return guardedPhytomerCall(plantarch, "setPeduncleFlowerCount", -1, [&]() -> int {
+            plantarch->setPeduncleFlowerCount(plantID, shootID, node_index, petiole_index, bud_index, flower_count);
+            return 0;
+        });
+    }
+
+    PYHELIOS_API int setPetioleLeafSweep(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, float sweep_curvature) {
+        return guardedPhytomerCall(plantarch, "setPetioleLeafSweep", -1, [&]() -> int {
+            plantarch->setPetioleLeafSweep(plantID, shootID, node_index, petiole_index, sweep_curvature);
+            return 0;
+        });
+    }
+
+    PYHELIOS_API int pruneSelfIntersectingShoots(PlantArchitecture* plantarch, unsigned int plantID, float clearance, unsigned int* cut_count) {
+        return guardedPhytomerCall(plantarch, "pruneSelfIntersectingShoots", -1, [&]() -> int {
+            if (!cut_count) {
+                throw std::invalid_argument("Cut count out-pointer is null");
+            }
+            *cut_count = plantarch->pruneSelfIntersectingShoots(plantID, clearance);
+            return 0;
+        });
+    }
+
+    PYHELIOS_API int accumulateLeafPAR(PlantArchitecture* plantarch, float duration_hours) {
+        return guardedPhytomerCall(plantarch, "accumulateLeafPAR", -1, [&]() -> int {
+            plantarch->accumulateLeafPAR(duration_hours);
+            return 0;
+        });
+    }
+    // ===================================================================================
+    // helios-core 1.3.101: Phytomer-level floral organ state and placement.
+    // A bud is addressed as in its PLANT_JOINT_PEDUNCLE joint. These functions bypass the plant-level bookkeeping of the
+    // PlantArchitecture::setPeduncle*() functions: nothing they place is marked prescribed.
+    // ===================================================================================
+
+    static FloralBud& resolveFloralBud(const std::shared_ptr<Phytomer>& phytomer, unsigned int petiole_index, unsigned int bud_index, unsigned int node_index) {
+        if (petiole_index >= phytomer->floral_buds.size()) {
+            throw PhytomerIndexError("Petiole index " + std::to_string(petiole_index) + " is out of range for the floral buds of node " + std::to_string(node_index) + ", which has buds at " +
+                                     std::to_string(phytomer->floral_buds.size()) + " petiole position(s).");
+        }
+        auto& buds = phytomer->floral_buds.at(petiole_index);
+        if (bud_index >= buds.size()) {
+            throw PhytomerIndexError("Floral bud index " + std::to_string(bud_index) + " is out of range for petiole " + std::to_string(petiole_index) + " of node " + std::to_string(node_index) + ", which has " +
+                                     std::to_string(buds.size()) + " floral bud(s).");
+        }
+        return buds.at(bud_index);
+    }
+
+    static void checkFloralOrganIndex(const FloralBud& bud, unsigned int flower_index) {
+        const size_t count = std::min(bud.inflorescence_objIDs.size(), bud.inflorescence_rotation.size());
+        if (flower_index >= count) {
+            throw PhytomerIndexError("Flower index " + std::to_string(flower_index) + " is out of range for a floral bud with " + std::to_string(count) + " flowers or fruit.");
+        }
+    }
+
+    static helios::vec3 unpackUnitDirection(const float* v, const char* name) {
+        if (!v) {
+            throw std::invalid_argument(std::string(name) + " array is null");
+        }
+        const helios::vec3 d = helios::make_vec3(v[0], v[1], v[2]);
+        if (!std::isfinite(d.x) || !std::isfinite(d.y) || !std::isfinite(d.z) || d.magnitude() < 1e-6f) {
+            throw std::invalid_argument(std::string(name) + " must be a finite, non-zero direction");
+        }
+        return normalize(d);
+    }
+
+    PYHELIOS_API int pedicelHasJoint(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                     unsigned int flower_index) {
+        return guardedPhytomerCall(plantarch, "pedicelHasJoint", -1, [&]() -> int {
+            const auto phytomer = resolvePhytomerIndexed(plantarch, plantID, shootID, node_index);
+            resolveFloralBud(phytomer, petiole_index, bud_index, node_index);
+            return phytomer->pedicelHasJoint(petiole_index, bud_index, flower_index) ? 1 : 0;
+        });
+    }
+
+    PYHELIOS_API float* getFloralBudState(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                          unsigned int* bud_state, unsigned int* organ_count) {
+        static thread_local std::vector<float> organ_state;
+        if (organ_count) {
+            *organ_count = 0;
+        }
+        return guardedPhytomerCall(plantarch, "getFloralBudState", static_cast<float*>(nullptr), [&]() -> float* {
+            if (!bud_state || !organ_count) {
+                throw std::invalid_argument("Output pointer is null");
+            }
+            const auto phytomer = resolvePhytomerIndexed(plantarch, plantID, shootID, node_index);
+            const FloralBud& bud = resolveFloralBud(phytomer, petiole_index, bud_index, node_index);
+            bud_state[0] = static_cast<unsigned int>(bud.peduncle_placement);
+            bud_state[1] = bud.prescribed_flower_count;
+            bud_state[2] = bud.flower_sizes_prescribed ? 1u : 0u;
+            organ_state.clear();
+            organ_state.reserve(bud.inflorescence_rotation.size() * PYHELIOS_FLORAL_ORGAN_STATE_FLOATS);
+            for (const AxisRotation& r : bud.inflorescence_rotation) {
+                const float values[PYHELIOS_FLORAL_ORGAN_STATE_FLOATS] = {
+                    r.organ_axis.x, r.organ_axis.y, r.organ_axis.z, r.organ_normal.x, r.organ_normal.y, r.organ_normal.z,
+                    static_cast<float>(static_cast<unsigned int>(r.organ_placement)),
+                    r.collision_turn_axis.x, r.collision_turn_axis.y, r.collision_turn_axis.z, r.collision_turn_angle};
+                organ_state.insert(organ_state.end(), values, values + PYHELIOS_FLORAL_ORGAN_STATE_FLOATS);
+            }
+            *organ_count = static_cast<unsigned int>(bud.inflorescence_rotation.size());
+            return organ_state.empty() ? nullptr : organ_state.data();
+        });
+    }
+
+    PYHELIOS_API int moveFloralOrganToFrame(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                            unsigned int flower_index, const float* organ_base, const float* organ_axis, const float* organ_normal, float scale_change) {
+        return guardedPhytomerCall(plantarch, "moveFloralOrganToFrame", -1, [&]() -> int {
+            if (!organ_base) {
+                throw std::invalid_argument("Organ base array is null");
+            }
+            const helios::vec3 base = helios::make_vec3(organ_base[0], organ_base[1], organ_base[2]);
+            if (!std::isfinite(base.x) || !std::isfinite(base.y) || !std::isfinite(base.z)) {
+                throw std::invalid_argument("Organ base must be finite");
+            }
+            const helios::vec3 axis = unpackUnitDirection(organ_axis, "Organ axis");
+            const helios::vec3 normal = unpackUnitDirection(organ_normal, "Organ normal");
+            if (std::fabs(axis * normal) > 0.999f) {
+                throw std::invalid_argument("Organ normal must not be parallel to the organ axis");
+            }
+            if (!std::isfinite(scale_change) || scale_change <= 0.f) {
+                throw std::invalid_argument("Scale change must be a positive finite number");
+            }
+            const auto phytomer = resolvePhytomerIndexed(plantarch, plantID, shootID, node_index);
+            FloralBud& bud = resolveFloralBud(phytomer, petiole_index, bud_index, node_index);
+            checkFloralOrganIndex(bud, flower_index);
+            phytomer->moveFloralOrganToFrame(bud, flower_index, base, axis, normal, scale_change);
+            return 0;
+        });
+    }
+
+    PYHELIOS_API int replacePeduncleCenterline(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                               const float* node_positions, const float* node_radii, int node_count) {
+        return guardedPhytomerCall(plantarch, "replacePeduncleCenterline", -1, [&]() -> int {
+            std::vector<helios::vec3> positions;
+            std::vector<float> radii;
+            if (!unpackNodesAndRadii(node_positions, node_radii, node_count, "replacePeduncleCenterline", positions, radii)) {
+                return -1;
+            }
+            const auto phytomer = resolvePhytomerIndexed(plantarch, plantID, shootID, node_index);
+            FloralBud& bud = resolveFloralBud(phytomer, petiole_index, bud_index, node_index);
+            if (!phytomer->peduncleHasJoint(petiole_index, bud_index)) {
+                throw std::invalid_argument("The floral bud has no peduncle, since it is not flowering or fruiting");
+            }
+            phytomer->replacePeduncleCenterline(bud, positions, radii);
+            return 0;
+        });
+    }
+
+    PYHELIOS_API int recordFloralOrganCollisionTurn(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                                    unsigned int flower_index, const float* axis, float angle) {
+        return guardedPhytomerCall(plantarch, "recordFloralOrganCollisionTurn", -1, [&]() -> int {
+            const helios::vec3 unit_axis = unpackUnitDirection(axis, "Turn axis");
+            if (!std::isfinite(angle)) {
+                throw std::invalid_argument("Turn angle must be finite");
+            }
+            const auto phytomer = resolvePhytomerIndexed(plantarch, plantID, shootID, node_index);
+            FloralBud& bud = resolveFloralBud(phytomer, petiole_index, bud_index, node_index);
+            checkFloralOrganIndex(bud, flower_index);
+            Phytomer::recordFloralOrganCollisionTurn(bud, flower_index, unit_axis, angle);
             return 0;
         });
     }

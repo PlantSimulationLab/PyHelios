@@ -1,15 +1,16 @@
-"""Tests for guarding against two OpenMP runtimes in one process (issue #23).
+"""Tests for keeping a single OpenMP runtime in the process (issue #23).
 
-A source build on macOS links Homebrew's libomp. When PyHelios is imported into
-a Python that already loaded a different libomp (conda's llvm-openmp, a copy
-bundled in another package), both runtimes end up in the process and the
-first OpenMP region in the second one aborts it with ``OMP: Error #15``.
+PyTorch, scikit-learn and conda each bring their own libomp on macOS. Two of them in
+one process abort it with ``OMP: Error #15`` at the first OpenMP region of the second.
 
-Two guards are tested here:
-- the loader raises ``LibraryLoadError`` when loading the Helios library adds a
+What is tested here:
+- a macOS source build does not link a particular libomp. It records the one it was
+  built with, and the loader supplies the runtime: the one already in the process,
+  else the one another installed package will load, else the recorded one;
+- the loader raises ``LibraryLoadError`` when loading the Helios library still adds a
   second LLVM/Intel OpenMP runtime, instead of letting the process abort later;
-- the build script links the libomp of the Python environment doing the build
-  when that environment has one.
+- the build script uses the libomp of the Python environment doing the build when
+  that environment has one.
 """
 
 import os
@@ -163,65 +164,154 @@ class TestLoadedRuntimeEnumeration:
         assert result.returncode == 0, result.stdout + result.stderr
 
 
-def _native_library_libomp():
-    """The libomp the built libhelios.dylib links, or None."""
-    lib = REPO_ROOT / 'pyhelios_build' / 'build' / 'lib' / 'libhelios.dylib'
-    if not lib.exists() or not shutil.which('otool'):
+@pytest.mark.cross_platform
+class TestOpenMPRuntimeCandidates:
+    """Which libomp the loader supplies to a library that does not link one itself."""
+
+    RECORDED = '/opt/homebrew/opt/libomp/lib/libomp.dylib'
+
+    @pytest.fixture(autouse=True)
+    def no_environment_libomp(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(loader_module.sys, 'prefix', str(tmp_path / 'prefix'))
+        monkeypatch.setattr(loader_module, '_installed_package_dir', lambda name: None)
+
+    def _install_torch(self, tmp_path, monkeypatch, with_libomp=True):
+        package = tmp_path / 'site-packages' / 'torch'
+        (package / 'lib').mkdir(parents=True)
+        if with_libomp:
+            (package / 'lib' / 'libomp.dylib').write_bytes(b'')
+        monkeypatch.setattr(loader_module, '_installed_package_dir',
+                            lambda name: str(package) if name == 'torch' else None)
+        return str(package / 'lib' / 'libomp.dylib')
+
+    def test_a_loaded_runtime_is_the_only_candidate(self, tmp_path, monkeypatch):
+        """Anything else would put a second runtime in the process."""
+        self._install_torch(tmp_path, monkeypatch)
+        with patch.object(loader_module, '_loaded_openmp_runtimes', return_value=['/conda/lib/libomp.dylib']):
+            assert loader_module._openmp_runtime_candidates(self.RECORDED) == ['/conda/lib/libomp.dylib']
+
+    def test_torch_comes_before_the_recorded_runtime(self, tmp_path, monkeypatch):
+        """torch may be imported after pyhelios, and always loads its own copy."""
+        torch_libomp = self._install_torch(tmp_path, monkeypatch)
+        with patch.object(loader_module, '_loaded_openmp_runtimes', return_value=[]):
+            assert loader_module._openmp_runtime_candidates(self.RECORDED) == [torch_libomp, self.RECORDED]
+
+    def test_torch_without_its_own_copy_uses_the_environment(self, tmp_path, monkeypatch):
+        """conda's torch uses the environment's llvm-openmp."""
+        self._install_torch(tmp_path, monkeypatch, with_libomp=False)
+        environment = tmp_path / 'prefix' / 'lib' / 'libomp.dylib'
+        environment.parent.mkdir(parents=True)
+        environment.write_bytes(b'')
+        with patch.object(loader_module, '_loaded_openmp_runtimes', return_value=[]):
+            assert loader_module._openmp_runtime_candidates(self.RECORDED) == [str(environment), self.RECORDED]
+
+    def test_recorded_runtime_when_nothing_else_is_installed(self):
+        with patch.object(loader_module, '_loaded_openmp_runtimes', return_value=[]):
+            assert loader_module._openmp_runtime_candidates(self.RECORDED) == [self.RECORDED]
+
+    def test_no_usable_runtime_is_an_actionable_error(self, tmp_path):
+        """E.g. Homebrew's libomp was uninstalled after the build."""
+        missing = tmp_path / 'gone' / 'libomp.dylib'
+        (tmp_path / loader_module.OPENMP_RUNTIME_RECORD).write_text(str(missing))
+        with patch.object(loader_module, '_loaded_openmp_runtimes', return_value=[]):
+            with pytest.raises(LibraryLoadError) as excinfo:
+                loader_module.provide_openmp_runtime(str(tmp_path))
+        assert str(missing) in str(excinfo.value)
+        assert 'brew install libomp' in str(excinfo.value)
+
+    def test_nothing_is_loaded_without_a_record(self, tmp_path):
+        """Wheels, Linux and Windows builds link their runtime (or none) themselves."""
+        with patch.object(loader_module.ctypes, 'CDLL', side_effect=AssertionError("must not load anything")):
+            assert loader_module.provide_openmp_runtime(str(tmp_path)) is None
+
+
+def _recorded_libomp():
+    """The libomp the built libhelios.dylib was compiled against, or None (OpenMP disabled, or no build)."""
+    lib_dir = REPO_ROOT / 'pyhelios_build' / 'build' / 'lib'
+    record = lib_dir / 'openmp_runtime.txt'
+    if not (lib_dir / 'libhelios.dylib').exists() or not record.exists():
         return None
-    out = subprocess.run(['otool', '-L', str(lib)], capture_output=True, text=True).stdout
-    for line in out.splitlines()[1:]:
-        path = line.strip().split(' (')[0]
-        if os.path.basename(path) == 'libomp.dylib' and os.path.exists(path):
-            return path
-    return None
+    return record.read_text(encoding='utf-8').strip()
+
+
+def _copy_libomp(source, destination):
+    """
+    A distinct copy of libomp, as another package would bundle. dyld treats images with the same install name as one library, so
+    the copy needs its own install name (and a fresh ad-hoc signature).
+    """
+    destination.parent.mkdir(parents=True)
+    shutil.copy2(source, destination)
+    subprocess.run(['install_name_tool', '-id', str(destination), str(destination)], check=True, capture_output=True)
+    subprocess.run(['codesign', '-f', '-s', '-', str(destination)], check=True, capture_output=True)
+
+
+# Grows a plant, which runs Helios's OpenMP regions
+_USE_HELIOS = """
+import os
+from pyhelios import Context, PlantArchitecture
+from pyhelios.plugins.loader import _loaded_openmp_runtimes
+from pyhelios.types import vec3
+with Context() as context:
+    context.seedRandomGenerator(4)
+    plants = PlantArchitecture(context)
+    plants.loadPlantModelFromLibrary("tomato")
+    plants.buildPlantInstanceFromLibrary(vec3(0, 0, 0), 20)
+"""
 
 
 @pytest.mark.native_only
 @pytest.mark.macos_only
-@pytest.mark.skipif(platform.system() != 'Darwin', reason="macOS dyld install-name test")
-class TestImportWithForeignRuntimeLoaded:
-    """End to end: a second libomp loaded before import must fail the import, not abort later."""
+@pytest.mark.skipif(platform.system() != 'Darwin', reason="two OpenMP runtimes only clash on macOS")
+class TestSharesOneRuntime:
+    """End to end: Helios and another package's libomp, in both import orders, with one runtime in the process."""
 
-    def test_import_raises_instead_of_aborting(self, tmp_path):
-        ours = _native_library_libomp()
-        if ours is None:
-            pytest.skip("libhelios.dylib is not linked against a libomp (OpenMP disabled build)")
+    @pytest.fixture
+    def recorded(self):
+        recorded = _recorded_libomp()
+        if recorded is None:
+            pytest.skip("no source build of libhelios.dylib with OpenMP")
+        return recorded
 
-        # A distinct copy of libomp. dyld treats images with the same install name as one
-        # library, so the copy needs its own install name (and a fresh ad-hoc signature).
+    @staticmethod
+    def _run(script, pythonpath=()):
+        env = {k: v for k, v in os.environ.items() if k not in ('PYHELIOS_DEV_MODE', 'PYHELIOS_MOCK_MODE', 'KMP_DUPLICATE_LIB_OK')}
+        env['PYTHONPATH'] = os.pathsep.join([str(p) for p in pythonpath] + [str(REPO_ROOT)])
+        result = subprocess.run([sys.executable, '-c', script], env=env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=300)
+        assert result.returncode == 0, f"exit code {result.returncode}\nstdout:\n{result.stdout[-2000:]}\nstderr:\n{result.stderr[-4000:]}"
+        return result.stdout
+
+    def test_library_links_no_particular_runtime(self, recorded):
+        library = REPO_ROOT / 'pyhelios_build' / 'build' / 'lib' / 'libhelios.dylib'
+        linked = subprocess.run(['otool', '-L', str(library)], capture_output=True, text=True, check=True).stdout
+        assert 'omp.dylib' not in linked and 'libiomp5' not in linked
+
+    def test_library_loads_with_an_older_runtime(self, recorded):
+        """scikit-learn's libomp has no __kmpc_dispatch_deinit, which newer compilers call: Helios must bring its own."""
+        library = REPO_ROOT / 'pyhelios_build' / 'build' / 'lib' / 'libhelios.dylib'
+        undefined = subprocess.run(['nm', '-u', str(library)], capture_output=True, text=True, check=True).stdout.split()
+        assert any(symbol.startswith('___kmpc_') for symbol in undefined), "expected an OpenMP build"
+        assert '___kmpc_dispatch_deinit' not in undefined
+
+    def test_runtime_loaded_before_pyhelios(self, recorded, tmp_path):
         foreign = tmp_path / 'foreign' / 'libomp.dylib'
-        foreign.parent.mkdir()
-        shutil.copy2(ours, foreign)
-        subprocess.run(['install_name_tool', '-id', str(foreign), str(foreign)],
-                       check=True, capture_output=True)
-        subprocess.run(['codesign', '-f', '-s', '-', str(foreign)], check=True, capture_output=True)
+        _copy_libomp(recorded, foreign)
+        self._run(f"import ctypes\nforeign = ctypes.CDLL({str(foreign)!r})\nforeign.omp_get_max_threads()\n" + _USE_HELIOS + textwrap.dedent(f"""
+            assert _loaded_openmp_runtimes() == [os.path.realpath({str(foreign)!r})], _loaded_openmp_runtimes()
+            foreign.omp_get_max_threads()
+        """))
 
-        script = textwrap.dedent(f"""
-            import ctypes, sys
-            foreign = ctypes.CDLL({str(foreign)!r})
-            foreign.omp_get_max_threads()          # initialize the foreign runtime
-            try:
-                import pyhelios.plugins
-            except Exception as e:
-                print(type(e).__name__)
-                print(e)
-                sys.exit(3)
-            # Without the guard, using our runtime now aborts the process (OMP: Error #15).
-            ours = ctypes.CDLL({ours!r})
-            ours.omp_get_max_threads()
-            sys.exit(0)
-        """)
-        env = {k: v for k, v in os.environ.items()
-               if k not in ('PYHELIOS_DEV_MODE', 'PYHELIOS_MOCK_MODE', 'KMP_DUPLICATE_LIB_OK')}
-        result = subprocess.run([sys.executable, '-c', script], env=env, cwd=str(REPO_ROOT),
-                                capture_output=True, text=True, timeout=300)
-
-        assert result.returncode == 3, (
-            f"expected the import to raise; exit code {result.returncode}\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
-        assert 'LibraryLoadError' in result.stdout
-        assert os.path.realpath(foreign) in result.stdout
-        assert os.path.realpath(ours) in result.stdout
+    def test_torch_imported_after_pyhelios(self, recorded, tmp_path):
+        """A stand-in for PyTorch: a package that loads its own libomp when it is imported."""
+        torch_libomp = tmp_path / 'site' / 'torch' / 'lib' / 'libomp.dylib'
+        _copy_libomp(recorded, torch_libomp)
+        (tmp_path / 'site' / 'torch' / '__init__.py').write_text(
+            "import ctypes, os\n_omp = ctypes.CDLL(os.path.join(os.path.dirname(__file__), 'lib', 'libomp.dylib'))\n_omp.omp_get_max_threads()\n")
+        self._run(_USE_HELIOS + textwrap.dedent(f"""
+            import sys
+            assert 'torch' not in sys.modules, "pyhelios must not import torch"
+            import torch
+            assert _loaded_openmp_runtimes() == [os.path.realpath({str(torch_libomp)!r})], _loaded_openmp_runtimes()
+        """), pythonpath=[tmp_path / 'site'])
 
 
 @pytest.mark.cross_platform
@@ -274,6 +364,11 @@ class TestBuildUsesEnvironmentLibomp:
     def test_user_openmp_args_take_precedence(self, build_helios, tmp_path, user_arg):
         prefix = self._make_prefix(tmp_path / 'env')
         assert build_helios.environment_openmp_cmake_args('Darwin', [str(prefix)], [user_arg]) == []
+
+    def test_runtime_sharing_option_is_not_a_choice_of_runtime(self, build_helios, tmp_path):
+        prefix = self._make_prefix(tmp_path / 'env')
+        args = build_helios.environment_openmp_cmake_args('Darwin', [str(prefix)], ['-DPYHELIOS_SHARE_OPENMP_RUNTIME=OFF'])
+        assert f"-DOpenMP_omp_LIBRARY={prefix / 'lib' / 'libomp.dylib'}" in args
 
     def test_not_applied_off_macos(self, build_helios, tmp_path):
         prefix = self._make_prefix(tmp_path / 'env')

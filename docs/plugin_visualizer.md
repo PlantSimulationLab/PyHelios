@@ -458,7 +458,7 @@ Rendered pixels can be read into Python rather than written to file with \ref py
 pixels, width, height = vis.getWindowPixelsRGB()
 ```
 
-Data is stored as r-g-b per column per row, so `pixels[0:3]` is the RGB value of row 0 column 0 and `len(pixels) == 3 * width * height`.
+Data is stored as r-g-b per column per row, with row 0 at the top of the image, so `pixels[0:3]` is the RGB value of the top-left pixel and `len(pixels) == 3 * width * height`. This is the orientation of an image saved by `printWindow()` and of `getPixelUUIDs()` and `getDepthImage()`, so the same index is the same pixel in all of them. Before helios-core 1.3.101 the rows were returned bottom-up; code that flipped them to compensate must stop doing so.
 
 `getWindowPixelsRGB()` reads back the frame last rendered and renders nothing itself, so call \ref pyhelios.Visualizer.Visualizer::plotUpdate "plotUpdate()" (or `plotOnce()`) first. As of helios-core 1.3.97 it raises a `VisualizerError` if no frame has been rendered, or if anything the Visualizer draws (its geometry, camera, colours, lighting, background, colorbar and so on) has changed since the last render; earlier versions silently returned an empty or out-of-date image. A change to the Context reaches the Visualizer only when it renders, so the pixels show the Context as it was then. The frame left by `printWindow()` can also be read back.
 
@@ -470,6 +470,22 @@ pixels, width, height = vis.getWindowPixelsRGB()
 ```
 
 A pre-allocated list may be passed instead, in which case it is filled in place. It must hold exactly `3 * width * height` elements, where the dimensions come from \ref pyhelios.Visualizer.Visualizer::getFramebufferSize "getFramebufferSize()" — **not** \ref pyhelios.Visualizer.Visualizer::getWindowSize "getWindowSize()" and not the dimensions passed to the `Visualizer` constructor. On a high-DPI (Retina) display the framebuffer is larger than the window, typically by a factor of two per axis, so a buffer sized from the window dimensions is four times too small. PyHelios rejects a wrongly-sized buffer with a `ValueError`; the no-argument form avoids the question entirely and is preferred.
+
+#### Rendering Several Visualizers {#PrepareContextGeometry}
+
+Much of the time in `plotUpdate()` can go to bringing changed Context geometry into the Visualizer rather than to drawing. \ref pyhelios.Visualizer.Visualizer::prepareContextGeometry "prepareContextGeometry()" (helios-core 1.3.101+) does that part alone; it needs no OpenGL, and the next `plotUpdate()` skips the work unless the Context geometry has changed in the meantime. When several visualizers are rendered one after another, each with its own Context, their geometry can be prepared on other threads (ctypes releases the GIL during the call), while every `plotUpdate()` stays on the thread that created the visualizers. Nothing else may be done with a visualizer or its Context during the call, and a change to material data or to data coloring made after it may not appear until the `plotUpdate()` after next, so call it just before `plotUpdate()`.
+
+Each visualizer has its own OpenGL context. Drawing, reading images and destruction make it current themselves; \ref pyhelios.Visualizer.Visualizer::makeContextCurrent "makeContextCurrent()" is needed only before another call that touches the GPU, such as one that adds a texture, when another visualizer has been used since this one.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+with ThreadPoolExecutor() as pool:
+    list(pool.map(lambda v: v.prepareContextGeometry(), visualizers))  # one Context per visualizer
+for v in visualizers:
+    v.plotUpdate()
+images = [v.getWindowPixelsRGB() for v in visualizers]
+```
 
 ### Colors and Shading {#ColorShade}
 
@@ -671,6 +687,50 @@ with Context() as context:
         vis.plotInteractive()
 ```
 
+\ref pyhelios.Visualizer.Visualizer::getLightDirection "getLightDirection()" (helios-core 1.3.101+) returns the light direction as a unit vector. The color of the directional light is set with \ref pyhelios.Visualizer.Visualizer::setLightColor "setLightColor(color)" and read with \ref pyhelios.Visualizer.Visualizer::getLightColor "getLightColor()"; the default is a warm white, `RGBcolor(1.0, 0.9, 0.8)`. The color tints only the light arriving directly from the directional light (the diffuse and specular shading), not the ambient light, whose colors are set with `setAmbientColors()`. Setting it to black turns the directional light off, which with the light sources below gives a scene lit only by lamps.
+
+\ref pyhelios.Visualizer.Visualizer::setLightIntensityFactor "setLightIntensityFactor()" scales the directional and ambient light, not the light sources; \ref pyhelios.Visualizer.Visualizer::setExposure "setExposure()" brightens or darkens the whole image.
+
+### Light Sources {#LightSources}
+
+As of helios-core 1.3.101, light sources of a finite size can be placed in the scene besides the directional light, for a lamp in a growth chamber or a greenhouse, say. There are three shapes, which follow the conventions of the sphere, rectangle and disk sources of the radiation model, so a source is described to both in the same way:
+
+| Shape | Method | Emission |
+|-------|--------|----------|
+| Sphere | \ref pyhelios.Visualizer.Visualizer::addSphereLightSource "addSphereLightSource(position, radius)" | Uniformly from its surface, in all directions |
+| Rectangle | \ref pyhelios.Visualizer.Visualizer::addRectangleLightSource "addRectangleLightSource(position, size, rotation)" | From one face only, most strongly along its normal |
+| Disk | \ref pyhelios.Visualizer.Visualizer::addDiskLightSource "addDiskLightSource(position, radius, rotation)" | From one face only, most strongly along its normal |
+
+**A rectangle or disk emits upward (toward +z) until it is rotated**, and nothing is lit from behind its emitting face. Its `rotation` is a `vec3` of three angles in **radians**, applied about the x-, then y-, then z-axis (not a `SphericalCoord`), so `rotation=vec3(math.pi, 0, 0)` turns a panel to emit downward. A panel hung above a canopy without this rotation lights nothing below it.
+
+Each method returns an identifier that stays valid for as long as its source exists: deleting one source does not change the identifiers of the others (unlike the source identifiers of the radiation model). At most 25 light sources can exist at a time. Light sources illuminate the scene but are not themselves drawn, and they have an effect only with the `"phong"` or `"phong_shadowed"` lighting model.
+
+```python
+import math
+from pyhelios import Visualizer
+from pyhelios.types import vec2, vec3, RGBcolor
+
+vis.buildContextGeometry(context)
+vis.setLightingModel("phong")
+
+# A 1 m x 0.5 m panel 2 m above the origin, turned to face down
+panel = vis.addRectangleLightSource(vec3(0, 0, 2), vec2(1, 0.5), vec3(math.pi, 0, 0))
+vis.setLightSourceColor(panel, RGBcolor(1.0, 0.85, 0.7))
+vis.setLightSourceIntensity(panel, 10.0)
+
+# Light the scene with the panel and the ambient light only
+vis.setLightColor(RGBcolor(0, 0, 0))
+
+# Later: move the panel up
+vis.setLightSourcePosition(panel, vec3(0, 0, 2.5))
+```
+
+The properties of a source are set and read with `setLightSourcePosition()`, `setLightSourceRotation()` (rectangle and disk; a sphere has no orientation and raises an error), `setLightSourceRadius()` (sphere and disk), `setLightSourceSize()` (rectangle), `setLightSourceColor()` and `setLightSourceIntensity()`, and the matching `get` methods. \ref pyhelios.Visualizer.Visualizer::getLightSourceType "getLightSourceType()" returns a `LightSourceType` (`SPHERE`, `RECTANGLE` or `DISK`, also available as `Visualizer.LIGHT_SOURCE_SPHERE` and so on). `deleteLightSource()` removes a source, `doesLightSourceExist()` checks for one, and `getAllLightSourceIDs()` lists those that exist. `disableLightSource()` turns a source off without deleting it and `enableLightSource()` turns it on again, keeping everything set for it; while off it gives no light and costs nothing to draw, but still counts as one of the 25. `clearGeometry()` leaves light sources in place.
+
+**Intensity is the brightness of the source's surface, not of the light it casts.** A surface whose whole view is filled by a source of intensity 1 is lit as it is by the directional light shining straight onto it; a source that fills a fraction of that view lights the surface by that fraction. A small source that is to light a scene from a distance therefore needs a large intensity: a sphere of radius R at a distance d lights a surface facing it as the directional light does when its intensity is (d/R)². With the default intensity of 1, a 5 cm lamp 1 m away is about 400 times dimmer than the directional light. The light a surface receives falls off with the square of its distance from a small source and with its angle to the source, and grows with the size of the source.
+
+With `"phong_shadowed"` the light sources cast shadows, from a shadow map of the scene as seen from the center of each source that is redrawn only when the geometry or the source changes. The shadow of a large source has a soft edge that widens with the distance between the shadowing object and the surface. \ref pyhelios.Visualizer.Visualizer::setLightSourceShadowResolution "setLightSourceShadowResolution()" sets the resolution of the maps (1024 by default, 24 MB for each source that casts shadows), and `disableLightSourceShadows()` / `enableLightSourceShadows()` / `isLightSourceShadowEnabled()` control whether a source casts shadows. A surface is lit on the side its normal points to, so a single-sided leaf lit from behind shows only the ambient light. Light sources do not light path-traced renders (\ref PathTraced).
+
 ### Rendering Pipeline {#RenderPipeline}
 
 Rendering uses a physically-based linear-light pipeline by default. Albedo is decoded from sRGB to linear light before shading, and the shaded radiance is tone-mapped through an ACES filmic curve and re-encoded to sRGB. Compared with shading directly on non-linear sRGB values, mid-tones are brighter, shadow terminators are smoother, and bright surfaces roll off rather than clipping flat against the 8-bit framebuffer.
@@ -722,6 +782,8 @@ Patches, triangles and voxels added directly to the Context carry the face norma
 
 Flat shading is sometimes preferable for alpha-masked cutout geometry such as leaf textures, where interpolated normals can look worse than a single flat normal per face.
 
+The setting applies to the OpenGL view and to path-traced renders (\ref PathTraced), which smooth the same geometry; in path-traced renders smooth shading removes the pattern of triangles from the highlights of leaves.
+
 ### Normal and Bump Maps {#NormalMapShading}
 
 As of helios-core 1.3.97, a primitive whose Context material has a normal map or a bump map is lit with the shading normal the map gives at each pixel, so relief such as bark furrows or leaf veins catches the light without any change to the geometry. The map is sampled with the primitive's texture (u,v) coordinates (an untextured patch maps the whole image) in the tangent space of OpenGL, glTF and Blender (+x along increasing u, +y along increasing v), and tilts the geometric normal, or with \ref SmoothShading "smooth shading" the interpolated one. This is the same convention the radiation model uses, so a surface's relief falls on the same side in both.
@@ -746,6 +808,12 @@ In helios-core 1.3.97, switching normal maps on or off does not mark the last re
 Each distinct map (file, strength and green-channel flip) is stored once on the GPU, whatever the number of primitives using it, as two bytes per texel plus mipmaps. All maps share one texture array whose layers have the size of the largest map (at most 2048x2048), so a smaller map is resampled to that size: a 1024x1024 map costs about 2.8 MB and a 2048x2048 map about 11 MB. If many maps would take more than 256 MiB at that size, the layers are reduced together until they fit. Maps add nothing to the memory per primitive. The visualizer warns when primitives with a map have collinear (u,v) coordinates, which leave the map without an orientation (it is not applied to them).
 
 A textured patch without (u,v) coordinates, such as an untextured patch later given a textured material, maps its whole image, as it does in the Context (helios-core 1.3.97; earlier versions drew it in its material color).
+
+### Depth Pre-pass {#DepthPrepass}
+
+With the `"phong"` or `"phong_shadowed"` lighting model, every fragment of every surface is lit, and with shadows or light sources that is most of the cost of a frame. Where surfaces overlap on screen, as the leaves of a canopy do, most of those fragments are hidden by nearer ones. By default (helios-core 1.3.101+) the Visualizer first draws the scene once without lighting to record the nearest opaque surface at each pixel, so that hidden fragments are rejected before they are lit: a scene of many overlapping surfaces draws several times faster, and a scene with none slightly slower. \ref pyhelios.Visualizer.Visualizer::disableDepthPrepass "disableDepthPrepass()" draws each frame in a single pass, \ref pyhelios.Visualizer.Visualizer::enableDepthPrepass "enableDepthPrepass()" restores the default, and \ref pyhelios.Visualizer.Visualizer::isDepthPrepassEnabled "isDepthPrepassEnabled()" reports the state.
+
+The image is the same either way, with one exception: a partly transparent fragment (the soft edge of a texture's mask, or a translucent triangle) drawn before a surface behind it shows the background where it could otherwise show a farther surface.
 
 ### View Options {#Options}
 
@@ -900,7 +968,111 @@ full, W, H = vis.getPixelUUIDs()
 assert (full.reshape(H, W)[250:346, 400:528] == pixels.reshape(h, w)).all()
 ```
 
-\ref pyhelios.Visualizer.Visualizer::getDepthMap "getDepthMap()" is different: it returns the normalized depth buffer shown by `plotDepthMap()`, scaled 0-255 with 255 nearest and row 0 at the bottom. It is not a distance.
+\ref pyhelios.Visualizer.Visualizer::getDepthMap "getDepthMap()" is different: it returns the normalized depth buffer shown by `plotDepthMap()`, scaled 0-255 with 255 nearest and row 0 at the top (at the bottom before helios-core v1.3.101). It is not a distance.
+
+## Path-Traced Rendering {#PathTraced}
+
+The OpenGL view is made for interactive viewing. For a still image with realistic lighting -- soft sun shadows, light from the whole sky, light passing through leaves and light reflected between surfaces -- the Visualizer can also render its current view by path tracing with \ref pyhelios.Visualizer.Visualizer::renderPathTraced "renderPathTraced(output_file, settings)" (helios-core 1.3.101+). The render uses the same camera, the same Context primitives and the same colors and textures (including colormap colors) as the OpenGL view, and needs no set-up beyond choosing the light; `buildContextGeometry()` is required but `plotUpdate()` is not. Colors are used as RGB reflectances rather than spectra, so pixel values are not radiometric measurements: for multispectral, thermal or physically coupled images use the radiation plug-in's camera.
+
+```python
+from pyhelios import Visualizer, PathTraceSettings
+from pyhelios.types import vec3
+
+with Visualizer(1200, 675, headless=True) as vis:
+    vis.buildContextGeometry(context)
+    vis.setCameraPosition(vec3(2.0, -2.4, 1.3), vec3(0, 0, 0.15))
+    vis.setLightDirection(vec3(-0.37, -0.53, 0.77))  # toward the sun
+
+    vis.setPathTraceSkyNishita()                     # a physical sky, with its sun in the light direction
+
+    settings = PathTraceSettings(samples_per_pixel=64, exposure_stops=-5.0)  # a sunlit white surface is near 50
+    vis.renderPathTraced("canopy.png", settings)    # or "canopy.exr" for linear radiance
+    print(vis.getLastPathTraceDevice())              # "cpu", "vulkan" or "vulkan (hardware ray tracing)"
+```
+
+`output_file` is resolved against the current working directory, as for `printWindow()`. `settings=None` uses `PathTraceSettings()`. The image has the resolution of the framebuffer.
+
+### Lighting {#PathTraceLighting}
+
+The scene is lit by a sky of the same radiance in every direction, \ref pyhelios.Visualizer.Visualizer::setPathTraceSkyUniform "setPathTraceSkyUniform(color, strength=1.0)" (white with strength 1 by default), and optionally by the sun, \ref pyhelios.Visualizer.Visualizer::setPathTraceSun "setPathTraceSun(color, irradiance, angular_diameter_degrees=0.545)", a disc in the direction set by `setLightDirection()`. Sky strength is a radiance (W m⁻² sr⁻¹) and sun strength an irradiance on a surface facing the sun (W m⁻²); the angular diameter is in **degrees**. A sky of strength 30 with a sun of 800 W m⁻² gives a sunlit scene for an exposure of about -6 stops. \ref pyhelios.Visualizer.Visualizer::disablePathTraceSun "disablePathTraceSun()" removes the sun (the default).
+
+\ref pyhelios.Visualizer.Visualizer::setPathTraceSkyNishita "setPathTraceSkyNishita(sky=None)" replaces the uniform sky with a physical sky computed for the sun in the light direction (after Nishita et al., 1993): blue overhead, whiter toward the horizon, bright around the sun, with a sun that dims and reddens as it sets. Its settings are a `PathTraceNishitaSky`, whose fields have the meanings of Blender's Nishita sky texture; `None` is a clear day at sea level.
+
+| `PathTraceNishitaSky` field | Default | Meaning |
+|-----------------------------|---------|---------|
+| `strength` | 1.0 | Multiplier of the whole sky, sun included |
+| `sun_intensity` | 1.0 | Multiplier of the sun disc only (0.8 matches Blender's sun) |
+| `sun_disc` | True | Whether the sky includes the sun disc |
+| `sun_angular_diameter_degrees` | 0.545 | Angular diameter of the sun disc in degrees, strictly between 0 and 180 |
+| `altitude` | 0.0 | Height of the observer above sea level in meters, below 60 km |
+| `air_density` | 1.0 | Multiplier of the density of air molecules |
+| `dust_density` | 1.0 | Multiplier of the density of aerosols; larger is hazier |
+| `ozone_density` | 1.0 | Multiplier of the density of ozone |
+| `ground_color` | RGBcolor(0.55, 0.45, 0.35) | Albedo of the ground below the horizon, which lights surfaces from below |
+| `fade_ground_in_view` | True | Whether the camera sees the horizon's color fade to black below the horizon (as in Blender) rather than the ground |
+
+The physical sky includes its own sun, so rendering with it and a sun from `setPathTraceSun()` raises an error; call `disablePathTraceSun()` first. Its radiance is on the scale of Blender's Nishita sky, so an exposure of about -5 stops suits a sunlit scene.
+
+```python
+from pyhelios import PathTraceNishitaSky
+
+vis.setLightDirection(vec3(0.4, -0.3, 0.3))                      # the sun about 31 degrees above the horizon
+vis.setPathTraceSkyNishita(PathTraceNishitaSky(dust_density=2.0))  # a little hazier than a clear day
+vis.renderPathTraced("canopy_sky.png", PathTraceSettings(exposure_stops=-5.0))
+```
+
+The Visualizer's light sources (\ref LightSources) and its OpenGL lighting settings (`setLightColor()`, `setLightIntensityFactor()`, `setExposure()`, ambient colors) do not affect path-traced renders.
+
+### Materials {#PathTraceMaterials}
+
+Every surface is a thin sheet, the same on both faces, with its color as albedo: a glossy dielectric coat over a diffuse layer that reflects and, optionally, transmits light to the other side, as a leaf does. The coat and transmission are set per material with Context material data, `context.setMaterialData(material_label, label, value)`; every label is optional:
+
+| Label | Type | Default | Meaning |
+|-------|------|---------|---------|
+| `render_roughness` | float, 0 to 1 | 0.5 | Roughness of the coat, from mirror-like (0) to fully rough (1); values below 0.03 act as 0.03 |
+| `render_specular` | float, 0 to 1 | 0.5 | Strength of the coat (reflectance at normal incidence 0.08 times this); 0 leaves a matte surface |
+| `render_transmission` | float, 0 to 1 | 0 | Fraction of the light reaching the diffuse layer that is transmitted to the other side |
+| `render_transmission_color` | vec3, sRGB-encoded, each 0 to 1 | the surface's color | Color of transmitted light |
+
+**Pass the float labels as Python floats** (`0.0`, not `0`): `setMaterialData()` stores a Python `int` as integer data, and a label of the wrong type or out of range stops the render with an error naming the material. Transmission on a voxel is also an error. `context.getPrimitiveMaterialLabel(uuid)` gives the material of a primitive; data set on one of the automatic materials applies to every primitive of the same appearance. Leaves built by the plant architecture plug-in come with `render_transmission` 0.4 and `render_roughness` 0.4 on their leaf materials.
+
+```python
+leaf_material = context.getPrimitiveMaterialLabel(leaf_uuid)
+context.setMaterialData(leaf_material, "render_transmission", 0.4)  # float, not int
+context.setMaterialData(leaf_material, "render_roughness", 0.35)
+context.setMaterialData(leaf_material, "render_transmission_color", vec3(0.6, 0.8, 0.3))
+```
+
+Normal and bump maps tilt the shading as in the OpenGL view (`disableNormalMaps()` turns them off), and curved objects are shaded smoothly unless `disableSmoothShading()` is called (\ref SmoothShading).
+
+### Settings and Images {#PathTraceOptions}
+
+`PathTraceSettings` holds the options of a render; its defaults are those of the C++ `Visualizer::PathTraceSettings`.
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `samples_per_pixel` | 64 | Light paths per pixel; noise falls as one over the square root. 16-32 with the denoiser suit previews, 256 or more final images of canopies |
+| `max_bounces` | 8 | Reflections or transmissions after the first surface; 0 gives direct lighting only |
+| `exposure_stops` | 0.0 | Exposure in stops before the view transform of a PNG or JPEG (not applied to EXR) |
+| `seed` | 0 | Seed of the random numbers; the same inputs give the same image on the same device |
+| `device` | `PathTraceDevice.AUTO` | `AUTO` (a usable Vulkan GPU, otherwise the CPU), `CPU`, or `VULKAN` (raises if no usable GPU) |
+| `hardware_ray_tracing` | True | Whether a GPU with ray-tracing hardware uses it |
+| `view_transform` | `PathTraceViewTransform.AGX` | `AGX` (highlights roll off, like Blender's default) or `STANDARD` (clip and sRGB-encode; use it when colors carry meaning, as with a colormap) |
+| `pixel_filter` | `PathTracePixelFilter.BLACKMAN_HARRIS` | `BLACKMAN_HARRIS` (as Cycles) or `BOX` |
+| `filter_width` | 1.5 | Half-width in pixels of the Blackman-Harris filter; must be positive |
+| `aperture_diameter` | 0.0 | Lens aperture in scene units; 0 is a pinhole with everything in focus |
+| `focus_distance` | 0.0 | Distance to the plane in focus in scene units; 0 focuses on the camera's look-at point |
+| `write_aovs` | False | EXR only: also write albedo, normal, depth (`Z`) and UUID+1 (`primitive`) channels |
+| `denoise` | True | Pass the image through the Visualizer's denoiser |
+| `draw_overlays` | True | Draw the colorbar, text and watermark over a PNG or JPEG |
+
+The image format follows the extension of `output_file`: `.png` and `.jpg`/`.jpeg` hold the radiance times 2^`exposure_stops` passed through the view transform, with the Visualizer's overlays; `.exr` holds the linear radiance (with `write_aovs`, also the extra channels). Any other extension, or `write_aovs` with a PNG or JPEG, raises `VisualizerError`. The OpenGL exposure set by `setExposure()` does not apply. A path-traced image can be annotated with `writeImageBoundingBoxes()` and the other annotation methods, called on the same Visualizer after the render, since it renders through the Visualizer's camera onto the pixels of its window.
+
+Only Context primitives are traced: geometry added directly to the Visualizer (coordinate axes, grid wireframes) does not appear, and a warning reports how many elements were skipped. A path-traced image does not match the OpenGL view pixel for pixel, even under flat lighting.
+
+### Devices {#PathTracePerformance}
+
+The path tracer renders on a GPU through Vulkan compute, or on the CPU on all cores. With `device=PathTraceDevice.AUTO` it renders on a usable GPU and otherwise on the CPU; `getLastPathTraceDevice()` reports what the last render used (`"cpu"`, `"vulkan"`, or `"vulkan (hardware ray tracing)"`, and `""` before the first render). The GPU needs a Vulkan driver and loader, which are opened when the first render runs: on Windows both come with the GPU driver; on Linux install the loader package (`libvulkan1` on Debian and Ubuntu); on macOS install them with `brew install vulkan-loader molten-vk`. Without them, renders run on the CPU. Successive renders from one Visualizer reuse the scene's acceleration structure until the geometry, light direction or sky settings change, so rendering several views or sample counts of one scene pays the set-up time once.
 
 ## Acknowledgements {#VisAcklowledgements}
 

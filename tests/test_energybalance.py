@@ -5,6 +5,7 @@ This module tests the EnergyBalanceModel class and energy balance simulation cap
 Tests are designed to work in both native and mock modes.
 """
 
+import math
 import pytest
 import sys
 import os
@@ -646,7 +647,7 @@ class TestEnergyBalanceEdgeCases:
     def test_very_small_timesteps(self):
         """Test energy balance with very small timesteps"""
         with Context() as context:
-            context.addPatch(center=vec3(0, 0, 1), size=vec2(1, 1))
+            uuid = context.addPatch(center=vec3(0, 0, 1), size=vec2(1, 1))
             
             # Set up radiation data required for energy balance
             setup_radiation_for_energy_balance(context, "SW")
@@ -662,11 +663,12 @@ class TestEnergyBalanceEdgeCases:
                 # air energy balance non-finite (an error since helios-core 1.3.98), so give one.
                 energy_balance.enableAirEnergyBalance(canopy_height_m=1.0, reference_height_m=2.0)
                 energy_balance.evaluateAirEnergyBalance(dt_sec=0.5, time_advance_sec=1.0)
+                assert math.isfinite(context.getPrimitiveData(uuid, "air_temperature"))
     
     def test_large_timesteps(self):
         """Test energy balance with large timesteps"""
         with Context() as context:
-            context.addPatch(center=vec3(0, 0, 1), size=vec2(1, 1))
+            uuid = context.addPatch(center=vec3(0, 0, 1), size=vec2(1, 1))
             
             # Set up radiation data required for energy balance
             setup_radiation_for_energy_balance(context, "SW")
@@ -682,6 +684,7 @@ class TestEnergyBalanceEdgeCases:
                 # air energy balance non-finite (an error since helios-core 1.3.98), so give one.
                 energy_balance.enableAirEnergyBalance(canopy_height_m=1.0, reference_height_m=2.0)
                 energy_balance.evaluateAirEnergyBalance(dt_sec=300.0, time_advance_sec=7200.0)  # 5min steps, 2 hour total
+                assert math.isfinite(context.getPrimitiveData(uuid, "air_temperature"))
 
 @pytest.mark.cross_platform
 class TestCanopyAirspaceValidation:

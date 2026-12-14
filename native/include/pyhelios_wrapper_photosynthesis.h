@@ -409,6 +409,30 @@ PYHELIOS_API void printPhotosynthesisDefaultValueReport(PhotosynthesisModel* pho
  */
 PYHELIOS_API void printPhotosynthesisDefaultValueReportForUUIDs(PhotosynthesisModel* photosynthesis_model, const unsigned int* uuids, unsigned int uuid_count);
 
+//=============================================================================
+// Leaf nitrogen scaling of photosynthetic capacities (helios-core v1.3.101+)
+//=============================================================================
+
+/**
+ * @brief Scale the Farquhar or C4 capacities of primitives by their leaf nitrogen (PhotosynthesisModel::enableLeafNitrogenScaling)
+ * @param photosynthesis_model Pointer to the PhotosynthesisModel
+ * @param N_reference_gN_m2 Nitrogen per leaf area (g N/m^2) of the leaves the base coefficients describe; must be greater than N_structural_gN_m2
+ * @param N_structural_gN_m2 Nitrogen per leaf area (g N/m^2) held outside the photosynthetic machinery; finite and non-negative
+ * @param Jmax_exponent Exponent applied to the scaling factor for Jmax; finite and positive (native default 1)
+ * @param uuids Array of primitive UUIDs
+ * @param uuid_count Number of UUIDs
+ */
+PYHELIOS_API void enablePhotosynthesisLeafNitrogenScaling(PhotosynthesisModel* photosynthesis_model, float N_reference_gN_m2, float N_structural_gN_m2, float Jmax_exponent,
+                                                          const unsigned int* uuids, unsigned int uuid_count);
+
+/**
+ * @brief Stop scaling the capacities of primitives by their leaf nitrogen (PhotosynthesisModel::disableLeafNitrogenScaling)
+ * @param photosynthesis_model Pointer to the PhotosynthesisModel
+ * @param uuids Array of primitive UUIDs; primitives without scaling are ignored
+ * @param uuid_count Number of UUIDs
+ */
+PYHELIOS_API void disablePhotosynthesisLeafNitrogenScaling(PhotosynthesisModel* photosynthesis_model, const unsigned int* uuids, unsigned int uuid_count);
+
 #ifdef __cplusplus
 }
 #endif

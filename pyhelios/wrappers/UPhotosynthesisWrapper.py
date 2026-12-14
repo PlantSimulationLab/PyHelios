@@ -942,6 +942,67 @@ def setCm(photosynthesis_model: ctypes.POINTER(UPhotosynthesisModel),
     )
 
 
+
+# Leaf nitrogen scaling (helios-core v1.3.101+), probed separately so an older library
+# keeps every other photosynthesis binding.
+_LEAF_NITROGEN_SCALING_AVAILABLE = False
+try:
+    helios_lib.enablePhotosynthesisLeafNitrogenScaling.argtypes = [
+        ctypes.POINTER(UPhotosynthesisModel),
+        ctypes.c_float,
+        ctypes.c_float,
+        ctypes.c_float,
+        ctypes.POINTER(ctypes.c_uint),
+        ctypes.c_uint,
+    ]
+    helios_lib.enablePhotosynthesisLeafNitrogenScaling.restype = None
+    helios_lib.enablePhotosynthesisLeafNitrogenScaling.errcheck = _check_error
+
+    helios_lib.disablePhotosynthesisLeafNitrogenScaling.argtypes = [
+        ctypes.POINTER(UPhotosynthesisModel),
+        ctypes.POINTER(ctypes.c_uint),
+        ctypes.c_uint,
+    ]
+    helios_lib.disablePhotosynthesisLeafNitrogenScaling.restype = None
+    helios_lib.disablePhotosynthesisLeafNitrogenScaling.errcheck = _check_error
+
+    _LEAF_NITROGEN_SCALING_AVAILABLE = True
+except AttributeError:
+    _LEAF_NITROGEN_SCALING_AVAILABLE = False
+
+
+def _require_leaf_nitrogen_scaling():
+    if not _PHOTOSYNTHESIS_FUNCTIONS_AVAILABLE:
+        raise NotImplementedError("PhotosynthesisModel functions not available. Rebuild with photosynthesis enabled.")
+    if not _LEAF_NITROGEN_SCALING_AVAILABLE:
+        raise NotImplementedError(
+            "Leaf nitrogen scaling of photosynthesis requires helios-core v1.3.101 or newer. "
+            "Please rebuild PyHelios with `build_scripts/build_helios --clean`."
+        )
+
+
+def enableLeafNitrogenScaling(photosynthesis_model: ctypes.POINTER(UPhotosynthesisModel),
+                              N_reference_gN_m2: float, N_structural_gN_m2: float, Jmax_exponent: float,
+                              uuids: List[int]) -> None:
+    """Scale the Farquhar or C4 capacities of primitives by their leaf nitrogen per area."""
+    _require_leaf_nitrogen_scaling()
+    if not photosynthesis_model:
+        raise ValueError("PhotosynthesisModel instance is None.")
+    uuid_array = (ctypes.c_uint * max(len(uuids), 1))(*uuids)
+    helios_lib.enablePhotosynthesisLeafNitrogenScaling(
+        photosynthesis_model, ctypes.c_float(N_reference_gN_m2), ctypes.c_float(N_structural_gN_m2),
+        ctypes.c_float(Jmax_exponent), uuid_array, len(uuids),
+    )
+
+
+def disableLeafNitrogenScaling(photosynthesis_model: ctypes.POINTER(UPhotosynthesisModel), uuids: List[int]) -> None:
+    """Stop scaling the capacities of primitives by their leaf nitrogen."""
+    _require_leaf_nitrogen_scaling()
+    if not photosynthesis_model:
+        raise ValueError("PhotosynthesisModel instance is None.")
+    uuid_array = (ctypes.c_uint * max(len(uuids), 1))(*uuids)
+    helios_lib.disablePhotosynthesisLeafNitrogenScaling(photosynthesis_model, uuid_array, len(uuids))
+
 # Mock mode functions for development
 if not _PHOTOSYNTHESIS_FUNCTIONS_AVAILABLE:
     def mock_createPhotosynthesisModel(*args, **kwargs):

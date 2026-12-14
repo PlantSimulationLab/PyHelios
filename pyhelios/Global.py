@@ -371,6 +371,53 @@ class Global:
         global_wrapper.writePNGSingleChannel(os.fspath(filename), int(width), int(height), arr, int(bit_depth))
 
     # =========================================================================
+    # EXR images (helios-core v1.3.101+)
+    # =========================================================================
+
+    @staticmethod
+    def readEXR(filename: str):
+        """Read the channels of a single-part, scanline EXR image.
+
+        Reads files such as those written by
+        :meth:`pyhelios.Visualizer.Visualizer.writeDepthImageDataEXR` and
+        :meth:`pyhelios.RadiationModel.RadiationModel.writeCameraImageDataEXR`. Float channels are
+        returned as stored; half-float and unsigned-integer channels are converted to float.
+
+        A relative ``filename`` is resolved against the current working directory.
+
+        Args:
+            filename: Path to the EXR image (``str`` or ``os.PathLike``)
+
+        Returns:
+            ``(width, height, channels)``: the image size in pixels, and a ``dict`` from channel
+            name to a ``numpy.float32`` array of ``width * height`` values, in the order the
+            channels are stored in the file. Helios writes channels in alphabetical order, with
+            band labels ``"red"``, ``"green"``, ``"blue"`` and ``"alpha"`` stored as ``"R"``,
+            ``"G"``, ``"B"`` and ``"A"``; a single-band image, such as a depth image, has the
+            one channel ``"Y"``. Each
+            array is row-major with row 0 at the **top** of the image: the value at
+            ``(row, column)`` is at index ``row * width + column``, so
+            ``channels[name].reshape(height, width)`` gives an image indexed ``[row, column]``.
+
+        Raises:
+            ValueError: If ``filename`` is not a non-empty string or path
+            FileNotFoundError: If the file does not exist
+            HeliosError: If the file cannot be read, or is a multipart, deep or tiled EXR
+            RuntimeError: If the native library predates helios-core v1.3.101
+
+        Example:
+            >>> from pyhelios import Global
+            >>> width, height, channels = Global.readEXR("depth.exr")
+            >>> depth = channels["Y"].reshape(height, width)  # depth[0] is the top row
+        """
+        if not isinstance(filename, (str, os.PathLike)) or not str(filename).strip():
+            raise ValueError(f"filename must be a non-empty string, got {filename!r}")
+        path = os.path.abspath(os.fspath(filename))
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"EXR file not found: {path}")
+        return global_wrapper.readEXR(path)
+
+    # =========================================================================
     # Class map area fractions (helios-core v1.3.96+)
     # =========================================================================
 

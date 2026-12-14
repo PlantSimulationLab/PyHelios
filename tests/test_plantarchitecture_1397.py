@@ -100,7 +100,7 @@ class TestPlantArch1397Validation:
 
     @pytest.mark.parametrize("call", [
         lambda: plantarch_wrapper.appendShootFromNodePositions(None, 0, 0, [[0, 0, 0], [0, 0, 1]], [1, 1], "s"),
-        lambda: plantarch_wrapper.canReshapeLeafInPlace(None, 0, 0, 0, 0, 0, [0.0] * 12, [1, 1]),
+        lambda: plantarch_wrapper.canReshapeLeafInPlace(None, 0, 0, 0, 0, 0, [0.0] * plantarch_wrapper.LEAF_SHAPE_FLOATS, [1, 1]),
         lambda: plantarch_wrapper.setPetioleLeafGeometry(None, 0, 0, 0, 0, [[0, 0, 0]], [[0, 0, 0]], [0.1],
                                                          leaf_stalk_lengths=[0.01]),
         lambda: plantarch_wrapper.setPetioleLeafGeometry(None, 0, 0, 0, 0, [[0, 0, 0]], [[0, 0, 0]], [0.1],

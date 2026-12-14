@@ -371,6 +371,15 @@ class LeafOptics:
           the bins if nitrogen moves outside their range. Parameters passed on later calls are
           ignored. Primitives without a parent object are skipped with a warning.
 
+        The radiation model reads ``reflectivity_spectrum``, ``transmissivity_spectrum`` and
+        ``fluspect_spectrum`` from a primitive's named material ahead of its primitive data
+        (helios-core 1.3.101+), so labels set here on primitives whose material already carries
+        a spectrum are not used. The native library prints a warning naming the material when
+        that happens; change the material's spectra with :meth:`runOnMaterial` instead, or clear
+        its data with :meth:`pyhelios.Context.Context.clearMaterialData`. For a large canopy whose
+        leaves share a material, :meth:`runOnMaterial` also takes far less memory than setting the
+        labels on every primitive.
+
         Args:
             UUIDs: List of primitive UUIDs to assign spectra to
             leafproperties: LeafOpticsProperties or LeafOpticsProperties_Nauto
@@ -565,6 +574,70 @@ class LeafOptics:
         except Exception as e:
             raise LeafOpticsError(f"Failed to run LeafOptics model: {e}")
 
+    def runOnMaterial(self, material_label: str, leafproperties: LeafOpticsProperties, label: str) -> None:
+        """
+        Run the LeafOptics model and assign the spectra to a named material, so every primitive using it has them.
+
+        The spectra are created as global data as by :meth:`runNoUUIDs`
+        (``"leaf_reflectivity_<label>"``, ``"leaf_transmissivity_<label>"``), and their labels are
+        set once on the material as the string material data ``"reflectivity_spectrum"``,
+        ``"transmissivity_spectrum"`` and ``"fluspect_spectrum"`` (the last
+        ``"fluspect_biochem_<label>"``). The radiation model reads these for every primitive of
+        the material, ahead of primitive data with the same labels, so for a large canopy this
+        takes much less memory than setting the labels on each primitive (helios-core 1.3.101+).
+
+        Spectral textures from class maps and the optional output primitive data
+        (:meth:`optionalOutputPrimitiveData`) are per primitive, so they are not made here; use
+        :meth:`run` with the leaves' UUIDs for them.
+
+        Args:
+            material_label: Label of a named material (see
+                :meth:`pyhelios.Context.Context.addMaterial`), assigned to the leaves. Automatic
+                materials (labels beginning with ``"__auto_"``, and the default material; see
+                :meth:`pyhelios.Context.Context.isMaterialAutomatic`) are shared by every primitive
+                of the same color or texture and are refused. A ``"__copy_"`` material, a
+                primitive's own copy of a named material, is accepted.
+            leafproperties: :class:`LeafOpticsProperties` with the biochemical parameters
+            label: Label of the spectra (appended to ``"leaf_reflectivity_"`` and
+                ``"leaf_transmissivity_"``)
+
+        Raises:
+            ValueError: If an argument has the wrong type or a label is empty
+            LeafOpticsError: If the material does not exist or is automatic, or the computation fails
+            NotImplementedError: If the native library predates helios-core v1.3.101
+
+        Example:
+            >>> context.addMaterial("bean_leaf")
+            >>> context.assignMaterialToPrimitive(leaf_uuids, "bean_leaf")
+            >>> leafoptics.runOnMaterial("bean_leaf", LeafOpticsProperties(chlorophyllcontent=40.0), "bean")
+            >>> context.getMaterialDataString("bean_leaf", "reflectivity_spectrum")
+            'leaf_reflectivity_bean'
+        """
+        if not isinstance(material_label, str):
+            raise ValueError(f"material_label must be a string, got {type(material_label).__name__}")
+        if not material_label:
+            raise ValueError("material_label cannot be empty")
+        if not isinstance(leafproperties, LeafOpticsProperties):
+            raise ValueError("leafproperties must be a LeafOpticsProperties instance, "
+                             f"got {type(leafproperties).__name__}")
+        if not isinstance(label, str):
+            raise ValueError(f"label must be a string, got {type(label).__name__}")
+        if not label:
+            raise ValueError("Label cannot be empty")
+
+        self._check_context_alive()
+        try:
+            leafoptics_wrapper.leafOpticsRunOnMaterial(
+                self._leafoptics_ptr,
+                material_label,
+                leafproperties.to_list(),
+                label
+            )
+        except (NotImplementedError, ValueError):
+            raise
+        except Exception as e:
+            raise LeafOpticsError(f"Failed to run LeafOptics model on material '{material_label}': {e}")
+
     def getLeafSpectra(self, leafproperties: LeafOpticsProperties) -> Tuple[List[float], List[float], List[float]]:
         """
         Compute leaf reflectance and transmittance spectra.
@@ -639,10 +712,12 @@ class LeafOptics:
         """
         Get PROSPECT parameters from reflectivity spectrum for primitives.
 
-        This method retrieves the "reflectivity_spectrum" primitive data for each
-        primitive and checks if it matches a spectrum generated by this LeafOptics
-        instance. If a match is found, the corresponding PROSPECT model parameters
-        are assigned as primitive data.
+        This method reads each primitive's ``"reflectivity_spectrum"`` as the radiation model
+        does: from the primitive's named material if the material has it (as set by
+        :meth:`runOnMaterial`), and otherwise from its primitive data (helios-core 1.3.101+;
+        earlier versions read primitive data only). If the label matches a spectrum generated
+        by this LeafOptics instance, the corresponding PROSPECT model parameters are assigned
+        as primitive data.
 
         Args:
             UUIDs: List of primitive UUIDs to query

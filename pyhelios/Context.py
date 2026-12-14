@@ -1,4 +1,5 @@
 import ctypes
+import numbers
 import warnings
 from dataclasses import dataclass
 from typing import List, Optional, Tuple, Union
@@ -7003,6 +7004,148 @@ class Context:
         """Return the material ID assigned to the given primitive."""
         self._check_context_available()
         return context_wrapper.getPrimitiveMaterialIDWrapper(self.context, uuid)
+
+    # ---- Material IDs and material data (helios-core v1.3.101+) ----
+
+    @staticmethod
+    def _require_label(name: str, value) -> str:
+        if not isinstance(value, str):
+            raise ValueError(f"{name} must be a string, got {type(value).__name__}")
+        if not value:
+            raise ValueError(f"{name} must not be empty")
+        return value
+
+    @staticmethod
+    def _require_id(name: str, value) -> int:
+        if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+            raise ValueError(f"{name} must be an int, got {type(value).__name__}")
+        if not 0 <= value <= 0xFFFFFFFF:
+            raise ValueError(f"{name} must be in [0, 2^32 - 1], got {value}")
+        return int(value)
+
+    def getAllMaterialIDs(self) -> List[int]:
+        """Return the IDs of every material in the Context, in ascending order.
+
+        Unlike :meth:`listMaterials`, this includes the default material and the
+        automatic materials Helios creates for primitives of the same color or texture
+        (see :meth:`isMaterialAutomatic`).
+
+        Returns:
+            Material IDs, in ascending order
+
+        Raises:
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        self._check_context_available()
+        return context_wrapper.getAllMaterialIDsWrapper(self.context)
+
+    def getPrimitiveMaterialIDs(self, uuids: List[int]) -> List[int]:
+        """Return the material ID of each of several primitives, in one native call.
+
+        Args:
+            uuids: Primitive UUIDs (a list or tuple of ints)
+
+        Returns:
+            Material ID of each primitive, in the order of ``uuids``
+
+        Raises:
+            ValueError: If ``uuids`` is not a list or tuple of non-negative ints
+            HeliosRuntimeError: If a primitive does not exist
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        if not isinstance(uuids, (list, tuple)):
+            raise ValueError(f"uuids must be a list or tuple of ints, got {type(uuids).__name__}")
+        for uuid in uuids:
+            self._require_id("Each UUID", uuid)
+        self._check_context_available()
+        return context_wrapper.getPrimitiveMaterialIDsWrapper(self.context, list(uuids))
+
+    def isMaterialAutomatic(self, material_id: int) -> bool:
+        """Return True for a material Helios creates and shares, which plug-ins refuse to read data from.
+
+        Automatic materials are the default material and those whose labels begin with
+        ``"__auto_"``, including the copies ``"__auto_copy_"`` made of one when a primitive
+        using it changes appearance. Every primitive with the same color or texture shares
+        such a material, so data set on it would reach unrelated primitives: the radiation
+        model raises an error at ``runBand()`` for a primitive whose automatic material
+        carries radiative properties, and :meth:`pyhelios.LeafOptics.LeafOptics.runOnMaterial`
+        refuses one. Copies of named materials (``"__copy_"``) are not automatic; they carry the
+        named material's data to the primitive that was given its own copy.
+
+        Args:
+            material_id: Material ID, as from :meth:`getPrimitiveMaterialID` or
+                :meth:`getMaterialIDFromLabel`
+
+        Returns:
+            True for the default material and automatic materials
+
+        Raises:
+            ValueError: If ``material_id`` is not a non-negative int
+            HeliosRuntimeError: If no material has this ID
+            NotImplementedError: If the native library predates helios-core v1.3.101
+
+        Example:
+            >>> uuid = context.addPatch(color=RGBcolor(0.2, 0.6, 0.1))
+            >>> context.isMaterialAutomatic(context.getPrimitiveMaterialID(uuid))
+            True
+            >>> context.addMaterial("leaf")
+            >>> context.isMaterialAutomatic(context.getMaterialIDFromLabel("leaf"))
+            False
+        """
+        self._require_id("material_id", material_id)
+        self._check_context_available()
+        return context_wrapper.isMaterialAutomaticWrapper(self.context, material_id)
+
+    def getPrimitiveDataLabelCount(self, label: str) -> int:
+        """Return the number of primitives holding primitive data with a given label (0 if none does).
+
+        Args:
+            label: Primitive data label
+
+        Raises:
+            ValueError: If ``label`` is not a non-empty string
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        self._require_label("label", label)
+        self._check_context_available()
+        return context_wrapper.getPrimitiveDataLabelCountWrapper(self.context, label)
+
+    def copyMaterialData(self, source_label: str, destination_label: str) -> None:
+        """Replace the data of a material with a copy of the data of another.
+
+        The destination material's own data are discarded. Only material data are copied,
+        not the color, texture or two-sided flag.
+
+        Args:
+            source_label: Label of the material whose data are copied
+            destination_label: Label of the material that receives them
+
+        Raises:
+            ValueError: If a label is not a non-empty string
+            HeliosRuntimeError: If either material does not exist
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        self._require_label("source_label", source_label)
+        self._require_label("destination_label", destination_label)
+        self._check_context_available()
+        context_wrapper.copyMaterialDataWrapper(self.context, source_label, destination_label)
+
+    def doMaterialsHaveSameData(self, material_label_1: str, material_label_2: str) -> bool:
+        """Return True if two materials hold the same data: the same labels, with the same types and values.
+
+        Args:
+            material_label_1: Label of the first material
+            material_label_2: Label of the second material
+
+        Raises:
+            ValueError: If a label is not a non-empty string
+            HeliosRuntimeError: If either material does not exist
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        self._require_label("material_label_1", material_label_1)
+        self._require_label("material_label_2", material_label_2)
+        self._check_context_available()
+        return context_wrapper.doMaterialsHaveSameDataWrapper(self.context, material_label_1, material_label_2)
 
     def getGlobalDataVersion(self, label: str) -> int:
         """Return the version counter for a global data entry. Increments on each update;

@@ -250,6 +250,23 @@ PYHELIOS_API const unsigned short* readPNGSingleChannel(const char* filename, un
 PYHELIOS_API void writePNGSingleChannel(const char* filename, unsigned int width, unsigned int height, const unsigned short* pixel_values, unsigned int count, unsigned int bit_depth);
 
 //=============================================================================
+// EXR images (core/global.h; helios-core v1.3.101+)
+//=============================================================================
+
+/**
+ * @brief Read the channels of a single-part, scanline EXR image (helios::readEXR)
+ * @param filename Path to the EXR image
+ * @param width Output: image width in pixels
+ * @param height Output: image height in pixels
+ * @param channel_count Output: number of channels
+ * @param channel_names Output: the channel names, in the order stored in the file, each followed by a NUL; valid until the next call on this thread
+ * @param channel_names_size Output: bytes in channel_names, NULs included
+ * @return channel_count * width * height floats: channel c at [c*width*height + row*width + column], row 0 at the top of the image; half and
+ *         unsigned integer channels converted to float. Valid until the next call on this thread. NULL on error (check getLastErrorCode())
+ */
+PYHELIOS_API const float* readEXR(const char* filename, unsigned int* width, unsigned int* height, unsigned int* channel_count, const char** channel_names, unsigned int* channel_names_size);
+
+//=============================================================================
 // Class map area fractions (core/global.h; helios-core v1.3.96+)
 //=============================================================================
 

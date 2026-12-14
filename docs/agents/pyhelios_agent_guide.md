@@ -27,6 +27,20 @@ something or to misbehave, stop and tell the user.
    `printWindow()`, radiation camera images) and inspect it: scene in frame, not black, blank, or
    saturated, plausible sky, lighting, and colors. Fix problems before reporting.
 
+## Choosing how to render images
+
+PyHelios makes images in three ways. Pick by what the image is for, and ask the user if that is unclear.
+
+- **Visualizer OpenGL view** (`Visualizer.printWindow()`, `plotInteractive()`): fast, for previews and
+  interactive viewing. Start here while a scene is still being built and needs many test renders.
+- **Visualizer path tracer** (`Visualizer.renderPathTraced()`): high-quality, realistic still images
+  when only an RGB image is needed. Primitive colors act as RGB reflectances, not spectra, so its pixel
+  values are not radiometric measurements.
+- **Radiation camera** (`RadiationModel.addRadiationCamera()`): multispectral or thermal images, or
+  images coupled to the simulated physics, such as leaf optics, leaf nitrogen, temperatures from the
+  energy balance, or the radiation model's absorbed fluxes. It needs a ray-tracing backend and the most
+  set-up (see the radiation camera pitfalls below).
+
 ## Conventions
 
 - **Coordinates:** right-handed, z up, +y North, +x East; azimuth clockwise from North (from +y
@@ -65,6 +79,13 @@ something or to misbehave, stop and tell the user.
   overhangs the ground widens the period, which leaves ground-free gaps between copies and makes the
   plant spacing wrong. After building the scene, crop to the ground's extent with
   `Context.cropDomain()` / `cropDomainX()` / `cropDomainY()`, or make the ground cover every primitive.
+- **Set optical properties on named materials in large scenes.** `reflectivity_spectrum`,
+  `transmissivity_spectrum`, `reflectivity_<band>`, `transmissivity_<band>`, `emissivity_<band>` and the
+  surface-layer data can be set once with `Context.setMaterialData()` on a material assigned to the
+  primitives (`addMaterial()`, `assignMaterialToPrimitive()`), instead of on every primitive. The
+  material's value wins over primitive data with the same label. Automatic materials (labels starting
+  `__auto_`, and the default; check with `Context.isMaterialAutomatic()`) refuse such data at run time:
+  create and assign a named material first.
 - **Primitives left out of `EnergyBalanceModel.run(uuids)` still emit longwave.** The radiation model
   emits from every primitive at its `temperature` primitive data, and at 300 K where none is set.
   Write `temperature` onto excluded stems or panicles yourself (e.g. the air temperature) before each
@@ -84,6 +105,13 @@ something or to misbehave, stop and tell the user.
 - **Camera images need geometry fine enough to resolve shadows.** The usual culprit is the ground:
   one large patch or a coarse tile shows little or no shadow. Build it with
   `Context.addAdaptiveTileObject()`, which refines sub-patches toward a target point.
+- **Give the default ground texture its relief map.** When a ground uses the default dirt texture
+  (`textures/dirt.jpg` under `pyhelios.assets.get_visualizer_assets()`), also call
+  `Context.setPrimitiveNormalMap(ground_uuids, <same folder>/textures/dirt_normal.png)` on its
+  primitives, or it shades as a flat photo. `dirt_height.png` beside it is the same relief as a bump
+  map (`setPrimitiveBumpMap(ground_uuids, path, 8.0)`). Use one or the other, not both: a primitive
+  holds a single map, so a second call replaces the first. Use the per-primitive setters, because
+  `setMaterialNormalMap()` refuses the automatic `__` materials that textured tiles get.
 - **An unseeded `Context` is different every run.** Plug-ins that draw random values (e.g. plant
   architecture) use its generator, which is seeded from the clock. Call
   `Context.seedRandomGenerator()` right after constructing the `Context` when results must be
@@ -97,4 +125,12 @@ something or to misbehave, stop and tell the user.
   azimuths around π/2.
 - **Never `os.chdir()` to make assets load.** PyHelios resolves its shipped assets itself; output
   paths you pass stay relative to your working directory.
+- **Visualizer rectangle and disk light sources emit upward (+z) until rotated**
+  (`Visualizer.addRectangleLightSource()`, `addDiskLightSource()`), from one face only, as the
+  radiation model's do. Their rotation is a `vec3` in radians; pass `vec3(math.pi, 0, 0)` to point one
+  down at the scene. Left unrotated above a canopy, it lights nothing below it.
+- **Visualizer light source intensity is surface brightness, not total output**
+  (`Visualizer.setLightSourceIntensity()`). A source lights a surface by the fraction of the
+  surface's view it fills, so a small or distant source at the default intensity of 1 looks dark: a
+  sphere of radius R at distance d needs an intensity of (d/R)^2 to match the directional light.
 - **No display:** construct the `Visualizer` with `headless=True`.

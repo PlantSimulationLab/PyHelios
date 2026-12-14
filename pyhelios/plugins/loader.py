@@ -7,8 +7,10 @@ Windows, macOS, and Linux platforms with graceful fallback mechanisms.
 
 import os
 import re
+import sys
 import platform
 import ctypes
+import importlib.util
 from typing import Optional, Dict, Any, Callable, List
 import logging
 
@@ -75,6 +77,75 @@ def _loaded_openmp_runtimes() -> List[str]:
             if resolved not in runtimes:
                 runtimes.append(resolved)
     return runtimes
+
+
+# Written beside libhelios by macOS source builds, which do not link a particular OpenMP
+# runtime: the path of the libomp the library was built with.
+OPENMP_RUNTIME_RECORD = 'openmp_runtime.txt'
+
+
+def _installed_package_dir(name: str) -> Optional[str]:
+    """Directory of an installed package, found without importing it, or None."""
+    try:
+        spec = importlib.util.find_spec(name)
+    except (ImportError, ValueError):
+        return None
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    return list(spec.submodule_search_locations)[0]
+
+
+def _openmp_runtime_candidates(recorded: str) -> List[str]:
+    """OpenMP runtimes libhelios can use, in order of preference.
+
+    A runtime already in the process is the only choice, since adding another aborts the
+    process. Otherwise PyTorch's comes first, because it loads its own copy whenever it
+    is imported, which may be after PyHelios.
+    """
+    loaded = _loaded_openmp_runtimes()
+    if loaded:
+        return loaded[:1]
+    candidates = []
+    torch_dir = _installed_package_dir('torch')
+    if torch_dir:
+        candidates.append(os.path.join(torch_dir, 'lib', 'libomp.dylib'))
+    candidates.append(os.path.join(sys.prefix, 'lib', 'libomp.dylib'))
+    candidates = [path for path in candidates if os.path.exists(path)]
+    if recorded not in candidates:
+        candidates.append(recorded)
+    return candidates
+
+
+def provide_openmp_runtime(library_dir: str) -> Optional[str]:
+    """Make an OpenMP runtime available to the libhelios in ``library_dir``.
+
+    Must run before that library is loaded. Returns the runtime's path, or None when the
+    library links its own runtime or has none (wheels, Linux, Windows, OpenMP disabled).
+    """
+    record = os.path.join(library_dir, OPENMP_RUNTIME_RECORD)
+    if not os.path.exists(record):
+        return None
+    with open(record, encoding='utf-8') as f:
+        recorded = f.read().strip()
+
+    failures = []
+    for path in _openmp_runtime_candidates(recorded):
+        try:
+            # Global, so that libhelios finds its symbols. For a runtime that is already
+            # loaded this only makes them visible.
+            ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+        except OSError as e:
+            logger.warning(f"Could not load the OpenMP runtime {path}: {e}")
+            failures.append(f"  {path}\n    {e}")
+        else:
+            logger.info(f"Using OpenMP runtime: {path}")
+            return path
+
+    raise LibraryLoadError(
+        "No usable OpenMP runtime for the Helios library. Tried:\n" + "\n".join(failures) + "\n\n"
+        "To fix this, install libomp (brew install libomp), or rebuild PyHelios:\n"
+        "  build_scripts/build_helios --clean\n"
+    )
 
 
 class MockLibrary:
@@ -283,6 +354,9 @@ class CrossPlatformLibraryLoader:
 
         # Try to load primary library
         openmp_runtimes_before = _loaded_openmp_runtimes()
+
+        if self.platform_name == 'Darwin':
+            provide_openmp_runtime(self.plugin_dir)
 
         primary_path = paths.get('primary')
         if primary_path and os.path.exists(primary_path):
@@ -670,6 +744,8 @@ def detect_available_plugins() -> List[str]:
             'boundarylayerconductance': ['createBoundaryLayerConductanceModel'],
             'planthydraulics': ['createPlantHydraulicsModel'],
             'soiltransport': ['createSoilTransportModel'],
+            'physicsengine': ['createPhysicsEngine'],
+            'robotics': ['createFruitHarvestTask'],
             'lidar': ['createLiDARcloud', 'addLiDARScan'],
             'aeriallidar': ['createAerialLiDARmodel'],
             'plantarchitecture': ['createPlantArchitecture'],

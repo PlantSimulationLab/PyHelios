@@ -75,6 +75,7 @@ with Context() as context:
  <tr><td>boundarylayer\_conductance**</td><td>\f$g_H\f$</td><td>mol air/m<sup>2</sup>-s</td><td>\htmlonly<span style="font-family: Courier, monospace; color: green;">float</span>\endhtmlonly</td><td>Conductance to heat between leaf surface and outside of the boundary-layer (i.e., boundary-layer conductance), summed over both faces of a two-sided primitive.</td><td>Can be computed by \ref pyhelios.BoundaryLayerConductance.BoundaryLayerConductanceModel "BLConductanceModel" plug-in, or by \ref pyhelios.EnergyBalance.EnergyBalanceModel "EnergyBalanceModel" plug-in if optional output primitive data "boundarylayer_conductance_out" is enabled.</td><td>1.0 mol/m<sup>2</sup>-s</td></tr>
  <tr><td>twosided\_flag <td>N/A <td>N/A <td>\htmlonly<span style="font-family: Courier, monospace; color: green;">uint</span>\endhtmlonly <td>Flag indicating the number of primitive faces with heat transfer (twosided\_flag = 0 for one-sided heat transfer; twosided\_flag = 1 for two-sided heat transfer). This value is retrieved from the primitive's assigned material when available (see Context::getMaterialTwosidedFlag()), with fallback to primitive data if no user-assigned material exists. <td>N/A <td>1 </tr>
  <tr><td>stomatal\_sidedness <td>\f$\zeta\f$ <td>unitless <td>\htmlonly<span style="font-family: Courier, monospace; color: green;">float</span>\endhtmlonly <td>Ratio of stomatal density on the upper leaf surface to the sum of the stomatal density on upper and lower leaf surfaces. Note: if "twosided_flag" is equal to 0, stomatal\_sidedness will be automatically set to 0.<td>N/A <td>0  </tr>
+ <tr><td>leaf\_nitrogen\_gN\_m2 <td>\f$N\f$ <td>g N/m<sup>2</sup> <td>\htmlonly<span style="font-family: Courier, monospace; color: green;">float</span>\endhtmlonly <td>Leaf nitrogen per unit leaf area. Read only for primitives with leaf nitrogen scaling enabled (see \ref PhotoLeafNitrogen); if the primitive does not have it, the object data of the same label on its parent object is used. <td>Written as object data for each leaf by the \ref pyhelios.PlantArchitecture.PlantArchitecture "PlantArchitecture" nitrogen model. <td>None (an error at run() if needed and missing) </tr>
  </table>
 
  \*\*The photosynthesis model will also check for primitive data "boundarylayer_conductance_out" if "boundarylayer_conductance" does not exist. If you are using the energy balance model to calculate the boundary-layer conductance, you should enable optional output primitive data "boundarylayer_conductance_out" so that other plug-ins can use it.
@@ -99,6 +100,9 @@ Optional outputs are requested by label before calling `run()`. In PyHelios this
  <tr><td>electron\_transport\_ratio</td><td>\f$J_a/J_e\f$</td><td>unitless</td><td>\htmlonly<span style="font-family: Courier, monospace; color: green;">float</span>\endhtmlonly</td><td>Relative light saturation of van der Tol et al. (2014): the electron transport used by carboxylation, photorespiration and triose-phosphate export at the chloroplast CO<sub>2</sub> partial pressure, divided by its light-limited potential. It is 1 in the dark and falls as light saturates photosynthesis, and drives the radiation plug-in's SIF fluorescence yield. Written by the Farquhar and C4 models (C4 since helios-core v1.3.89; before v1.3.89 this output was J/J<sub>max</sub>).</td></tr>
  <tr><td>electron\_transport\_rate</td><td>\f$J\f$</td><td>\f$\mu\f$mol/m<sup>2</sup>-sec</td><td>\htmlonly<span style="font-family: Courier, monospace; color: green;">float</span>\endhtmlonly</td><td>Potential electron transport rate at the leaf's light and temperature, the smaller root of \f$\theta J^2-(\alpha Q+J_{max})J+\alpha QJ_{max}=0\f$. Does not depend on \f$C_i\f$. FvCB model only (helios-core v1.3.98+). Written automatically when the Buckley et al. (2026) stomatal conductance model is in use.</td></tr>
  <tr><td>dark\_respiration</td><td>\f$R_d\f$</td><td>\f$\mu\f$mol CO<sub>2</sub>/m<sup>2</sup>-sec</td><td>\htmlonly<span style="font-family: Courier, monospace; color: green;">float</span>\endhtmlonly</td><td>Day respiration at the leaf temperature. FvCB model only (helios-core v1.3.98+). Written automatically when the Buckley et al. (2026) stomatal conductance model is in use.</td></tr>
+ <tr><td>Vcmax25</td><td>\f$V_{cmax,25}\f$</td><td>\f$\mu\f$mol CO<sub>2</sub>/m<sup>2</sup>-sec</td><td>\htmlonly<span style="font-family: Courier, monospace; color: green;">float</span>\endhtmlonly</td><td>Maximum carboxylation rate at 25 &deg;C the primitive was evaluated with, after any leaf nitrogen scaling (\ref PhotoLeafNitrogen). FvCB and C4 models (helios-core v1.3.101+).</td></tr>
+ <tr><td>Jmax25</td><td>\f$J_{max,25}\f$</td><td>\f$\mu\f$mol/m<sup>2</sup>-sec</td><td>\htmlonly<span style="font-family: Courier, monospace; color: green;">float</span>\endhtmlonly</td><td>Maximum electron transport rate at 25 &deg;C the primitive was evaluated with, after any leaf nitrogen scaling. FvCB and C4 models (helios-core v1.3.101+).</td></tr>
+ <tr><td>Vpmax25</td><td>\f$V_{pmax,25}\f$</td><td>\f$\mu\f$mol CO<sub>2</sub>/m<sup>2</sup>-sec</td><td>\htmlonly<span style="font-family: Courier, monospace; color: green;">float</span>\endhtmlonly</td><td>Maximum PEP carboxylation rate at 25 &deg;C the primitive was evaluated with, after any leaf nitrogen scaling. C4 model only (helios-core v1.3.101+).</td></tr>
  </table>
 
 ## C4 Model (von Caemmerer 2021) {#C4Description}
@@ -551,3 +555,46 @@ The response of the dark respiration to temperature is obtained using gas exchan
 The response of the assimilation rate is obtained using gas exchange measurements at saturating light levels and the reference temperature \f$T_{ref}\f$, but with varying external CO<sub>2</sub> concentration (which produces varying intercellular CO<sub>2</sub>).
 
 ![CO2 Response Curve](images/CO2Response.png)
+
+## Leaf Nitrogen Scaling of Photosynthetic Capacities {#PhotoLeafNitrogen}
+
+The photosynthetic capacities of a leaf rise with the nitrogen it invests in its photosynthetic machinery. With \ref pyhelios.PhotosynthesisModel.PhotosynthesisModel.enableLeafNitrogenScaling "enableLeafNitrogenScaling()" (helios-core v1.3.101+), the Farquhar or C<sub>4</sub> coefficients that apply to a primitive are scaled at each run by the primitive's nitrogen per unit leaf area \f$N\f$ (g N/m<sup>2</sup>), relative to the nitrogen \f$N_{ref}\f$ of the leaves the base coefficients were calibrated on. Nitrogen held in structure and other non-photosynthetic pools, \f$N_b\f$, does not contribute:
+
+\f[ f = \frac{N - N_b}{N_{ref} - N_b} \f]
+
+\f$V_{cmax}\f$, \f$R_d\f$ and TPU at 25 &deg;C (and, for the C<sub>4</sub> model, \f$V_{pmax}\f$ and the PEP regeneration rate \f$V_{pr}\f$) are multiplied by \f$f\f$, and \f$J_{max}\f$ at 25 &deg;C by \f$f^{b}\f$, where \f$b\f$ is `Jmax_exponent` (default 1). A leaf at \f$N_{ref}\f$ therefore gets the base coefficients unchanged, so a calibrated species parameter set keeps its calibration, and the ratios between its capacities are kept; a leaf holding more nitrogen than \f$N_{ref}\f$ gets capacities above the base coefficients (\f$f > 1\f$). The temperature-response shapes, the quantum efficiency \f$\alpha\f$, the curvature \f$\theta\f$ and the mesophyll conductance \f$g_m\f$ are not scaled. Leaf nitrogen per area is related linearly to \f$V_{cmax}\f$ with a plant-type-specific slope and intercept in global models (Kattge et al. 2009, Global Change Biology 15:976), and subtracting the nitrogen held outside the photosynthetic pools follows the observation that total leaf nitrogen predicts \f$V_{cmax}\f$ poorly when much of it sits in such pools (Croft et al. 2017, Global Change Biology 23:3513). Scaling \f$R_d\f$ with \f$V_{cmax}\f$ keeps a fixed ratio between them, as in the common \f$R_d = 0.015\,V_{cmax}\f$ (Collatz et al. 1991). Walker et al. (2014, Ecology and Evolution 4:3218) found \f$\ln J_{max} = 1.010 + 0.890 \ln V_{cmax}\f$ across species; setting `Jmax_exponent` to 0.89 applies that slope within a species.
+
+The leaf nitrogen is read from the float primitive data `leaf_nitrogen_gN_m2` of the primitive if it has it, and otherwise from the float object data of the same label on the primitive's parent object. The \ref pyhelios.PlantArchitecture.PlantArchitecture "PlantArchitecture" nitrogen model writes this object data for each leaf when its pools are initialized and at every `advanceTime()`, so leaves it builds need no further set-up. The \ref pyhelios.LeafOptics.LeafOptics "LeafOptics" plug-in reads the same leaf nitrogen to set the leaf spectra, so with both plug-ins the optics and the photosynthesis of a leaf follow its nitrogen.
+
+```python
+from pyhelios import Context, PlantArchitecture, PhotosynthesisModel, LeafNitrogenPhotosynthesisScaling
+from pyhelios.types import vec3
+
+with Context() as context, PlantArchitecture(context) as plantarchitecture:
+    plantarchitecture.enableNitrogenModel()
+    plantarchitecture.loadPlantModelFromLibrary("bean")
+    plant_id = plantarchitecture.buildPlantInstanceFromLibrary(vec3(0, 0, 0), 30)
+    plantarchitecture.initializeNitrogenPools(1.5)  # writes "leaf_nitrogen_gN_m2" object data for each leaf
+
+    with PhotosynthesisModel(context) as photosynthesis:
+        photosynthesis.setModelTypeFarquhar()
+        photosynthesis.setFarquharCoefficientsFromLibrary("bean")
+
+        # The library coefficients describe leaves holding 1.8 g N/m^2, of which 0.4 g N/m^2 is structural (values for illustration)
+        scaling = LeafNitrogenPhotosynthesisScaling(N_reference_gN_m2=1.8, N_structural_gN_m2=0.4)
+        leaf_uuids = plantarchitecture.getAllLeafUUIDs()
+        photosynthesis.enableLeafNitrogenScaling(scaling, leaf_uuids)
+
+        photosynthesis.exportResults("Vcmax25")  # the scaled Vcmax at 25 C of each leaf
+        photosynthesis.runForPrimitives(leaf_uuids)
+```
+
+Notes on the scaling:
+- \f$N_{ref}\f$ and \f$N_b\f$ have no defaults. \f$N_{ref}\f$ is the nitrogen per area of the leaves on which the base coefficients were measured, and the species library does not record it, so it must come from the same measurements or a comparable source. \f$N_b\f$ should lie below the lowest nitrogen a living leaf holds (for the PlantArchitecture nitrogen model, `NitrogenParameters.minimum_leaf_N_area`).
+- \ref pyhelios.PhotosynthesisModel.LeafNitrogenPhotosynthesisScaling "LeafNitrogenPhotosynthesisScaling" checks its fields when it is made and again when it is passed to `enableLeafNitrogenScaling()`: \f$N_b\f$ must be finite and non-negative, \f$N_{ref}\f$ finite and greater than \f$N_b\f$, and `Jmax_exponent` finite and positive.
+- A leaf whose nitrogen is at or below \f$N_b\f$ has no photosynthetic capacity, which is reported as a warning. The smooth minimum between the limiting rates of the Farquhar model leaves such a leaf a small negative net assimilation (a few tenths of a \f$\mu\f$mol/m<sup>2</sup>/s).
+- Every primitive with scaling enabled must have leaf nitrogen when the model is run, or an error is raised then (not by `enableLeafNitrogenScaling()`), so enable the scaling only for leaf primitives. \ref pyhelios.PhotosynthesisModel.PhotosynthesisModel.disableLeafNitrogenScaling "disableLeafNitrogenScaling()" removes it.
+- Scaling is enabled for the primitives given, so leaves a growing plant adds later run with the unscaled coefficients until `enableLeafNitrogenScaling()` is called for them; calling it for all current leaves before each run keeps every leaf scaled.
+- Scaling applies to the Farquhar and C<sub>4</sub> models; under the empirical model, a primitive with scaling raises an error when the model is run.
+- \ref pyhelios.PhotosynthesisModel.PhotosynthesisModel.getFarquharModelCoefficients "getFarquharModelCoefficients()" and \ref pyhelios.PhotosynthesisModel.PhotosynthesisModel.getC4ModelCoefficients "getC4ModelCoefficients()" return the coefficients before scaling; the optional outputs `Vcmax25`, `Jmax25` and `Vpmax25` (requested with `exportResults()`) give the scaled values.
+- The PlantArchitecture nitrogen model also writes a plant-level `nitrogen_stress_factor`. Do not scale the coefficients by it as well, which would count the leaf nitrogen twice.

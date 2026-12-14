@@ -142,6 +142,48 @@ extern "C" {
         }
     }
 
+    PYHELIOS_API void leafOpticsRunOnMaterial(LeafOptics* leafoptics, const char* material_label, const float* properties, const char* label) {
+        try {
+            clearError();
+            if (!leafoptics) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "LeafOptics pointer is null");
+                return;
+            }
+            if (!material_label) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Material label is null");
+                return;
+            }
+            if (!properties) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Properties array is null");
+                return;
+            }
+            if (!label) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Label is null");
+                return;
+            }
+
+            LeafOpticsProperties leafprops;
+            leafprops.numberlayers = properties[0];
+            leafprops.brownpigments = properties[1];
+            leafprops.chlorophyllcontent = properties[2];
+            leafprops.carotenoidcontent = properties[3];
+            leafprops.anthocyancontent = properties[4];
+            leafprops.watermass = properties[5];
+            leafprops.drymass = properties[6];
+            leafprops.protein = properties[7];
+            leafprops.carbonconstituents = properties[8];
+            leafprops.V2Z = properties[9];
+            leafprops.fqe = properties[10];
+
+            leafoptics->runOnMaterial(std::string(material_label), leafprops, std::string(label));
+
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (LeafOptics::runOnMaterial): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (LeafOptics::runOnMaterial): Unknown error running LeafOptics model on a material.");
+        }
+    }
+
     //=============================================================================
     // Spectral Data Retrieval
     //=============================================================================

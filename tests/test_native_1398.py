@@ -60,11 +60,11 @@ class TestPurePython1398:
     def test_joint_id_round_trip_and_hashable(self):
         from pyhelios.PlantArchitecture import PlantJointID, PlantJointType
         j = PlantJointID(PlantJointType.PEDUNCLE, 3, 4, 1, 2)
-        assert j._to_list() == [4, 3, 4, 1, 2]
-        assert PlantJointID._from_list([4, 3, 4, 1, 2]) == j
+        assert j._to_list() == [4, 3, 4, 1, 2, 0]
+        assert PlantJointID._from_list([4, 3, 4, 1, 2, 0]) == j
         assert {j: 1}[PlantJointID(PlantJointType.PEDUNCLE, 3, 4, 1, 2)] == 1
-        # Values match the native PlantJointType enum.
-        assert [t.value for t in PlantJointType] == [0, 1, 2, 3, 4]
+        # Values match the native PlantJointType enum (PEDICEL since helios-core 1.3.101).
+        assert [t.value for t in PlantJointType] == [0, 1, 2, 3, 4, 5]
 
     def test_joint_pose_rejects_non_finite(self):
         from pyhelios.PlantArchitecture import PlantJointPose
@@ -99,7 +99,7 @@ class TestPurePython1398:
 
     def test_pose_wrapper_rejects_wrong_array_sizes(self):
         from pyhelios.wrappers import UPlantArchitectureWrapper as pw
-        with pytest.raises(ValueError, match="5 values"):
+        with pytest.raises(ValueError, match="6 values"):
             pw._joint_array([0, 0, 0])
         with pytest.raises(ValueError, match="6 values"):
             pw._pose_array([0.0, 0.0, 0.0, 1.0])

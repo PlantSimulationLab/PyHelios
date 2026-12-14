@@ -9830,3 +9830,89 @@ def getPrimitiveDataRevisionWrapper(context, label: str) -> int:
 def getSpectralTextureRevisionWrapper(context) -> int:
     _require_ctx_1398()
     return int(helios_lib.getSpectralTextureRevision(context))
+
+
+# ---------------------------------------------------------------------------
+# helios-core 1.3.101: material IDs, automatic materials, material data copies and primitive data label counts
+# NOTE: every wrapper function below must guard with _require_ctx_13101().
+# ---------------------------------------------------------------------------
+_CONTEXT_13101_AVAILABLE = False
+try:
+    helios_lib.getAllMaterialIDs.argtypes = [ctypes.POINTER(UContext), ctypes.POINTER(ctypes.c_uint)]
+    helios_lib.getAllMaterialIDs.restype = ctypes.POINTER(ctypes.c_uint)
+    helios_lib.getAllMaterialIDs.errcheck = _check_error
+
+    helios_lib.getPrimitiveMaterialIDs.argtypes = [ctypes.POINTER(UContext), ctypes.POINTER(ctypes.c_uint), ctypes.c_uint,
+                                                   ctypes.POINTER(ctypes.c_uint)]
+    helios_lib.getPrimitiveMaterialIDs.restype = None
+    helios_lib.getPrimitiveMaterialIDs.errcheck = _check_error
+
+    helios_lib.isMaterialAutomatic.argtypes = [ctypes.POINTER(UContext), ctypes.c_uint]
+    helios_lib.isMaterialAutomatic.restype = ctypes.c_int
+    helios_lib.isMaterialAutomatic.errcheck = _check_error
+
+    helios_lib.getPrimitiveDataLabelCount.argtypes = [ctypes.POINTER(UContext), ctypes.c_char_p]
+    helios_lib.getPrimitiveDataLabelCount.restype = ctypes.c_ulonglong
+    helios_lib.getPrimitiveDataLabelCount.errcheck = _check_error
+
+    helios_lib.copyMaterialData.argtypes = [ctypes.POINTER(UContext), ctypes.c_char_p, ctypes.c_char_p]
+    helios_lib.copyMaterialData.restype = None
+    helios_lib.copyMaterialData.errcheck = _check_error
+
+    helios_lib.doMaterialsHaveSameData.argtypes = [ctypes.POINTER(UContext), ctypes.c_char_p, ctypes.c_char_p]
+    helios_lib.doMaterialsHaveSameData.restype = ctypes.c_int
+    helios_lib.doMaterialsHaveSameData.errcheck = _check_error
+
+    _CONTEXT_13101_AVAILABLE = True
+except AttributeError:
+    _CONTEXT_13101_AVAILABLE = False
+
+
+def _require_ctx_13101():
+    if not _CONTEXT_13101_AVAILABLE:
+        raise NotImplementedError(
+            "getAllMaterialIDs, getPrimitiveMaterialIDs, isMaterialAutomatic, getPrimitiveDataLabelCount, "
+            "copyMaterialData and doMaterialsHaveSameData are not available in the loaded native library. They "
+            "require helios-core v1.3.101 or newer; rebuild with: build_scripts/build_helios --clean"
+        )
+
+
+def getAllMaterialIDsWrapper(context) -> List[int]:
+    _require_ctx_13101()
+    count = ctypes.c_uint()
+    ptr = helios_lib.getAllMaterialIDs(context, ctypes.byref(count))
+    if count.value == 0 or not ptr:
+        return []
+    return [int(ptr[i]) for i in range(count.value)]
+
+
+def getPrimitiveMaterialIDsWrapper(context, uuids: List[int]) -> List[int]:
+    _require_ctx_13101()
+    n = len(uuids)
+    if n == 0:
+        return []
+    uuid_array = (ctypes.c_uint * n)(*uuids)
+    out = (ctypes.c_uint * n)()
+    helios_lib.getPrimitiveMaterialIDs(context, uuid_array, n, out)
+    return [int(v) for v in out]
+
+
+def isMaterialAutomaticWrapper(context, material_id: int) -> bool:
+    _require_ctx_13101()
+    return bool(helios_lib.isMaterialAutomatic(context, int(material_id)))
+
+
+def getPrimitiveDataLabelCountWrapper(context, label: str) -> int:
+    _require_ctx_13101()
+    return int(helios_lib.getPrimitiveDataLabelCount(context, label.encode('utf-8')))
+
+
+def copyMaterialDataWrapper(context, source_label: str, destination_label: str) -> None:
+    _require_ctx_13101()
+    helios_lib.copyMaterialData(context, source_label.encode('utf-8'), destination_label.encode('utf-8'))
+
+
+def doMaterialsHaveSameDataWrapper(context, material_label_1: str, material_label_2: str) -> bool:
+    _require_ctx_13101()
+    return bool(helios_lib.doMaterialsHaveSameData(context, material_label_1.encode('utf-8'),
+                                                   material_label_2.encode('utf-8')))

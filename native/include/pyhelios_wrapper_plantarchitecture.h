@@ -4,6 +4,14 @@
 #ifndef PYHELIOS_WRAPPER_PLANTARCHITECTURE_H
 #define PYHELIOS_WRAPPER_PLANTARCHITECTURE_H
 
+// Flat layouts shared with pyhelios/wrappers/UPlantArchitectureWrapper.py, which reads them back with
+// getPlantArchitectureMarshalLayout() and refuses to marshal through a library built with other sizes.
+#define PYHELIOS_JOINT_ID_SIZE 6
+#define PYHELIOS_ARTICULATION_LINK_INTS (3 + PYHELIOS_JOINT_ID_SIZE)
+#define PYHELIOS_LEAF_SHAPE_FLOATS 13
+// getFloralBudState(): per flower or fruit [organ_axis(3), organ_normal(3), FloralPlacement, collision_turn_axis(3), collision_turn_angle]
+#define PYHELIOS_FLORAL_ORGAN_STATE_FLOATS 11
+
 #include "pyhelios_wrapper_common.h"
 
 #ifdef PLANTARCHITECTURE_PLUGIN_AVAILABLE
@@ -536,8 +544,9 @@ PYHELIOS_API int setPlantLeafRoll(PlantArchitecture* plantarch, unsigned int pla
 
 /**
  * @brief Get the blade shape a leaf currently has (Phytomer::getLeafShape)
- * @param values Output: 12 floats {aspect_ratio, midrib_fold_fraction, longitudinal_curvature, longitudinal_curvature_exponent,
- *        lateral_curvature, petiole_roll, wave_period, wave_amplitude, roll_fraction, lattice_offset.x, lattice_offset.y, lattice_offset.z}
+ * @param values Output: PYHELIOS_LEAF_SHAPE_FLOATS (13) floats {aspect_ratio, midrib_fold_fraction, longitudinal_curvature, longitudinal_curvature_exponent,
+ *        lateral_curvature, petiole_roll, wave_period, wave_amplitude, roll_fraction, lattice_offset.x, lattice_offset.y, lattice_offset.z,
+ *        sweep_curvature (helios-core 1.3.101)}
  * @param subdivisions Output: 2 uints {subdivisions_x, subdivisions_y}
  */
 PYHELIOS_API int getLeafShape(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int leaf_index, float* values, unsigned int* subdivisions);
@@ -566,7 +575,7 @@ PYHELIOS_API unsigned int appendShootFromNodePositions(PlantArchitecture* planta
 
 /**
  * @brief Whether reshapeLeaf would keep the leaf's primitives for a new shape (Phytomer::canReshapeLeafInPlace)
- * @param values 12 floats in the getLeafShape layout
+ * @param values PYHELIOS_LEAF_SHAPE_FLOATS (13) floats in the getLeafShape layout
  * @param subdivisions 2 uints {subdivisions_x, subdivisions_y}
  * @param result Output: 1 if the primitives would be kept, 0 if the blade would be re-meshed
  * @return 0 on success, -1 on error
@@ -590,18 +599,18 @@ PYHELIOS_API float collisionClosestPointsSegmentTriangle(const float* p, const f
 
 //=============================================================================
 // helios-core 1.3.98: plant joint poses and articulation
-// joint = 5 uints [type, shootID, node_index, petiole_index, bud_index]
+// joint = 6 uints [type, shootID, node_index, petiole_index, bud_index, flower_index] (flower_index since 1.3.101)
 // pose  = 6 floats [pitch_degrees, yaw_degrees, roll_degrees, length_scale, bend_degrees, bend_lateral_degrees] (bends since 1.3.99)
 // frame = 13 floats [pivot(3), parent_axis(3), organ_axis(3), pitch_axis(3), length]
 //=============================================================================
 
-/** @brief PlantArchitecture::getPlantJoints(); returns 5*count uints, valid until the next call on this thread */
+/** @brief PlantArchitecture::getPlantJoints(); returns PYHELIOS_JOINT_ID_SIZE*count uints, valid until the next call on this thread */
 PYHELIOS_API unsigned int* getPlantJoints(PlantArchitecture* plantarch, unsigned int plantID, unsigned int* count);
 /** @brief PlantArchitecture::getPlantJointFrame() into frame_out[13] */
 PYHELIOS_API int getPlantJointFrame(PlantArchitecture* plantarch, unsigned int plantID, const unsigned int* joint, float* frame_out);
 /** @brief PlantArchitecture::setPlantJointPose() */
 PYHELIOS_API int setPlantJointPose(PlantArchitecture* plantarch, unsigned int plantID, const unsigned int* joint, const float* pose);
-/** @brief PlantArchitecture::setPlantJointPoses(); joints is 5*count uints, poses 6*count floats */
+/** @brief PlantArchitecture::setPlantJointPoses(); joints is PYHELIOS_JOINT_ID_SIZE*count uints, poses 6*count floats */
 PYHELIOS_API int setPlantJointPoses(PlantArchitecture* plantarch, unsigned int plantID, const unsigned int* joints, const float* poses, unsigned int count);
 /** @brief PlantArchitecture::setPlantJointLength() */
 PYHELIOS_API int setPlantJointLength(PlantArchitecture* plantarch, unsigned int plantID, const unsigned int* joint, float length);
@@ -619,7 +628,7 @@ PYHELIOS_API int bakePlantPose(PlantArchitecture* plantarch, unsigned int plantI
 /** @brief PlantArchitecture::getPlantArticulation(); caches the result on this thread. params = 14 USDExportParameters floats (see the .cpp) */
 PYHELIOS_API int computePlantArticulation(PlantArchitecture* plantarch, unsigned int plantID, const float* params, unsigned int solver_position_iterations,
                                           unsigned int* link_count, unsigned int* joint_count);
-/** @brief Copy cached links: link_ints[8*n], link_floats[14*n] */
+/** @brief Copy cached links: link_ints[PYHELIOS_ARTICULATION_LINK_INTS*n] = [type, parent, source_objID, joint(6)], link_floats[14*n] */
 PYHELIOS_API int copyPlantArticulationLinks(int* link_ints, float* link_floats, unsigned int link_count);
 /** @brief Name of a cached link; returns its full length */
 PYHELIOS_API int getPlantArticulationLinkName(unsigned int link_index, char* buffer, int buffer_size);
@@ -655,6 +664,54 @@ PYHELIOS_API int hasLeafMidrib(PlantArchitecture* plantarch, unsigned int plantI
 PYHELIOS_API int setGeometryUpdateScheduling(PlantArchitecture* plantarch, int update_frequency, int force_update_on_collision);
 /** @brief PlantArchitecture::setPetioleTipPosition(); tip_position is float[3] */
 PYHELIOS_API int setPetioleTipPosition(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, const float* tip_position);
+
+//=============================================================================
+// helios-core 1.3.101: floral bud prescription, leaf sweep, self-intersection pruning, leaf PAR.
+// A floral bud is addressed by (shootID, node_index, petiole_index, bud_index), as in its PLANT_JOINT_PEDUNCLE joint.
+//=============================================================================
+
+/** @brief Sizes of the flat layouts this library marshals: joint IDs (PYHELIOS_JOINT_ID_SIZE uints) and LeafShapeValues (PYHELIOS_LEAF_SHAPE_FLOATS floats) */
+PYHELIOS_API int getPlantArchitectureMarshalLayout(unsigned int* joint_id_size, unsigned int* leaf_shape_floats);
+/** @brief PlantArchitecture::setPeduncleTipPosition(); tip_position is float[3] */
+PYHELIOS_API int setPeduncleTipPosition(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                        const float* tip_position);
+/** @brief PlantArchitecture::setPeduncleNodePositions(); node_positions is 3*node_count floats, node_radii node_count floats */
+PYHELIOS_API int setPeduncleNodePositions(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                          const float* node_positions, const float* node_radii, int node_count);
+/** @brief PlantArchitecture::setPeduncleFlowerGeometry(); flower_bases and flower_rotations (pitch, yaw, roll in radians) are 3*flower_count floats */
+PYHELIOS_API int setPeduncleFlowerGeometry(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                           const float* flower_bases, const float* flower_rotations, const float* flower_sizes, int flower_count);
+/** @brief PlantArchitecture::setPeduncleFlowerCount() */
+PYHELIOS_API int setPeduncleFlowerCount(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                        unsigned int flower_count);
+/** @brief PlantArchitecture::setPetioleLeafSweep(); sweep_curvature in radians */
+PYHELIOS_API int setPetioleLeafSweep(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, float sweep_curvature);
+/** @brief PlantArchitecture::pruneSelfIntersectingShoots(); writes the number of cuts to cut_count */
+PYHELIOS_API int pruneSelfIntersectingShoots(PlantArchitecture* plantarch, unsigned int plantID, float clearance, unsigned int* cut_count);
+/** @brief PlantArchitecture::accumulateLeafPAR() */
+PYHELIOS_API int accumulateLeafPAR(PlantArchitecture* plantarch, float duration_hours);
+
+// Phytomer-level floral organ functions: they bypass the plant-level checks and the prescribed marking of PlantArchitecture::setPeduncle*()
+
+/** @brief Phytomer::pedicelHasJoint(); 1, 0, or -1 on error */
+PYHELIOS_API int pedicelHasJoint(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                 unsigned int flower_index);
+/**
+ * @brief Read FloralBud placement fields into bud_state[3] = {peduncle_placement (FloralPlacement), prescribed_flower_count, flower_sizes_prescribed (0 or 1)},
+ *        and the AxisRotation placement fields of each flower or fruit
+ * @return PYHELIOS_FLORAL_ORGAN_STATE_FLOATS*organ_count floats, valid until the next call on this thread; NULL when the bud has no flowers or fruit
+ */
+PYHELIOS_API float* getFloralBudState(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                      unsigned int* bud_state, unsigned int* organ_count);
+/** @brief Phytomer::moveFloralOrganToFrame(); organ_base, organ_axis and organ_normal are float[3], scale_change a factor > 0 */
+PYHELIOS_API int moveFloralOrganToFrame(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                        unsigned int flower_index, const float* organ_base, const float* organ_axis, const float* organ_normal, float scale_change);
+/** @brief Phytomer::replacePeduncleCenterline(); node_positions is 3*node_count floats */
+PYHELIOS_API int replacePeduncleCenterline(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                           const float* node_positions, const float* node_radii, int node_count);
+/** @brief Phytomer::recordFloralOrganCollisionTurn(); axis is float[3], angle in radians */
+PYHELIOS_API int recordFloralOrganCollisionTurn(PlantArchitecture* plantarch, unsigned int plantID, unsigned int shootID, unsigned int node_index, unsigned int petiole_index, unsigned int bud_index,
+                                                unsigned int flower_index, const float* axis, float angle);
 
 #ifdef __cplusplus
 }

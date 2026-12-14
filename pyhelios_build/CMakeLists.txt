@@ -139,6 +139,19 @@ if("leafoptics" IN_LIST PLUGINS)
     list(APPEND PYHELIOS_WRAPPER_SOURCES ../native/src/pyhelios_wrapper_leafoptics.cpp)
 endif()
 
+if("physicsengine" IN_LIST PLUGINS)
+    list(APPEND PYHELIOS_WRAPPER_SOURCES ../native/src/pyhelios_wrapper_physicsengine.cpp)
+endif()
+
+if("robotics" IN_LIST PLUGINS)
+    list(APPEND PYHELIOS_WRAPPER_SOURCES ../native/src/pyhelios_wrapper_robot.cpp)
+endif()
+
+# FruitHarvestTask is compiled into the robotics plug-in only when plantarchitecture is in the build
+if("robotics" IN_LIST PLUGINS AND "plantarchitecture" IN_LIST PLUGINS)
+    list(APPEND PYHELIOS_WRAPPER_SOURCES ../native/src/pyhelios_wrapper_robotics.cpp)
+endif()
+
 if("lidar" IN_LIST PLUGINS)
     list(APPEND PYHELIOS_WRAPPER_SOURCES ../native/src/pyhelios_wrapper_lidar.cpp)
 endif()
@@ -280,6 +293,17 @@ if(NOT DEFINED ENV{CIBUILDWHEEL})
 endif()
 
 if(NOT DEFINED ENV{CIBUILDWHEEL})
+    # The include directories and the PUBLIC definitions (HELIOS_ROBOTICS_CAMERA, HELIOS_ROBOTICS_RADIATION)
+    # reach the shim through the plug-in targets
+    if("physicsengine" IN_LIST PLUGINS)
+        target_link_libraries(pyhelios_interface PUBLIC physicsengine)
+    endif()
+    if("robotics" IN_LIST PLUGINS)
+        target_link_libraries(pyhelios_interface PUBLIC robotics)
+    endif()
+endif()
+
+if(NOT DEFINED ENV{CIBUILDWHEEL})
     if("lidar" IN_LIST PLUGINS)
         target_include_directories(pyhelios_interface PRIVATE
             ${BASE_DIRECTORY}/plugins/lidar/include
@@ -309,8 +333,7 @@ endif()
 
 if(NOT DEFINED ENV{CIBUILDWHEEL})
     if("simplecanopy" IN_LIST PLUGINS)
-        # SimpleCanopyModel.h includes the PlantArchitecture, CollisionDetection and
-        # BoundaryLayerConductanceModel headers.
+        # SimpleCanopyModel.h includes the plantarchitecture, collisiondetection and boundarylayerconductance headers
         target_include_directories(pyhelios_interface PRIVATE
             ${BASE_DIRECTORY}/plugins/simplecanopy/include
             ${BASE_DIRECTORY}/plugins/plantarchitecture/include
@@ -451,6 +474,18 @@ if("leafoptics" IN_LIST PLUGINS)
     )
 endif()
 
+if("physicsengine" IN_LIST PLUGINS)
+    target_include_directories(pyhelios_shared PRIVATE
+        ${BASE_DIRECTORY}/plugins/physicsengine/include
+    )
+endif()
+
+if("robotics" IN_LIST PLUGINS)
+    target_include_directories(pyhelios_shared PRIVATE
+        ${BASE_DIRECTORY}/plugins/robotics/include
+    )
+endif()
+
 if("lidar" IN_LIST PLUGINS)
     target_include_directories(pyhelios_shared PRIVATE
         ${BASE_DIRECTORY}/plugins/lidar/include
@@ -471,6 +506,7 @@ if("parameteroptimization" IN_LIST PLUGINS)
 endif()
 
 if("simplecanopy" IN_LIST PLUGINS)
+    # SimpleCanopyModel.h includes the plantarchitecture, collisiondetection and boundarylayerconductance headers
     target_include_directories(pyhelios_shared PRIVATE
         ${BASE_DIRECTORY}/plugins/simplecanopy/include
         ${BASE_DIRECTORY}/plugins/plantarchitecture/include
@@ -588,3 +624,65 @@ if("radiation" IN_LIST PLUGINS AND WIN32)
     )
 endif()
 
+# MuJoCo (physicsengine) is a shared library that must be found next to libhelios, so that the build's lib
+# directory still loads when it is moved or packaged
+if("physicsengine" IN_LIST PLUGINS AND TARGET mujoco::mujoco)
+    if(WIN32)
+        # MuJoCo builds mujoco.dll into the build directory's root, not into lib/ beside libhelios.dll
+        add_custom_command(TARGET pyhelios_shared POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:mujoco::mujoco>" "${CMAKE_BINARY_DIR}/lib/"
+            COMMENT "Copying the MuJoCo DLL next to libhelios"
+        )
+    elseif(APPLE)
+        set_property(TARGET pyhelios_shared APPEND PROPERTY BUILD_RPATH "@loader_path")
+        set_property(TARGET pyhelios_shared APPEND PROPERTY INSTALL_RPATH "@loader_path")
+    else()
+        set_property(TARGET pyhelios_shared APPEND PROPERTY BUILD_RPATH "$ORIGIN")
+        set_property(TARGET pyhelios_shared APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
+    endif()
+endif()
+
+#-------- SHARED OPENMP RUNTIME (macOS) ---------#
+# PyTorch, scikit-learn and conda each bring their own libomp, and two of them in one process abort it ("OMP: Error #15").
+# libhelios therefore does not link a particular libomp: its OpenMP symbols are looked up in whichever runtime the loader
+# (pyhelios/plugins/loader.py) has made available, and the runtime found here is recorded as the one to use when the process
+# has no other. Wheels are self-contained, so they leave this off.
+option(PYHELIOS_SHARE_OPENMP_RUNTIME "On macOS, use the OpenMP runtime already in the Python process" ON)
+set(PYHELIOS_OPENMP_RECORD "${CMAKE_BINARY_DIR}/lib/openmp_runtime.txt")
+file(REMOVE "${PYHELIOS_OPENMP_RECORD}")
+
+if(APPLE AND PYHELIOS_SHARE_OPENMP_RUNTIME AND NOT DEFINED ENV{CIBUILDWHEEL} AND TARGET OpenMP::OpenMP_CXX)
+    set(PYHELIOS_OPENMP_LIBRARY "")
+    foreach(CANDIDATE "${OpenMP_omp_LIBRARY}" "${OpenMP_libomp_LIBRARY}" "${OpenMP_iomp5_LIBRARY}")
+        if(NOT PYHELIOS_OPENMP_LIBRARY AND CANDIDATE MATCHES "\\.dylib$" AND EXISTS "${CANDIDATE}")
+            set(PYHELIOS_OPENMP_LIBRARY "${CANDIDATE}")
+        endif()
+    endforeach()
+
+    if(PYHELIOS_OPENMP_LIBRARY)
+        # Only the runtime's own symbols may stay undefined; any other missing symbol is still a link error
+        execute_process(COMMAND nm -gjU "${PYHELIOS_OPENMP_LIBRARY}" OUTPUT_VARIABLE OPENMP_SYMBOLS RESULT_VARIABLE NM_RESULT ERROR_QUIET)
+        string(REGEX MATCHALL "(^|\n)_[A-Za-z0-9_]+" OPENMP_SYMBOLS "${OPENMP_SYMBOLS}")
+        if(NOT NM_RESULT EQUAL 0 OR NOT OPENMP_SYMBOLS)
+            message(FATAL_ERROR "Could not list the symbols of the OpenMP runtime ${PYHELIOS_OPENMP_LIBRARY}. Set -DPYHELIOS_SHARE_OPENMP_RUNTIME=OFF to link it directly.")
+        endif()
+        set(OPENMP_LINK_OPTIONS "")
+        foreach(SYMBOL IN LISTS OPENMP_SYMBOLS)
+            string(STRIP "${SYMBOL}" SYMBOL)
+            string(APPEND OPENMP_LINK_OPTIONS "-Wl,-U,${SYMBOL}\n")
+        endforeach()
+        file(WRITE "${CMAKE_BINARY_DIR}/openmp_link_options.txt" "${OPENMP_LINK_OPTIONS}")
+        target_link_options(pyhelios_shared PRIVATE "@${CMAKE_BINARY_DIR}/openmp_link_options.txt")
+
+        # helios passes OpenMP on to everything that links it; leave it out of pyhelios_shared only
+        set_target_properties(pyhelios_shared PROPERTIES PYHELIOS_NO_OPENMP_LINK TRUE)
+        get_target_property(HELIOS_LINK_INTERFACE helios INTERFACE_LINK_LIBRARIES)
+        string(REPLACE "OpenMP::OpenMP_CXX" "$<$<NOT:$<BOOL:$<TARGET_PROPERTY:PYHELIOS_NO_OPENMP_LINK>>>:OpenMP::OpenMP_CXX>"
+            HELIOS_LINK_INTERFACE "${HELIOS_LINK_INTERFACE}")
+        set_target_properties(helios PROPERTIES INTERFACE_LINK_LIBRARIES "${HELIOS_LINK_INTERFACE}")
+
+        target_sources(pyhelios_shared PRIVATE ../native/src/pyhelios_openmp_compat.cpp)
+        file(WRITE "${PYHELIOS_OPENMP_RECORD}" "${PYHELIOS_OPENMP_LIBRARY}\n")
+        message(STATUS "PyHelios: libhelios uses the OpenMP runtime of the Python process, by default ${PYHELIOS_OPENMP_LIBRARY}")
+    endif()
+endif()

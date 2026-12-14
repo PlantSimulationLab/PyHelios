@@ -122,7 +122,7 @@ class TestPurePythonDefaultsAndValidation:
                                 wave_period=0.2, wave_amplitude=0.02, roll_fraction=0.5,
                                 subdivisions_x=6, subdivisions_y=8, lattice_offset=(0.01, 0.0, -0.02))
         values, subdivisions = shape.to_flat()
-        assert len(values) == 12 and subdivisions == [6, 8]
+        assert len(values) == 13 and subdivisions == [6, 8]  # sweep_curvature appended in helios-core 1.3.101
         back = LeafShapeValues.from_flat(values, subdivisions)
         assert back.roll_fraction == pytest.approx(0.5)
         assert back.lattice_offset == pytest.approx((0.01, 0.0, -0.02))

@@ -13492,4 +13492,94 @@ PYHELIOS_API uint64_t getSpectralTextureRevision(helios::Context* context) {
     }
 }
 
+// helios-core 1.3.101: material IDs, automatic materials, material data copies and primitive data label counts
+static thread_local std::vector<unsigned int> s_all_material_ids;
+
+PYHELIOS_API const unsigned int* getAllMaterialIDs(helios::Context* context, unsigned int* count) {
+    clearError();
+    try {
+        if (!count) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "ERROR (Context::getAllMaterialIDs): Count out-pointer is null"); return nullptr; }
+        *count = 0;
+        if (!context) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Context pointer is null"); return nullptr; }
+        s_all_material_ids = context->getAllMaterialIDs();
+        *count = static_cast<unsigned int>(s_all_material_ids.size());
+        return s_all_material_ids.empty() ? nullptr : s_all_material_ids.data();
+    } catch (const std::exception& e) {
+        setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (Context::getAllMaterialIDs): ") + e.what()); return nullptr;
+    } catch (...) {
+        setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (Context::getAllMaterialIDs): Unknown error."); return nullptr;
+    }
+}
+
+PYHELIOS_API void getPrimitiveMaterialIDs(helios::Context* context, const unsigned int* uuids, unsigned int count, unsigned int* material_ids) {
+    clearError();
+    try {
+        if (!context) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Context pointer is null"); return; }
+        if (count > 0 && (!uuids || !material_ids)) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "ERROR (Context::getPrimitiveMaterialIDs): Array pointer is null"); return; }
+        std::vector<uint> uuid_vector(uuids, uuids + count);
+        std::vector<uint> ids;
+        context->getPrimitiveMaterialIDs(uuid_vector, ids);
+        if (ids.size() != count) {
+            setError(PYHELIOS_ERROR_RUNTIME, "ERROR (Context::getPrimitiveMaterialIDs): Returned " + std::to_string(ids.size()) + " material IDs for " + std::to_string(count) + " primitives.");
+            return;
+        }
+        std::copy(ids.begin(), ids.end(), material_ids);
+    } catch (const std::exception& e) {
+        setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (Context::getPrimitiveMaterialIDs): ") + e.what());
+    } catch (...) {
+        setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (Context::getPrimitiveMaterialIDs): Unknown error.");
+    }
+}
+
+PYHELIOS_API int isMaterialAutomatic(helios::Context* context, unsigned int material_id) {
+    clearError();
+    try {
+        if (!context) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Context pointer is null"); return 0; }
+        return context->isMaterialAutomatic(material_id) ? 1 : 0;
+    } catch (const std::exception& e) {
+        setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (Context::isMaterialAutomatic): ") + e.what()); return 0;
+    } catch (...) {
+        setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (Context::isMaterialAutomatic): Unknown error."); return 0;
+    }
+}
+
+PYHELIOS_API unsigned long long getPrimitiveDataLabelCount(helios::Context* context, const char* label) {
+    clearError();
+    try {
+        if (!context) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Context pointer is null"); return 0; }
+        if (!label) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "ERROR (Context::getPrimitiveDataLabelCount): Label is null"); return 0; }
+        return static_cast<unsigned long long>(context->getPrimitiveDataLabelCount(label));
+    } catch (const std::exception& e) {
+        setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (Context::getPrimitiveDataLabelCount): ") + e.what()); return 0;
+    } catch (...) {
+        setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (Context::getPrimitiveDataLabelCount): Unknown error."); return 0;
+    }
+}
+
+PYHELIOS_API void copyMaterialData(helios::Context* context, const char* source_label, const char* destination_label) {
+    clearError();
+    try {
+        if (!context) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Context pointer is null"); return; }
+        if (!source_label || !destination_label) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "ERROR (Context::copyMaterialData): Label is null"); return; }
+        context->copyMaterialData(std::string(source_label), std::string(destination_label));
+    } catch (const std::exception& e) {
+        setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (Context::copyMaterialData): ") + e.what());
+    } catch (...) {
+        setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (Context::copyMaterialData): Unknown error.");
+    }
+}
+
+PYHELIOS_API int doMaterialsHaveSameData(helios::Context* context, const char* material_label_1, const char* material_label_2) {
+    clearError();
+    try {
+        if (!context) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Context pointer is null"); return 0; }
+        if (!material_label_1 || !material_label_2) { setError(PYHELIOS_ERROR_INVALID_PARAMETER, "ERROR (Context::doMaterialsHaveSameData): Label is null"); return 0; }
+        return context->doMaterialsHaveSameData(std::string(material_label_1), std::string(material_label_2)) ? 1 : 0;
+    } catch (const std::exception& e) {
+        setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (Context::doMaterialsHaveSameData): ") + e.what()); return 0;
+    } catch (...) {
+        setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (Context::doMaterialsHaveSameData): Unknown error."); return 0;
+    }
+}
+
 } //extern "C"

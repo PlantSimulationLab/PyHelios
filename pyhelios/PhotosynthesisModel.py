@@ -6,6 +6,9 @@ plugin, enabling simulation of plant photosynthesis processes using both empiric
 and mechanistic models.
 """
 
+import math
+import numbers
+from dataclasses import dataclass
 from typing import List, Optional, Union
 from .Context import Context, check_context_alive
 from .wrappers import UPhotosynthesisWrapper as photosynthesis_wrapper
@@ -55,6 +58,79 @@ AVAILABLE_C4_SPECIES = [
     "Maize_Massad2007",
     "Sorghum_GEMINI2026",  # also accepted as "Sorghum" (helios-core 1.3.96)
 ]
+
+
+@dataclass
+class LeafNitrogenPhotosynthesisScaling:
+    """
+    Scaling of a leaf's photosynthetic capacities with its nitrogen content per unit leaf area.
+
+    The capacities at the 25 C reference temperature are scaled by the leaf's photosynthetic
+    nitrogen relative to that of the leaves the base model coefficients were calibrated on::
+
+        f = (N - N_structural_gN_m2) / (N_reference_gN_m2 - N_structural_gN_m2)
+
+    where ``N`` is the leaf's nitrogen per unit area (g N/m^2). Vcmax, Rd and TPU (and, for the
+    C4 model, Vpmax and the PEP regeneration rate Vpr) are multiplied by ``f``, and Jmax by
+    ``f ** Jmax_exponent``. A leaf at ``N_reference_gN_m2`` gets the base coefficients unchanged; a
+    leaf holding more gets capacities above them (``f > 1``). Temperature-response shapes, the
+    quantum efficiency, the light-response curvature and the mesophyll conductance are unchanged.
+    Used with :meth:`PhotosynthesisModel.enableLeafNitrogenScaling`.
+
+    Attributes:
+        N_reference_gN_m2: Nitrogen per unit leaf area (g N/m^2) of the leaves the base
+            coefficients describe. No default: the species library does not record it, so it must
+            come from the measurements the coefficients were taken from or a comparable source.
+            Must be finite and greater than ``N_structural_gN_m2``.
+        N_structural_gN_m2: Nitrogen per unit leaf area (g N/m^2) held outside the photosynthetic
+            machinery. A leaf with this much nitrogen or less has no photosynthetic capacity. Must be
+            finite and non-negative, and should lie below the lowest nitrogen a living leaf holds (for
+            the PlantArchitecture nitrogen model, its minimum leaf nitrogen per area).
+        Jmax_exponent: Exponent applied to the scaling factor for Jmax. The default of 1 keeps the
+            ratio of Jmax to Vcmax of the base coefficients; Walker et al. (2014, Ecology and
+            Evolution 4:3218) found Jmax to scale with Vcmax raised to the power 0.89 across species.
+            Must be finite and positive.
+
+    Raises:
+        ValueError: If a field is not a number or breaks the rules above (checked at construction
+            and again by :meth:`PhotosynthesisModel.enableLeafNitrogenScaling`)
+
+    Example:
+        >>> scaling = LeafNitrogenPhotosynthesisScaling(N_reference_gN_m2=1.8, N_structural_gN_m2=0.4)
+    """
+    N_reference_gN_m2: float
+    N_structural_gN_m2: float
+    Jmax_exponent: float = 1.0
+
+    def __post_init__(self):
+        self.validate()
+
+    def validate(self) -> None:
+        """Raise ``ValueError`` if the parameters are not usable (mirrors the native validate())."""
+        for name in ("N_reference_gN_m2", "N_structural_gN_m2", "Jmax_exponent"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, numbers.Real):
+                raise ValueError(f"LeafNitrogenPhotosynthesisScaling.{name} must be a number, got {type(value).__name__}")
+        if not math.isfinite(self.N_structural_gN_m2) or self.N_structural_gN_m2 < 0:
+            raise ValueError("LeafNitrogenPhotosynthesisScaling.N_structural_gN_m2 must be finite and non-negative, "
+                             f"got {self.N_structural_gN_m2} g N/m^2")
+        if not math.isfinite(self.N_reference_gN_m2) or self.N_reference_gN_m2 <= self.N_structural_gN_m2:
+            raise ValueError(f"LeafNitrogenPhotosynthesisScaling.N_reference_gN_m2 ({self.N_reference_gN_m2} g N/m^2) must be "
+                             f"finite and greater than N_structural_gN_m2 ({self.N_structural_gN_m2} g N/m^2), since the "
+                             "capacities are scaled by the leaf's photosynthetic nitrogen relative to that of the reference leaves")
+        if not math.isfinite(self.Jmax_exponent) or self.Jmax_exponent <= 0:
+            raise ValueError(f"LeafNitrogenPhotosynthesisScaling.Jmax_exponent must be finite and positive, got {self.Jmax_exponent}")
+
+
+def _require_uuid_list(uuids) -> List[int]:
+    if isinstance(uuids, bool) or not isinstance(uuids, (list, tuple)):
+        raise ValueError(f"uuids must be a list or tuple of ints, got {type(uuids).__name__}")
+    if not uuids:
+        raise ValueError("uuids must not be empty")
+    for uuid in uuids:
+        if isinstance(uuid, bool) or not isinstance(uuid, numbers.Integral) or not 0 <= uuid <= 0xFFFFFFFF:
+            raise ValueError(f"Each UUID must be a non-negative int, got {uuid!r}")
+    return [int(u) for u in uuids]
 
 
 class PhotosynthesisModel:
@@ -330,6 +406,75 @@ class PhotosynthesisModel:
             raise ValueError("setCm requires a non-empty list of UUIDs.")
         self._check_context_alive()
         photosynthesis_wrapper.setCm(self._native_ptr, cm, uuids)
+
+    def enableLeafNitrogenScaling(self, scaling: LeafNitrogenPhotosynthesisScaling, uuids: List[int]) -> None:
+        """
+        Scale the photosynthetic capacities of primitives with their leaf nitrogen content (helios-core v1.3.101+).
+
+        At each :meth:`run`, the Farquhar or C4 coefficients that apply to each of these primitives
+        are scaled by its nitrogen per unit leaf area, as described in
+        :class:`LeafNitrogenPhotosynthesisScaling`. The nitrogen (g N/m^2) is read from the float
+        primitive data ``"leaf_nitrogen_gN_m2"`` if the primitive has it, and otherwise from the
+        float object data ``"leaf_nitrogen_gN_m2"`` of its parent object, which the PlantArchitecture
+        nitrogen model writes for each leaf in ``initializeNitrogenPools()`` and at every
+        ``advanceTime()``. A primitive with neither raises an error at :meth:`run`, not here, so
+        enable the scaling only for leaf primitives. A leaf whose nitrogen is at or below
+        ``N_structural_gN_m2`` has no photosynthetic capacity, which is reported as a warning.
+
+        Notes:
+            - Scaling applies to the Farquhar and C4 models; under the empirical model a primitive
+              with scaling raises an error at :meth:`run`.
+            - Calling again for a primitive replaces its scaling. Primitives added later, such as new
+              leaves of a growing plant, run with the unscaled coefficients until this is called for
+              them, so call it for all current leaves before each run.
+            - :meth:`getFarquharModelCoefficients` and :meth:`getC4ModelCoefficients` return the
+              coefficients before scaling. Request the optional outputs ``"Vcmax25"``, ``"Jmax25"``
+              and (C4 model) ``"Vpmax25"`` with :meth:`exportResults` to get the scaled values at 25 C
+              each primitive was evaluated with.
+            - Do not also scale the coefficients by the PlantArchitecture ``"nitrogen_stress_factor"``,
+              which would count the leaf nitrogen twice.
+
+        Args:
+            scaling: Reference and structural leaf nitrogen of the scaling
+            uuids: UUIDs of the primitives to scale (a non-empty list of ints)
+
+        Raises:
+            ValueError: If ``scaling`` is not a valid :class:`LeafNitrogenPhotosynthesisScaling` or
+                ``uuids`` is not a non-empty list of non-negative ints
+            HeliosError: If a primitive does not exist
+            NotImplementedError: If the native library predates helios-core v1.3.101
+
+        Example:
+            >>> scaling = LeafNitrogenPhotosynthesisScaling(N_reference_gN_m2=1.8, N_structural_gN_m2=0.4)
+            >>> photosynthesis.enableLeafNitrogenScaling(scaling, leaf_uuids)
+            >>> photosynthesis.exportResults("Vcmax25")  # the scaled Vcmax at 25 C of each leaf
+            >>> photosynthesis.runForPrimitives(leaf_uuids)
+        """
+        if not isinstance(scaling, LeafNitrogenPhotosynthesisScaling):
+            raise ValueError(f"scaling must be a LeafNitrogenPhotosynthesisScaling, got {type(scaling).__name__}")
+        scaling.validate()
+        uuid_list = _require_uuid_list(uuids)
+        self._check_context_alive()
+        photosynthesis_wrapper.enableLeafNitrogenScaling(
+            self._native_ptr, float(scaling.N_reference_gN_m2), float(scaling.N_structural_gN_m2),
+            float(scaling.Jmax_exponent), uuid_list,
+        )
+
+    def disableLeafNitrogenScaling(self, uuids: List[int]) -> None:
+        """
+        Stop scaling the photosynthetic capacities of primitives with their leaf nitrogen content (helios-core v1.3.101+).
+
+        Args:
+            uuids: UUIDs of the primitives (a non-empty list of ints). Primitives without leaf
+                nitrogen scaling are ignored.
+
+        Raises:
+            ValueError: If ``uuids`` is not a non-empty list of non-negative ints
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        uuid_list = _require_uuid_list(uuids)
+        self._check_context_alive()
+        photosynthesis_wrapper.disableLeafNitrogenScaling(self._native_ptr, uuid_list)
 
     # Model Execution
     def run(self):
@@ -688,7 +833,10 @@ class PhotosynthesisModel:
 
         Calls the native ``PhotosynthesisModel::optionalOutputPrimitiveData()``. Labels include
         ``"Ci"``, ``"limitation_state"`` and ``"electron_transport_ratio"`` (plus ``"Gamma_CO2"``
-        for the Farquhar model and ``"Cm"``/``"Vp"`` for the C4 model).
+        for the Farquhar model and ``"Cm"``/``"Vp"`` for the C4 model), and ``"Vcmax25"``,
+        ``"Jmax25"`` and (C4 model) ``"Vpmax25"`` (helios-core 1.3.101): the capacities at 25 C each
+        primitive was evaluated with, after any leaf nitrogen scaling
+        (:meth:`enableLeafNitrogenScaling`), in umol/m²/s.
         ``electron_transport_ratio`` is the relative light saturation Ja/Je of van der Tol et al.
         (2014): the electron transport used by carbon metabolism divided by its light-limited
         potential. It is 1 in the dark, falls as light saturates photosynthesis, is written by

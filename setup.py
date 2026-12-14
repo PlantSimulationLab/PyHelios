@@ -194,7 +194,8 @@ class CustomBuildPy(build_py):
             if system == 'Windows':
                 patterns = ['*.dll']
             elif system == 'Darwin':
-                patterns = ['*.dylib']
+                # openmp_runtime.txt: the OpenMP runtime a source build uses by default (read by pyhelios/plugins/loader.py)
+                patterns = ['*.dylib', 'openmp_runtime.txt']
             else:
                 patterns = ['*.so', '*.so.*']
 
@@ -235,6 +236,7 @@ package_data = {
         'plugins/*.so',
         'plugins/*.so.*',
         'plugins/*.dylib',
+        'plugins/openmp_runtime.txt',
         'assets/build/lib/images/*',
         'assets/build/plugins/*/shaders/*',
         'assets/build/plugins/*/textures/*',
@@ -314,6 +316,17 @@ setup(
         ],
         'build': [
             'cmake',
+        ],
+        # pyhelios.robotlearning: vector environments for training, policy export to ONNX, and movies
+        'rl': [
+            'gymnasium>=0.29',
+            'stable-baselines3>=2.0',
+            'onnx',
+            'onnxscript',
+            'imageio>=2.28',
+            'imageio-ffmpeg',
+            # the three-level harvester's scheduler (CP-SAT)
+            'ortools>=9.10',
         ],
     },
     

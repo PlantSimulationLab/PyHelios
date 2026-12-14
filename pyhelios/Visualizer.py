@@ -9,6 +9,8 @@ import logging
 import math
 import numbers
 import ctypes
+from dataclasses import dataclass, field
+from enum import IntEnum
 from typing import List, Optional, Union, Tuple
 
 import numpy as np
@@ -52,6 +54,221 @@ def _resolve_user_path(path: str) -> str:
 class VisualizerError(Exception):
     """Raised when Visualizer operations fail."""
     pass
+
+
+class LightSourceType(IntEnum):
+    """Shape of a Visualizer light source (helios-core v1.3.101+), as returned by
+    :meth:`Visualizer.getLightSourceType`."""
+    #: Sphere that emits uniformly from its surface in all directions
+    SPHERE = 0
+    #: Rectangle that emits from one face (toward +z before rotation)
+    RECTANGLE = 1
+    #: Disk that emits from one face (toward +z before rotation)
+    DISK = 2
+
+
+class PathTraceDevice(IntEnum):
+    """Device a path-traced render runs on (:attr:`PathTraceSettings.device`)."""
+    #: A GPU when a usable one is found (through Vulkan), otherwise the CPU
+    AUTO = 0
+    #: The CPU, on all its cores
+    CPU = 1
+    #: A GPU through Vulkan compute; raises an error, giving the reason, if no usable Vulkan GPU is found
+    VULKAN = 2
+
+
+class PathTraceViewTransform(IntEnum):
+    """How a path-traced PNG or JPEG image turns radiance into displayed colors
+    (:attr:`PathTraceSettings.view_transform`)."""
+    #: Exposure, then clip to 1 and sRGB-encode. Colors below 1 are reproduced exactly (suits colormaps).
+    STANDARD = 0
+    #: Approximation of Blender's default "AgX" view: highlights roll off toward white instead of clipping
+    AGX = 1
+
+
+class PathTracePixelFilter(IntEnum):
+    """How the samples of a path-traced pixel are spread over the image (:attr:`PathTraceSettings.pixel_filter`)."""
+    #: Uniformly over the pixel
+    BOX = 0
+    #: Over the pixel and its neighbours with Blackman-Harris weights (Cycles' default)
+    BLACKMAN_HARRIS = 1
+
+
+_UINT32_MAX = 2**32 - 1
+
+
+def _is_real(value) -> bool:
+    """True for a real number (including numpy scalars) that is not a bool."""
+    return isinstance(value, numbers.Real) and not isinstance(value, (bool, np.bool_))
+
+
+def _check_real(value, name: str) -> None:
+    if not _is_real(value):
+        raise ValueError(f"{name} must be a number, got {type(value).__name__}")
+
+
+def _check_bool(value, name: str) -> None:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a bool, got {type(value).__name__}")
+
+
+def _check_uint(value, name: str) -> None:
+    """Reject what ctypes would silently wrap into an unsigned 32-bit integer."""
+    if not isinstance(value, numbers.Integral) or isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{name} must be an integer, got {type(value).__name__}")
+    if value < 0 or value > _UINT32_MAX:
+        raise ValueError(f"{name} must lie between 0 and {_UINT32_MAX}, got {value}")
+
+
+def _coerce_enum(value, enum_type, name: str):
+    """Return ``value`` as a member of ``enum_type``, accepting the member itself or its integer value."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be a {enum_type.__name__}, got {type(value).__name__}")
+    try:
+        return enum_type(value)
+    except ValueError:
+        valid = ", ".join(f"{member.name}={member.value}" for member in enum_type)
+        raise ValueError(f"{name} must be one of {valid}, got {value}") from None
+
+
+@dataclass
+class PathTraceSettings:
+    """Settings of a path-traced render, for :meth:`Visualizer.renderPathTraced` (helios-core v1.3.101+).
+
+    The defaults are those of the C++ ``Visualizer::PathTraceSettings``.
+
+    Attributes:
+        samples_per_pixel: Number of light paths traced through each pixel (default 64). The noise falls
+            as one over the square root of the number.
+        max_bounces: Number of times a light path may be reflected or transmitted after the first surface
+            it meets (default 8). 0 gives direct lighting only.
+        exposure_stops: Exposure in stops applied before the view transform of a PNG or JPEG image, each
+            stop doubling the brightness (default 0). Not applied to an EXR image. The OpenGL exposure set by
+            :meth:`Visualizer.setExposure` does not affect path-traced images.
+        seed: Seed of the random numbers (default 0). The same scene, view, lighting and settings give the
+            same image on the same device.
+        device: :class:`PathTraceDevice` to render on (default AUTO: a usable Vulkan GPU, else the CPU).
+            :meth:`Visualizer.getLastPathTraceDevice` reports the device a render used.
+        hardware_ray_tracing: Whether a GPU with ray-tracing hardware (Vulkan ray queries) uses it (default True).
+        view_transform: :class:`PathTraceViewTransform` of a PNG or JPEG image (default AGX). Use STANDARD
+            when colors carry meaning, such as primitives colored by data with a colormap.
+        pixel_filter: :class:`PathTracePixelFilter` (default BLACKMAN_HARRIS).
+        filter_width: Half-width in pixels of the Blackman-Harris filter (default 1.5); must be positive.
+        aperture_diameter: Diameter of the lens aperture in scene units (default 0, a pinhole with everything
+            in focus); a larger aperture gives depth of field.
+        focus_distance: Distance along the viewing direction to the plane in focus, in scene units (default 0,
+            which focuses on the camera's look-at point).
+        write_aovs: Whether an EXR image also holds albedo, shading normal, depth ("Z") and Context UUID plus
+            one ("primitive") channels (default False). Only for EXR images.
+        denoise: Whether to pass the image through the Visualizer's own denoiser (default True).
+        draw_overlays: Whether a PNG or JPEG image shows the Visualizer's overlays (colorbar, text, watermark)
+            over the rendered scene (default True). EXR images never have them.
+
+    Example:
+        >>> settings = PathTraceSettings(samples_per_pixel=128, exposure_stops=-5.0)
+        >>> settings.device = PathTraceDevice.CPU
+    """
+    samples_per_pixel: int = 64
+    max_bounces: int = 8
+    exposure_stops: float = 0.0
+    seed: int = 0
+    device: PathTraceDevice = PathTraceDevice.AUTO
+    hardware_ray_tracing: bool = True
+    view_transform: PathTraceViewTransform = PathTraceViewTransform.AGX
+    pixel_filter: PathTracePixelFilter = PathTracePixelFilter.BLACKMAN_HARRIS
+    filter_width: float = 1.5
+    aperture_diameter: float = 0.0
+    focus_distance: float = 0.0
+    write_aovs: bool = False
+    denoise: bool = True
+    draw_overlays: bool = True
+
+    def __post_init__(self):
+        self.validate()
+
+    def validate(self) -> None:
+        """Check the field types, and convert integer enum values to their enum members.
+
+        Value ranges that need the scene (for example a positive ``filter_width``) are checked by the
+        native library when rendering.
+
+        Raises:
+            ValueError: If a field has the wrong type, an unsigned field is negative or too large, or an
+                enum field is not one of its values
+        """
+        for name in ("samples_per_pixel", "max_bounces", "seed"):
+            _check_uint(getattr(self, name), f"PathTraceSettings.{name}")
+        for name in ("exposure_stops", "filter_width", "aperture_diameter", "focus_distance"):
+            _check_real(getattr(self, name), f"PathTraceSettings.{name}")
+        for name in ("hardware_ray_tracing", "write_aovs", "denoise", "draw_overlays"):
+            _check_bool(getattr(self, name), f"PathTraceSettings.{name}")
+        self.device = _coerce_enum(self.device, PathTraceDevice, "PathTraceSettings.device")
+        self.view_transform = _coerce_enum(self.view_transform, PathTraceViewTransform, "PathTraceSettings.view_transform")
+        self.pixel_filter = _coerce_enum(self.pixel_filter, PathTracePixelFilter, "PathTraceSettings.pixel_filter")
+
+
+def _default_ground_color() -> RGBcolor:
+    return RGBcolor(0.55, 0.45, 0.35)
+
+
+@dataclass
+class PathTraceNishitaSky:
+    """Settings of the physical sky of path-traced renders, for :meth:`Visualizer.setPathTraceSkyNishita`
+    (helios-core v1.3.101+).
+
+    The parameters have the meanings of those of the Nishita sky texture in Blender. The sun lies in the
+    direction set by :meth:`Visualizer.setLightDirection`. The defaults are those of the C++
+    ``Visualizer::PathTraceNishitaSky``: a clear day at sea level.
+
+    Attributes:
+        strength: Multiplier of the whole sky, sun included (default 1).
+        sun_intensity: Multiplier of the sun disc only (default 1). 0.8 brings the sunlight close to Blender's.
+        sun_disc: Whether the sky includes the sun disc, which then lights the scene and is seen by the
+            camera (default True).
+        sun_angular_diameter_degrees: Angular diameter of the sun disc in **degrees** (default 0.545), which
+            sets how soft shadow edges are. Must lie strictly between 0 and 180.
+        altitude: Height of the observer above sea level in meters, from 0 to below 60 km (default 0).
+        air_density: Multiplier of the density of air molecules (default 1). Not negative.
+        dust_density: Multiplier of the density of aerosols (default 1, a clear day); larger values give a
+            hazier sky and a dimmer sun. Not negative.
+        ozone_density: Multiplier of the density of ozone (default 1). Not negative.
+        ground_color: RGBcolor (sRGB-encoded) of the ground below the horizon, used as its albedo (default a
+            mid soil brown, RGBcolor(0.55, 0.45, 0.35)).
+        fade_ground_in_view: Whether the camera, looking below the horizon past the scene, sees the horizon's
+            color fade to black as in Blender rather than the ground itself (default True). Light reaching
+            surfaces from the ground is the same either way.
+
+    Example:
+        >>> sky = PathTraceNishitaSky(dust_density=2.0)  # a little hazier than a clear day
+        >>> vis.setPathTraceSkyNishita(sky)
+    """
+    strength: float = 1.0
+    sun_intensity: float = 1.0
+    sun_disc: bool = True
+    sun_angular_diameter_degrees: float = 0.545
+    altitude: float = 0.0
+    air_density: float = 1.0
+    dust_density: float = 1.0
+    ozone_density: float = 1.0
+    ground_color: RGBcolor = field(default_factory=_default_ground_color)
+    fade_ground_in_view: bool = True
+
+    def __post_init__(self):
+        self.validate()
+
+    def validate(self) -> None:
+        """Check the field types. Value ranges are checked by the native library.
+
+        Raises:
+            ValueError: If a field has the wrong type
+        """
+        for name in ("strength", "sun_intensity", "sun_angular_diameter_degrees", "altitude", "air_density",
+                     "dust_density", "ozone_density"):
+            _check_real(getattr(self, name), f"PathTraceNishitaSky.{name}")
+        for name in ("sun_disc", "fade_ground_in_view"):
+            _check_bool(getattr(self, name), f"PathTraceNishitaSky.{name}")
+        if not isinstance(self.ground_color, RGBcolor):
+            raise ValueError(f"PathTraceNishitaSky.ground_color must be an RGBcolor, got {type(self.ground_color).__name__}")
 
 
 class Visualizer:
@@ -894,7 +1111,12 @@ class Visualizer:
     def setLightIntensityFactor(self, intensity_factor: float) -> None:
         """
         Set light intensity scaling factor.
-        
+
+        Scales the directional light and the ambient light. It does **not** scale the sphere,
+        rectangle and disk light sources (helios-core v1.3.101+), whose brightness is set for each
+        one with :meth:`setLightSourceIntensity`. :meth:`setExposure` brightens or darkens the whole
+        image.
+
         Args:
             intensity_factor: Light intensity scaling factor (typically 0.1 to 10.0)
             
@@ -1476,6 +1698,10 @@ class Visualizer:
         the Context carry the face normal replicated across their vertices and render
         identically either way.
 
+        The setting applies to the OpenGL view and to path-traced renders
+        (:meth:`renderPathTraced`), which smooth the same geometry; in path-traced renders
+        it removes the pattern of triangles from the highlights of leaves.
+
         Raises:
             VisualizerError: If the operation fails
 
@@ -1494,7 +1720,8 @@ class Visualizer:
         Select flat (per-face) shading.
 
         Useful for alpha-masked cutout geometry such as leaf textures, where interpolated
-        normals can look worse than a single flat normal per face.
+        normals can look worse than a single flat normal per face. Applies to the OpenGL view
+        and to path-traced renders (:meth:`renderPathTraced`).
 
         Raises:
             VisualizerError: If the operation fails
@@ -1698,8 +1925,12 @@ class Visualizer:
         """
         Get RGB pixel data from the current window.
 
-        Data is stored as r-g-b * column * row, so indices (0,1,2) are the RGB values for row 0
-        column 0, indices (3,4,5) are row 0 column 1, and so on.
+        Data is stored as r-g-b * column * row, with row 0 at the TOP of the image, so indices
+        (0,1,2) are the RGB values for row 0 column 0 (the top-left pixel), indices (3,4,5) are row 0
+        column 1, and so on. This is the orientation of an image saved by :meth:`printWindow` and of
+        :meth:`getPixelUUIDs` and :meth:`getDepthImage`, so the same index is the same pixel in all
+        of them. Before helios-core v1.3.101 the rows were returned bottom-up (row 0 at the bottom
+        of the image); code that flipped them to compensate must stop doing so.
 
         This reads back the frame last rendered and renders nothing itself, so call
         :meth:`plotUpdate` (or :meth:`plotOnce`) first. As of helios-core v1.3.97 a
@@ -1796,7 +2027,9 @@ class Visualizer:
 
         Returns:
             Tuple of ``(depth_pixels, width, height)``. ``depth_pixels`` is row-major with
-            row 0 at the BOTTOM of the image. ``width`` and ``height`` are the framebuffer
+            row 0 at the TOP of the image, the orientation of :meth:`getDepthImage`,
+            :meth:`getPixelUUIDs` and :meth:`getWindowPixelsRGB` (before helios-core v1.3.101,
+            row 0 was at the bottom). ``width`` and ``height`` are the framebuffer
             dimensions (see :meth:`getFramebufferSize`), which are larger than the window
             on a high-DPI display.
 
@@ -2325,6 +2558,10 @@ class Visualizer:
             To animate a changing Context, just call buildContextGeometry()
             and plotUpdate() each frame without clearing; additions, deletions
             and modifications are all picked up automatically.
+
+        Note:
+            Light sources (:meth:`addSphereLightSource` and the like) are not geometry
+            and are left in place; remove them with :meth:`deleteLightSource`.
 
         Raises:
             VisualizerError: If operation fails
@@ -3321,6 +3558,938 @@ class Visualizer:
             return metrics
         except Exception as e:
             raise VisualizerError(f"Failed to get point rendering metrics: {e}")
+
+    # ------------------------------------------------------------------
+    # helios-core v1.3.101: light color, light sources, depth pre-pass,
+    # geometry preparation and path-traced rendering
+    # ------------------------------------------------------------------
+
+    #: Shape of a sphere light source (see :class:`LightSourceType`)
+    LIGHT_SOURCE_SPHERE = LightSourceType.SPHERE
+    #: Shape of a rectangle light source
+    LIGHT_SOURCE_RECTANGLE = LightSourceType.RECTANGLE
+    #: Shape of a disk light source
+    LIGHT_SOURCE_DISK = LightSourceType.DISK
+
+    def _call_native(self, action: str, function, *args):
+        """Call a native wrapper function on this visualizer, raising VisualizerError on failure.
+
+        NotImplementedError (a library that predates the function) is passed through unchanged.
+        """
+        if self.visualizer is None:
+            raise VisualizerError("Visualizer has been destroyed")
+        try:
+            return function(self.visualizer, *args)
+        except NotImplementedError:
+            raise
+        except Exception as e:
+            raise VisualizerError(f"Failed to {action}: {e}") from e
+
+    @staticmethod
+    def _check_type(value, expected, name: str) -> None:
+        if not isinstance(value, expected):
+            raise ValueError(f"{name} must be a {expected.__name__}, got {type(value).__name__}")
+
+    @staticmethod
+    def _check_light_id(light_id) -> None:
+        _check_uint(light_id, "light_id")
+
+    def getLightDirection(self) -> vec3:
+        """
+        Get the direction of the directional light.
+
+        Returns:
+            Unit vector pointing from the scene toward the light source (the direction given to
+            :meth:`setLightDirection`, normalized).
+
+        Raises:
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the operation fails
+
+        Example:
+            >>> vis.setLightDirection(vec3(0, 0, 2))
+            >>> vis.getLightDirection()  # vec3(0, 0, 1)
+        """
+        return vec3(*self._call_native("get light direction", visualizer_wrapper.get_light_direction))
+
+    def setLightColor(self, color: RGBcolor) -> None:
+        """
+        Set the color of the directional light.
+
+        The color tints the light that arrives directly from the directional light (the diffuse and
+        specular shading). The ambient light is not affected: its colors are set with
+        :meth:`setAmbientColors`. Setting the color to black therefore turns the directional light off
+        and leaves the ambient light, which together with :meth:`addSphereLightSource`,
+        :meth:`addRectangleLightSource` or :meth:`addDiskLightSource` gives a scene lit only by lamps.
+        Has no effect with ``LIGHTING_NONE``.
+
+        Args:
+            color: Color of the directional light. The default is a warm white, RGBcolor(1.0, 0.9, 0.8).
+
+        Raises:
+            ValueError: If color is not an RGBcolor
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the operation fails
+
+        Example:
+            >>> vis.setLightColor(RGBcolor(0, 0, 0))  # light the scene with light sources only
+        """
+        self._check_type(color, RGBcolor, "Light color")
+        self._call_native("set light color", visualizer_wrapper.set_light_color, (color.r, color.g, color.b))
+
+    def getLightColor(self) -> RGBcolor:
+        """
+        Get the color of the directional light.
+
+        Returns:
+            Color of the directional light (default RGBcolor(1.0, 0.9, 0.8))
+
+        Raises:
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the operation fails
+        """
+        return RGBcolor(*self._call_native("get light color", visualizer_wrapper.get_light_color))
+
+    def addSphereLightSource(self, position: vec3, radius: float) -> int:
+        """
+        Add a sphere light source, which emits uniformly from its surface in all directions.
+
+        Light sources illuminate the scene but are not themselves drawn, and they have an effect only
+        with ``LIGHTING_PHONG`` or ``LIGHTING_PHONG_SHADOWED`` (with the latter they cast shadows). The
+        light a surface receives falls off with distance and with the angle of the surface to the source.
+
+        The default intensity is 1, which is the brightness of the source's **surface**, not of the light
+        it casts: a sphere of radius R at a distance d lights a surface facing it as the directional light
+        does only when its intensity is (d/R)**2. A small source that is to light a scene from a distance
+        therefore needs a large intensity; set it with :meth:`setLightSourceIntensity`.
+
+        At most 25 light sources can exist at a time.
+
+        Args:
+            position: Center of the sphere
+            radius: Radius of the sphere, in scene units. Must be positive.
+
+        Returns:
+            Identifier of the light source. It stays valid until the source is deleted, and is not reused
+            or changed when other sources are deleted.
+
+        Raises:
+            ValueError: If position is not a vec3 or radius is not a number
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the native call fails (for example a non-positive radius or a 26th source)
+
+        Example:
+            >>> vis.setLightingModel("phong")
+            >>> lamp = vis.addSphereLightSource(vec3(0, 0, 2), 0.1)
+            >>> vis.setLightSourceIntensity(lamp, (2 / 0.1) ** 2)  # as bright as the sun at 2 m
+        """
+        self._check_type(position, vec3, "Position")
+        _check_real(radius, "Radius")
+        return self._call_native("add sphere light source", visualizer_wrapper.add_sphere_light_source,
+                                 position.to_list(), radius)
+
+    def addRectangleLightSource(self, position: vec3, size: vec2, rotation: vec3) -> int:
+        """
+        Add a rectangular light source, which emits from one face only, like a diffuse panel.
+
+        Before rotation the rectangle lies in the x-y plane and emits **upward, toward +z**; nothing is lit
+        from behind the emitting face. To hang a panel above a scene and point it down, pass
+        ``rotation=vec3(math.pi, 0, 0)``. The conventions are those of the radiation model's
+        ``addRectangleRadiationSource()``.
+
+        The intensity (default 1, set with :meth:`setLightSourceIntensity`) is the brightness of the
+        panel's surface; see :meth:`addSphereLightSource` for what that means for a small or distant source.
+        At most 25 light sources can exist at a time.
+
+        Args:
+            position: Center of the rectangle
+            size: Length of the rectangle along its x-axis (``.x``) and y-axis (``.y``) before rotation.
+                Both must be positive.
+            rotation: Rotation in **radians** about the x-, then y-, then z-axis, each following the
+                right-hand rule. This is a vec3 of three angles, not a SphericalCoord.
+
+        Returns:
+            Identifier of the light source (stable until it is deleted)
+
+        Raises:
+            ValueError: If position or rotation is not a vec3, or size is not a vec2
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the native call fails (for example a non-positive size)
+
+        Example:
+            >>> import math
+            >>> panel = vis.addRectangleLightSource(vec3(0, 0, 2), vec2(1, 0.5), vec3(math.pi, 0, 0))
+        """
+        self._check_type(position, vec3, "Position")
+        self._check_type(size, vec2, "Size")
+        self._check_type(rotation, vec3, "Rotation")
+        return self._call_native("add rectangle light source", visualizer_wrapper.add_rectangle_light_source,
+                                 position.to_list(), size.to_list(), rotation.to_list())
+
+    def addDiskLightSource(self, position: vec3, radius: float, rotation: vec3) -> int:
+        """
+        Add a disk light source, which emits from one face only.
+
+        Before rotation the disk lies in the x-y plane and emits **upward, toward +z**; nothing is lit from
+        behind the emitting face. To point it down, pass ``rotation=vec3(math.pi, 0, 0)``. The conventions
+        are those of the radiation model's ``addDiskRadiationSource()``.
+
+        The intensity (default 1, set with :meth:`setLightSourceIntensity`) is the brightness of the disk's
+        surface; see :meth:`addSphereLightSource`. At most 25 light sources can exist at a time.
+
+        Args:
+            position: Center of the disk
+            radius: Radius of the disk, in scene units. Must be positive.
+            rotation: Rotation in **radians** about the x-, then y-, then z-axis (a vec3 of three angles,
+                not a SphericalCoord)
+
+        Returns:
+            Identifier of the light source (stable until it is deleted)
+
+        Raises:
+            ValueError: If position or rotation is not a vec3, or radius is not a number
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the native call fails
+
+        Example:
+            >>> import math
+            >>> spot = vis.addDiskLightSource(vec3(0, 0, 1.5), 0.2, vec3(math.pi, 0, 0))
+        """
+        self._check_type(position, vec3, "Position")
+        _check_real(radius, "Radius")
+        self._check_type(rotation, vec3, "Rotation")
+        return self._call_native("add disk light source", visualizer_wrapper.add_disk_light_source,
+                                 position.to_list(), radius, rotation.to_list())
+
+    def deleteLightSource(self, light_id: int) -> None:
+        """
+        Delete a light source. The identifiers of the other light sources do not change.
+
+        Args:
+            light_id: Identifier of the light source
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier
+        """
+        self._check_light_id(light_id)
+        self._call_native("delete light source", visualizer_wrapper.delete_light_source, light_id)
+
+    def doesLightSourceExist(self, light_id: int) -> bool:
+        """
+        Check whether a light source exists.
+
+        Args:
+            light_id: Identifier of the light source
+
+        Returns:
+            True if a light source with this identifier exists
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the operation fails
+        """
+        self._check_light_id(light_id)
+        return self._call_native("query light source", visualizer_wrapper.does_light_source_exist, light_id)
+
+    def getAllLightSourceIDs(self) -> List[int]:
+        """
+        Get the identifiers of all sphere, rectangle and disk light sources that exist.
+
+        Returns:
+            Identifiers in increasing order
+
+        Raises:
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the operation fails
+        """
+        return self._call_native("get light source IDs", visualizer_wrapper.get_all_light_source_ids)
+
+    def getLightSourceType(self, light_id: int) -> LightSourceType:
+        """
+        Get the shape of a light source.
+
+        Args:
+            light_id: Identifier of the light source
+
+        Returns:
+            LightSourceType.SPHERE, RECTANGLE or DISK (an IntEnum, equal to 0, 1 or 2)
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier
+        """
+        self._check_light_id(light_id)
+        return LightSourceType(self._call_native("get light source type", visualizer_wrapper.get_light_source_type, light_id))
+
+    def setLightSourcePosition(self, light_id: int, position: vec3) -> None:
+        """
+        Set the position of the center of a light source.
+
+        Args:
+            light_id: Identifier of the light source
+            position: New center of the light source
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer or position is not a vec3
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier
+        """
+        self._check_light_id(light_id)
+        self._check_type(position, vec3, "Position")
+        self._call_native("set light source position", visualizer_wrapper.set_light_source_vector,
+                          light_id, "Position", position.to_list())
+
+    def getLightSourcePosition(self, light_id: int) -> vec3:
+        """
+        Get the position of the center of a light source.
+
+        Args:
+            light_id: Identifier of the light source
+
+        Returns:
+            Center of the light source
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier
+        """
+        self._check_light_id(light_id)
+        return vec3(*self._call_native("get light source position", visualizer_wrapper.get_light_source_vector,
+                                       light_id, "Position", 3))
+
+    def setLightSourceRotation(self, light_id: int, rotation: vec3) -> None:
+        """
+        Set the rotation of a rectangle or disk light source, replacing the rotation it had.
+
+        Args:
+            light_id: Identifier of a rectangle or disk light source. A sphere has no orientation, and
+                giving one raises an error.
+            rotation: Rotation in **radians** about the x-, then y-, then z-axis, applied to the source
+                lying in the x-y plane and emitting toward +z. ``vec3(math.pi, 0, 0)`` points it down.
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer or rotation is not a vec3
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier, or it is a sphere
+        """
+        self._check_light_id(light_id)
+        self._check_type(rotation, vec3, "Rotation")
+        self._call_native("set light source rotation", visualizer_wrapper.set_light_source_vector,
+                          light_id, "Rotation", rotation.to_list())
+
+    def getLightSourceRotation(self, light_id: int) -> vec3:
+        """
+        Get the rotation of a rectangle or disk light source.
+
+        Args:
+            light_id: Identifier of a rectangle or disk light source
+
+        Returns:
+            Rotation in **radians** about the x-, then y-, then z-axis
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier, or it is a sphere
+        """
+        self._check_light_id(light_id)
+        return vec3(*self._call_native("get light source rotation", visualizer_wrapper.get_light_source_vector,
+                                       light_id, "Rotation", 3))
+
+    def setLightSourceRadius(self, light_id: int, radius: float) -> None:
+        """
+        Set the radius of a sphere or disk light source. The size of a rectangle is set with
+        :meth:`setLightSourceSize`.
+
+        Args:
+            light_id: Identifier of a sphere or disk light source
+            radius: Radius in scene units. Must be positive.
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer or radius is not a number
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the native call fails (unknown identifier, a rectangle, or a non-positive radius)
+        """
+        self._check_light_id(light_id)
+        _check_real(radius, "Radius")
+        self._call_native("set light source radius", visualizer_wrapper.set_light_source_scalar,
+                          light_id, "Radius", radius)
+
+    def getLightSourceRadius(self, light_id: int) -> float:
+        """
+        Get the radius of a sphere or disk light source.
+
+        Args:
+            light_id: Identifier of a sphere or disk light source
+
+        Returns:
+            Radius in scene units
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier, or it is a rectangle
+        """
+        self._check_light_id(light_id)
+        return self._call_native("get light source radius", visualizer_wrapper.get_light_source_scalar,
+                                 light_id, "Radius")
+
+    def setLightSourceSize(self, light_id: int, size: vec2) -> None:
+        """
+        Set the size of a rectangular light source. The size of a sphere or disk is set with
+        :meth:`setLightSourceRadius`.
+
+        Args:
+            light_id: Identifier of a rectangular light source
+            size: Length along its x-axis (``.x``) and y-axis (``.y``) before rotation. Both must be positive.
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer or size is not a vec2
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the native call fails (unknown identifier, not a rectangle, or a non-positive size)
+        """
+        self._check_light_id(light_id)
+        self._check_type(size, vec2, "Size")
+        self._call_native("set light source size", visualizer_wrapper.set_light_source_vector,
+                          light_id, "Size", size.to_list())
+
+    def getLightSourceSize(self, light_id: int) -> vec2:
+        """
+        Get the size of a rectangular light source.
+
+        Args:
+            light_id: Identifier of a rectangular light source
+
+        Returns:
+            Length along its x-axis (``.x``) and y-axis (``.y``) before rotation
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier, or it is not a rectangle
+        """
+        self._check_light_id(light_id)
+        return vec2(*self._call_native("get light source size", visualizer_wrapper.get_light_source_vector,
+                                       light_id, "Size", 2))
+
+    def setLightSourceColor(self, light_id: int, color: RGBcolor) -> None:
+        """
+        Set the color of the light a light source emits (default white).
+
+        Args:
+            light_id: Identifier of the light source
+            color: Color of the emitted light
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer or color is not an RGBcolor
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier
+        """
+        self._check_light_id(light_id)
+        self._check_type(color, RGBcolor, "Color")
+        self._call_native("set light source color", visualizer_wrapper.set_light_source_vector,
+                          light_id, "Color", (color.r, color.g, color.b))
+
+    def getLightSourceColor(self, light_id: int) -> RGBcolor:
+        """
+        Get the color of the light a light source emits.
+
+        Args:
+            light_id: Identifier of the light source
+
+        Returns:
+            Color of the emitted light
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier
+        """
+        self._check_light_id(light_id)
+        return RGBcolor(*self._call_native("get light source color", visualizer_wrapper.get_light_source_vector,
+                                           light_id, "Color", 3))
+
+    def setLightSourceIntensity(self, light_id: int, intensity: float) -> None:
+        """
+        Set the intensity of a light source.
+
+        The intensity is the brightness of the **surface** of the source, as the flux of a radiation model
+        source is the flux leaving its surface. A surface whose whole view is filled by a source of
+        intensity 1 is lit as it is by the directional light shining straight onto it, and a source that
+        fills a fraction of that view lights it by that fraction. Making a source larger at the same
+        intensity therefore makes the scene brighter, and a small source that is to light a scene from a
+        distance needs a large intensity: a sphere of radius R at a distance d lights a surface facing it
+        as the directional light does when its intensity is (d/R)**2.
+
+        :meth:`setLightIntensityFactor` does not scale the light sources; :meth:`setExposure` brightens or
+        darkens the whole image.
+
+        Args:
+            light_id: Identifier of the light source
+            intensity: Surface brightness of the source (default 1). Must not be negative.
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer or intensity is not a number
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier, or the intensity is negative
+
+        Example:
+            >>> lamp = vis.addSphereLightSource(vec3(0, 0, 1), 0.05)
+            >>> vis.setLightSourceIntensity(lamp, (1.0 / 0.05) ** 2)  # 400
+        """
+        self._check_light_id(light_id)
+        _check_real(intensity, "Intensity")
+        self._call_native("set light source intensity", visualizer_wrapper.set_light_source_scalar,
+                          light_id, "Intensity", intensity)
+
+    def getLightSourceIntensity(self, light_id: int) -> float:
+        """
+        Get the intensity (surface brightness) of a light source.
+
+        Args:
+            light_id: Identifier of the light source
+
+        Returns:
+            Intensity of the light source
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier
+        """
+        self._check_light_id(light_id)
+        return self._call_native("get light source intensity", visualizer_wrapper.get_light_source_scalar,
+                                 light_id, "Intensity")
+
+    def enableLightSource(self, light_id: int) -> None:
+        """
+        Turn a light source on. A source is on when it is added; turning it off with
+        :meth:`disableLightSource` and on again keeps everything set for it, and its identifier.
+
+        Args:
+            light_id: Identifier of the light source
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier
+        """
+        self._check_light_id(light_id)
+        self._call_native("enable light source", visualizer_wrapper.light_source_switch, "EnableLightSource", light_id)
+
+    def disableLightSource(self, light_id: int) -> None:
+        """
+        Turn a light source off without deleting it.
+
+        A source that is off gives no light and costs nothing to draw. Its position, size, color,
+        intensity and identifier are kept, and it still counts toward the 25 light sources that can exist.
+
+        Args:
+            light_id: Identifier of the light source
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier
+        """
+        self._check_light_id(light_id)
+        self._call_native("disable light source", visualizer_wrapper.light_source_switch, "DisableLightSource", light_id)
+
+    def isLightSourceEnabled(self, light_id: int) -> bool:
+        """
+        Check whether a light source is on.
+
+        Args:
+            light_id: Identifier of the light source
+
+        Returns:
+            True if the light source is on
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier
+        """
+        self._check_light_id(light_id)
+        return bool(self._call_native("query light source", visualizer_wrapper.light_source_switch,
+                                      "IsLightSourceEnabled", light_id))
+
+    def enableLightSourceShadows(self, light_id: int) -> None:
+        """
+        Let a light source cast shadows (the default).
+
+        A light source casts shadows only with ``LIGHTING_PHONG_SHADOWED``, as the directional light does,
+        from a shadow map of the scene seen from its center that is redrawn only when the geometry or the
+        source changes.
+
+        Args:
+            light_id: Identifier of the light source
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier
+        """
+        self._check_light_id(light_id)
+        self._call_native("enable light source shadows", visualizer_wrapper.light_source_switch,
+                          "EnableLightSourceShadows", light_id)
+
+    def disableLightSourceShadows(self, light_id: int) -> None:
+        """
+        Stop a light source from casting shadows. Its light then passes through the geometry, which
+        saves the cost of its shadow map.
+
+        Args:
+            light_id: Identifier of the light source
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier
+        """
+        self._check_light_id(light_id)
+        self._call_native("disable light source shadows", visualizer_wrapper.light_source_switch,
+                          "DisableLightSourceShadows", light_id)
+
+    def isLightSourceShadowEnabled(self, light_id: int) -> bool:
+        """
+        Check whether a light source casts shadows.
+
+        Args:
+            light_id: Identifier of the light source
+
+        Returns:
+            True if the light source casts shadows when the lighting model is ``LIGHTING_PHONG_SHADOWED``
+
+        Raises:
+            ValueError: If light_id is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If no light source has this identifier
+        """
+        self._check_light_id(light_id)
+        return bool(self._call_native("query light source shadows", visualizer_wrapper.light_source_switch,
+                                      "IsLightSourceShadowEnabled", light_id))
+
+    def setLightSourceShadowResolution(self, resolution: int) -> None:
+        """
+        Set the resolution of the shadow maps of all light sources.
+
+        Each light source that casts shadows has a shadow map of six square faces. A higher resolution
+        gives sharper shadows and takes more memory: about 4 bytes per texel per face, which is 24 MB per
+        source at the default of 1024 and 600 MB for 25 sources.
+
+        Args:
+            resolution: Side length of each face in texels (default 1024). At least 16 and no more than the
+                largest texture the graphics driver supports.
+
+        Raises:
+            ValueError: If resolution is not a non-negative integer
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the resolution is out of range
+        """
+        _check_uint(resolution, "Shadow resolution")
+        self._call_native("set light source shadow resolution",
+                          visualizer_wrapper.set_light_source_shadow_resolution, resolution)
+
+    def getLightSourceShadowResolution(self) -> int:
+        """
+        Get the resolution of the shadow maps of the light sources.
+
+        Returns:
+            Side length of each face of a shadow map, in texels
+
+        Raises:
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the operation fails
+        """
+        return self._call_native("get light source shadow resolution",
+                                 visualizer_wrapper.get_light_source_shadow_resolution)
+
+    def enableDepthPrepass(self) -> None:
+        """
+        Draw the depth of the opaque surfaces ahead of the colors when a lighting model is active
+        (the default).
+
+        With ``LIGHTING_PHONG`` or ``LIGHTING_PHONG_SHADOWED`` most of the cost of a frame is lighting
+        fragments, and where surfaces overlap on screen (as the leaves of a canopy do) most of them are
+        hidden. The pre-pass records the nearest opaque surface at each pixel first, so hidden fragments
+        are rejected before they are lit: a scene of many overlapping surfaces draws several times faster,
+        a scene with none slightly slower. The image is the same, except that a partly transparent fragment
+        drawn before a surface behind it shows the background where it could otherwise show a surface
+        farther away.
+
+        Raises:
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the operation fails
+        """
+        self._call_native("enable depth pre-pass", visualizer_wrapper.call_no_argument, "EnableDepthPrepass")
+
+    def disableDepthPrepass(self) -> None:
+        """
+        Draw each frame in a single pass, lighting every fragment whether or not it ends up visible.
+
+        Raises:
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the operation fails
+        """
+        self._call_native("disable depth pre-pass", visualizer_wrapper.call_no_argument, "DisableDepthPrepass")
+
+    def isDepthPrepassEnabled(self) -> bool:
+        """
+        Check whether the depth pre-pass is enabled.
+
+        Returns:
+            True if the depth pre-pass is enabled (the default)
+
+        Raises:
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the operation fails
+        """
+        return bool(self._call_native("query depth pre-pass", visualizer_wrapper.call_no_argument, "IsDepthPrepassEnabled"))
+
+    def prepareContextGeometry(self) -> None:
+        """
+        Do the part of :meth:`plotUpdate` that brings the Context geometry into the visualizer, which
+        needs no OpenGL.
+
+        The next :meth:`plotUpdate` then skips this work, unless the Context geometry has changed in the
+        meantime. This lets the work be done ahead of time, or on another thread, so that rendering several
+        visualizers one after another is limited by the time to draw rather than by the time to update each
+        one. Only :meth:`plotUpdate` needs the thread that owns the OpenGL contexts.
+
+        This may be called at the same time for different visualizers only when each has a different
+        Context, and nothing else may be done with the visualizer or its Context during the call. A change
+        made after this call to material data, or to which primitives are colored by data, may not appear
+        until the plotUpdate() after next, so call this just before :meth:`plotUpdate`.
+
+        Raises:
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the operation fails
+
+        Example:
+            >>> vis.buildContextGeometry(context)
+            >>> vis.prepareContextGeometry()
+            >>> vis.plotUpdate()
+        """
+        self._check_context_alive()
+        self._call_native("prepare Context geometry", visualizer_wrapper.call_no_argument, "PrepareContextGeometry")
+
+    def makeContextCurrent(self) -> None:
+        """
+        Make this visualizer's OpenGL context the current one.
+
+        Each visualizer has its own OpenGL context, so several can be alive together. Drawing, reading
+        images and destruction do this themselves. Call it before any other method that touches the GPU,
+        such as one that adds a texture, if another visualizer has been used since this one was.
+
+        Raises:
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the operation fails
+        """
+        self._call_native("make OpenGL context current", visualizer_wrapper.call_no_argument, "MakeContextCurrent")
+
+    def setPathTraceSkyUniform(self, color: RGBcolor, strength: float = 1.0) -> None:
+        """
+        Light path-traced renders (:meth:`renderPathTraced`) with a sky of the same radiance in every
+        direction.
+
+        The sky lights the scene from every direction that geometry does not block, and the camera sees it
+        where no geometry is in view. The default sky is white with strength 1. This replaces a physical
+        sky set by :meth:`setPathTraceSkyNishita`.
+
+        Args:
+            color: Color of the sky, sRGB-encoded as other Helios colors are
+            strength: Radiance of the sky for a white color, in W m^-2 sr^-1 (or any consistent unit,
+                with the exposure adjusted to suit). Must not be negative.
+
+        Raises:
+            ValueError: If color is not an RGBcolor or strength is not a number
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the strength is negative or not finite
+
+        Example:
+            >>> vis.setPathTraceSkyUniform(RGBcolor(0.55, 0.7, 1.0), 30.0)  # blue sky
+        """
+        self._check_type(color, RGBcolor, "Sky color")
+        _check_real(strength, "Sky strength")
+        self._call_native("set uniform path-trace sky", visualizer_wrapper.set_path_trace_sky_uniform,
+                          (color.r, color.g, color.b), strength)
+
+    def setPathTraceSkyNishita(self, sky: Optional[PathTraceNishitaSky] = None) -> None:
+        """
+        Light path-traced renders with a physical sky computed for the sun's position.
+
+        Sunlight is scattered by air molecules and aerosols and absorbed by ozone (after Nishita et al.,
+        1993), giving a blue sky that whitens toward the horizon and a sun that dims and reddens as it sets.
+        The sun lies in the direction set by :meth:`setLightDirection`. Below the horizon is a ground of
+        ``sky.ground_color`` that lights surfaces from below. This replaces a uniform sky set by
+        :meth:`setPathTraceSkyUniform`.
+
+        Radiance is on the scale of Blender's Nishita sky: a white surface in noon sun is near 50, so an
+        exposure of about -5 stops (:attr:`PathTraceSettings.exposure_stops`) suits a sunlit scene.
+
+        The sky includes its own sun, so a render with this sky and a sun from :meth:`setPathTraceSun`
+        raises an error; call :meth:`disablePathTraceSun` first.
+
+        Args:
+            sky: Densities, sun settings and ground color. None (the default) uses the physical sky of a
+                clear day at sea level, the same as ``PathTraceNishitaSky()``.
+
+        Raises:
+            ValueError: If sky is not a PathTraceNishitaSky, or one of its fields has the wrong type
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If a sky setting is out of range (checked by the native library)
+
+        Example:
+            >>> vis.setLightDirection(vec3(0.4, -0.3, 0.3))
+            >>> vis.setPathTraceSkyNishita(PathTraceNishitaSky(dust_density=2.0))
+        """
+        if sky is None:
+            self._call_native("set physical path-trace sky", visualizer_wrapper.set_path_trace_sky_nishita_default)
+            return
+        self._check_type(sky, PathTraceNishitaSky, "Sky")
+        sky.validate()
+        c = sky.ground_color
+        self._call_native("set physical path-trace sky", visualizer_wrapper.set_path_trace_sky_nishita,
+                          sky.strength, sky.sun_intensity, sky.sun_disc, sky.sun_angular_diameter_degrees,
+                          sky.altitude, sky.air_density, sky.dust_density, sky.ozone_density,
+                          (c.r, c.g, c.b), sky.fade_ground_in_view)
+
+    def setPathTraceSun(self, color: RGBcolor, irradiance: float, angular_diameter_degrees: float = 0.545) -> None:
+        """
+        Light path-traced renders with the sun, a disc in the direction set by :meth:`setLightDirection`.
+
+        The sun disc lights the scene but is not drawn where the camera sees the sky. Use it with a uniform
+        sky (:meth:`setPathTraceSkyUniform`); a physical sky (:meth:`setPathTraceSkyNishita`) has its own sun,
+        and rendering with both raises an error.
+
+        Args:
+            color: Color of the sunlight, sRGB-encoded as other Helios colors are
+            irradiance: Irradiance of the sun for a white color on a surface facing it, in W m^-2 (or any
+                consistent unit). Must not be negative.
+            angular_diameter_degrees: Angular diameter of the sun disc in **degrees** (default 0.545, about
+                the real sun's), which sets how soft shadow edges are. Must lie strictly between 0 and 180.
+
+        Raises:
+            ValueError: If color is not an RGBcolor, or irradiance or angular_diameter_degrees is not a number
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If irradiance or the angular diameter is out of range
+
+        Example:
+            >>> vis.setPathTraceSkyUniform(RGBcolor(0.55, 0.7, 1.0), 30.0)
+            >>> vis.setPathTraceSun(RGBcolor(1, 1, 1), 800.0)
+        """
+        self._check_type(color, RGBcolor, "Sun color")
+        _check_real(irradiance, "Sun irradiance")
+        _check_real(angular_diameter_degrees, "Sun angular diameter")
+        self._call_native("set path-trace sun", visualizer_wrapper.set_path_trace_sun,
+                          (color.r, color.g, color.b), irradiance, angular_diameter_degrees)
+
+    def disablePathTraceSun(self) -> None:
+        """
+        Stop lighting path-traced renders with the sun of :meth:`setPathTraceSun` (the default).
+
+        Raises:
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the operation fails
+        """
+        self._call_native("disable path-trace sun", visualizer_wrapper.disable_path_trace_sun)
+
+    def renderPathTraced(self, output_file: str, settings: Optional[PathTraceSettings] = None) -> None:
+        """
+        Render the current view by path tracing and write it to an image file.
+
+        The scene is traced as the Visualizer shows it: the same camera, the same Context primitives with
+        the same colors (colormap colors included) and textures, and texture transparency. Call
+        :meth:`buildContextGeometry` first; :meth:`plotUpdate` is not needed. Surfaces are thin two-sided
+        sheets with their color as albedo: a glossy dielectric coat over a diffuse layer that reflects and,
+        optionally, transmits light. They are lit by the sky (:meth:`setPathTraceSkyUniform`, white with
+        strength 1 by default, or :meth:`setPathTraceSkyNishita`) and the sun (:meth:`setPathTraceSun`, or
+        the sun of the physical sky), including light reflected and transmitted between surfaces.
+        :meth:`enableSmoothShading` / :meth:`disableSmoothShading` and :meth:`disableNormalMaps` apply here
+        as in the OpenGL view. The light sources (:meth:`addSphereLightSource` and the like) and the OpenGL
+        lighting settings (:meth:`setLightColor`, :meth:`setLightIntensityFactor`, :meth:`setExposure`,
+        ambient colors) do not affect path-traced renders; only the light direction is shared.
+
+        The coat and transmission are set per material with Context material data, via
+        ``Context.setMaterialData(material_label, label, value)``; every label is optional:
+
+        - ``render_roughness`` (float, 0 to 1, default 0.5): roughness of the coat, mirror-like (0) to
+          fully rough (1).
+        - ``render_specular`` (float, 0 to 1, default 0.5): strength of the coat (reflectance at normal
+          incidence 0.08 times this); 0 gives a matte surface.
+        - ``render_transmission`` (float, 0 to 1, default 0): fraction of the light reaching the diffuse
+          layer that is transmitted to the other side.
+        - ``render_transmission_color`` (vec3, sRGB-encoded, default the surface's color): color of
+          transmitted light.
+
+        Pass the float labels as Python floats (``0.0``, not ``0``): ``setMaterialData`` stores a Python
+        int as int data, and a label of the wrong type stops the render with an error naming the material.
+        ``Context.getPrimitiveMaterialLabel(uuid)`` gives the material of a primitive.
+
+        The image format follows the extension: ``.png`` and ``.jpg``/``.jpeg`` hold the radiance times
+        2**exposure_stops passed through the view transform, with the Visualizer's overlays; ``.exr`` holds
+        linear radiance (and with ``write_aovs`` albedo, normal, depth and primitive channels). The image has
+        the resolution of the framebuffer (:meth:`getFramebufferSize`).
+
+        Only Context primitives are traced; geometry added directly to the Visualizer (coordinate axes,
+        grid wireframes) does not appear, and a warning gives its count. Colors are used as reflectances,
+        so the image does not match the OpenGL view pixel for pixel.
+
+        Args:
+            output_file: Path of the image file (.png, .jpg, .jpeg or .exr), absolute or relative to the
+                current working directory
+            settings: Samples, bounces, exposure, seed, device, view transform, pixel filter, lens and output
+                options. None (the default) uses ``PathTraceSettings()``, which renders on a GPU where one is
+                usable (``device=PathTraceDevice.AUTO``).
+
+        Raises:
+            ValueError: If output_file is not a non-empty string, settings is not a PathTraceSettings, or a
+                setting has the wrong type
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the render fails, including errors the native library reports for the
+                settings, the file extension, material data, or a physical sky combined with
+                setPathTraceSun()
+
+        Example:
+            >>> vis.buildContextGeometry(context)
+            >>> vis.setPathTraceSkyNishita()
+            >>> vis.renderPathTraced("canopy.png", PathTraceSettings(samples_per_pixel=64, exposure_stops=-5.0))
+            >>> vis.getLastPathTraceDevice()
+            'vulkan'
+        """
+        if not isinstance(output_file, str) or not output_file:
+            raise ValueError("output_file must be a non-empty string")
+        if settings is None:
+            settings = PathTraceSettings()
+        self._check_type(settings, PathTraceSettings, "Settings")
+        settings.validate()
+        self._check_context_alive()
+        resolved = _resolve_user_path(output_file)
+        self._call_native("render path-traced image", visualizer_wrapper.render_path_traced, resolved,
+                          settings.samples_per_pixel, settings.max_bounces, settings.exposure_stops, settings.seed,
+                          int(settings.device), settings.hardware_ray_tracing, int(settings.view_transform),
+                          int(settings.pixel_filter), settings.filter_width, settings.aperture_diameter,
+                          settings.focus_distance, settings.write_aovs, settings.denoise, settings.draw_overlays)
+
+    def getLastPathTraceDevice(self) -> str:
+        """
+        Get the name of the device the last path-traced render ran on.
+
+        Returns:
+            ``"cpu"``, ``"vulkan"`` (a GPU, rays traced in software) or ``"vulkan (hardware ray tracing)"``;
+            an empty string before the first render
+
+        Raises:
+            NotImplementedError: If the library predates helios-core v1.3.101
+            VisualizerError: If the operation fails
+        """
+        return self._call_native("get last path-trace device", visualizer_wrapper.get_last_path_trace_device)
 
     def __del__(self):
         """Destructor to ensure proper cleanup."""

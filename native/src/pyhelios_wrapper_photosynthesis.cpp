@@ -1397,6 +1397,54 @@ using pyhelios_photosynthesis_internal::unpackC4Coefficients;
         }
     }
 
+    //=============================================================================
+    // Leaf nitrogen scaling of photosynthetic capacities (helios-core v1.3.101+)
+    //=============================================================================
+
+    PYHELIOS_API void enablePhotosynthesisLeafNitrogenScaling(PhotosynthesisModel* photosynthesis_model, float N_reference_gN_m2, float N_structural_gN_m2, float Jmax_exponent,
+                                                              const unsigned int* uuids, unsigned int uuid_count) {
+        clearError();
+        try {
+            if (!photosynthesis_model) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "PhotosynthesisModel pointer is null");
+                return;
+            }
+            if (uuid_count > 0 && !uuids) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "UUIDs array is null");
+                return;
+            }
+            // The constructor and enableLeafNitrogenScaling() validate the parameters; both run inside this try so their errors reach Python.
+            LeafNitrogenPhotosynthesisScaling scaling(N_reference_gN_m2, N_structural_gN_m2);
+            scaling.Jmax_exponent = Jmax_exponent;
+            std::vector<uint> uuid_vector(uuids, uuids + uuid_count);
+            photosynthesis_model->enableLeafNitrogenScaling(scaling, uuid_vector);
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (PhotosynthesisModel::enableLeafNitrogenScaling): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (PhotosynthesisModel::enableLeafNitrogenScaling): Unknown error.");
+        }
+    }
+
+    PYHELIOS_API void disablePhotosynthesisLeafNitrogenScaling(PhotosynthesisModel* photosynthesis_model, const unsigned int* uuids, unsigned int uuid_count) {
+        clearError();
+        try {
+            if (!photosynthesis_model) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "PhotosynthesisModel pointer is null");
+                return;
+            }
+            if (uuid_count > 0 && !uuids) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "UUIDs array is null");
+                return;
+            }
+            std::vector<uint> uuid_vector(uuids, uuids + uuid_count);
+            photosynthesis_model->disableLeafNitrogenScaling(uuid_vector);
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (PhotosynthesisModel::disableLeafNitrogenScaling): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (PhotosynthesisModel::disableLeafNitrogenScaling): Unknown error.");
+        }
+    }
+
 } // extern "C"
 
 #endif // PHOTOSYNTHESIS_PLUGIN_AVAILABLE

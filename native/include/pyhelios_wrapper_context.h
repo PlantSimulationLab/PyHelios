@@ -3265,6 +3265,23 @@ PYHELIOS_API uint64_t getPrimitiveDataRevision(helios::Context* context, const c
 /** @brief Context::getSpectralTextureRevision(): counter advanced whenever a primitive's spectral texture or palette changes */
 PYHELIOS_API uint64_t getSpectralTextureRevision(helios::Context* context);
 
+//=============================================================================
+// helios-core 1.3.101: material IDs, automatic materials, material data copies and primitive data label counts
+//=============================================================================
+
+/** @brief Context::getAllMaterialIDs(): IDs of every material, including the default and automatic ones, in ascending order. Valid until the next call on this thread. */
+PYHELIOS_API const unsigned int* getAllMaterialIDs(helios::Context* context, unsigned int* count);
+/** @brief Context::getPrimitiveMaterialIDs(): material ID of each of count primitives, written to material_ids[count] in the order of uuids */
+PYHELIOS_API void getPrimitiveMaterialIDs(helios::Context* context, const unsigned int* uuids, unsigned int count, unsigned int* material_ids);
+/** @brief Context::isMaterialAutomatic(): 1 for the default material and automatic materials ("__auto_..."), 0 otherwise; an unknown ID raises */
+PYHELIOS_API int isMaterialAutomatic(helios::Context* context, unsigned int material_id);
+/** @brief Context::getPrimitiveDataLabelCount(): number of primitives holding primitive data with the label */
+PYHELIOS_API unsigned long long getPrimitiveDataLabelCount(helios::Context* context, const char* label);
+/** @brief Context::copyMaterialData(): replace the data of the destination material with a copy of the source material's data */
+PYHELIOS_API void copyMaterialData(helios::Context* context, const char* source_label, const char* destination_label);
+/** @brief Context::doMaterialsHaveSameData(): 1 if the two materials hold the same labels with the same types and values */
+PYHELIOS_API int doMaterialsHaveSameData(helios::Context* context, const char* material_label_1, const char* material_label_2);
+
 #ifdef __cplusplus
 }
 #endif

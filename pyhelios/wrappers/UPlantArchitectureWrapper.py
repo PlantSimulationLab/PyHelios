@@ -4323,9 +4323,10 @@ def setPlantLeafRoll(plantarch_ptr, plant_id: int, roll_fraction: float) -> None
 
 def getLeafShape(plantarch_ptr, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
                  leaf_index: int):
-    """Return (values[12], subdivisions[2]) in the LeafShapeValues flat layout of the C wrapper."""
+    """Return (values[LEAF_SHAPE_FLOATS], subdivisions[2]) in the LeafShapeValues flat layout of the C wrapper."""
     _require_plantarch_1396()
-    values = (ctypes.c_float * 12)()
+    _require_marshal_layout()
+    values = (ctypes.c_float * LEAF_SHAPE_FLOATS)()
     subdivisions = (ctypes.c_uint * 2)()
     helios_lib.getLeafShape(plantarch_ptr, plant_id, shoot_id, node_index, petiole_index, leaf_index,
                             values, subdivisions)
@@ -4336,9 +4337,10 @@ def reshapeLeaf(plantarch_ptr, plant_id: int, shoot_id: int, node_index: int, pe
                 leaf_index: int, values: List[float], subdivisions: List[int]) -> None:
     """Rebuild one leaf's blade to a new shape inside its existing object."""
     _require_plantarch_1396()
-    if len(values) != 12 or len(subdivisions) != 2:
-        raise ValueError("reshapeLeaf needs 12 shape values and 2 subdivision counts")
-    v = (ctypes.c_float * 12)(*(float(x) for x in values))
+    _require_marshal_layout()
+    if len(values) != LEAF_SHAPE_FLOATS or len(subdivisions) != 2:
+        raise ValueError(f"reshapeLeaf needs {LEAF_SHAPE_FLOATS} shape values and 2 subdivision counts")
+    v = (ctypes.c_float * LEAF_SHAPE_FLOATS)(*(float(x) for x in values))
     sd = (ctypes.c_uint * 2)(*(int(x) for x in subdivisions))
     helios_lib.reshapeLeaf(plantarch_ptr, plant_id, shoot_id, node_index, petiole_index, leaf_index, v, sd)
 
@@ -4408,7 +4410,7 @@ try:
     helios_lib.appendShootFromNodePositions.restype = ctypes.c_uint
     helios_lib.appendShootFromNodePositions.errcheck = _check_error
 
-    # plantID, shootID, node_index, petiole_index, leaf_index, values[12], subdivisions[2], result (out)
+    # plantID, shootID, node_index, petiole_index, leaf_index, values[LEAF_SHAPE_FLOATS], subdivisions[2], result (out)
     helios_lib.canReshapeLeafInPlace.argtypes = [
         ctypes.POINTER(UPlantArchitecture), ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
         ctypes.c_uint, ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_uint),
@@ -4461,9 +4463,10 @@ def canReshapeLeafInPlace(plantarch_ptr, plant_id: int, shoot_id: int, node_inde
                           leaf_index: int, values: List[float], subdivisions: List[int]) -> bool:
     """Whether reshapeLeaf would keep the leaf's primitives for this shape (getLeafShape flat layout)."""
     _require_plantarch_1397()
-    if len(values) != 12 or len(subdivisions) != 2:
-        raise ValueError("canReshapeLeafInPlace needs 12 shape values and 2 subdivision counts")
-    v = (ctypes.c_float * 12)(*(float(x) for x in values))
+    _require_marshal_layout()
+    if len(values) != LEAF_SHAPE_FLOATS or len(subdivisions) != 2:
+        raise ValueError(f"canReshapeLeafInPlace needs {LEAF_SHAPE_FLOATS} shape values and 2 subdivision counts")
+    v = (ctypes.c_float * LEAF_SHAPE_FLOATS)(*(float(x) for x in values))
     sd = (ctypes.c_uint * 2)(*(int(x) for x in subdivisions))
     result = ctypes.c_int(0)
     helios_lib.canReshapeLeafInPlace(plantarch_ptr, plant_id, shoot_id, node_index, petiole_index, leaf_index,
@@ -4534,18 +4537,19 @@ def addPlantsNitrogen(plantarch_ptr, plant_ids: List[int], amount_gN: float) -> 
 
 # ---------------------------------------------------------------------------
 # helios-core 1.3.98: plant joint poses and articulation.
-# A joint crosses the boundary as 5 uints [type, shootID, node_index, petiole_index, bud_index],
+# A joint crosses the boundary as 6 uints [type, shootID, node_index, petiole_index, bud_index, flower_index]
+# (flower_index since 1.3.101),
 # a pose as 6 floats [pitch, yaw, roll (degrees), length_scale, bend, bend_lateral (degrees)]
 # (the two bends since 1.3.99), and a frame as 13 floats
 # [pivot(3), parent_axis(3), organ_axis(3), pitch_axis(3), length].
 # NOTE: every wrapper function below must guard with _require_plantarch_1398(), except the three
 # pose setters/getter, which need _require_plantarch_1399() because the pose grew to 6 floats in 1.3.99.
 # ---------------------------------------------------------------------------
-JOINT_ID_SIZE = 5
+JOINT_ID_SIZE = 6
 JOINT_POSE_SIZE = 6
 JOINT_FRAME_SIZE = 13
 ARTICULATION_PARAM_COUNT = 14
-ARTICULATION_LINK_INTS = 8
+ARTICULATION_LINK_INTS = 3 + JOINT_ID_SIZE  # [type, parent, source_objID, joint(6)]
 ARTICULATION_LINK_FLOATS = 14
 ARTICULATION_JOINT_INTS = 2
 ARTICULATION_JOINT_FLOATS = 9
@@ -4596,6 +4600,7 @@ def _require_plantarch_1398() -> None:
 def _joint_array(joint: Sequence[int]):
     if len(joint) != JOINT_ID_SIZE:
         raise ValueError(f"Joint identifier must have {JOINT_ID_SIZE} values, got {len(joint)}")
+    _require_marshal_layout()
     return (ctypes.c_uint * JOINT_ID_SIZE)(*[int(v) for v in joint])
 
 
@@ -4605,9 +4610,10 @@ def _pose_array(pose: Sequence[float]):
     return (ctypes.c_float * JOINT_POSE_SIZE)(*[float(v) for v in pose])
 
 
-def getPlantJoints(plantarch_ptr, plant_id: int) -> List[Tuple[int, int, int, int, int]]:
-    """Joints of a plant as (type, shootID, node_index, petiole_index, bud_index) tuples, base outward."""
+def getPlantJoints(plantarch_ptr, plant_id: int) -> List[Tuple[int, int, int, int, int, int]]:
+    """Joints of a plant as (type, shootID, node_index, petiole_index, bud_index, flower_index) tuples, base outward."""
     _require_plantarch_1398()
+    _require_marshal_layout()
     _check_plant_id(plant_id)
     count = ctypes.c_uint(0)
     ptr = helios_lib.getPlantJoints(plantarch_ptr, plant_id, ctypes.byref(count))
@@ -4636,6 +4642,7 @@ def setPlantJointPose(plantarch_ptr, plant_id: int, joint: Sequence[int], pose: 
 def setPlantJointPoses(plantarch_ptr, plant_id: int, joints: Sequence[Sequence[int]],
                        poses: Sequence[Sequence[float]]) -> None:
     _require_plantarch_1399()  # 6-float pose layout
+    _require_marshal_layout()
     _check_plant_id(plant_id)
     if len(joints) != len(poses):
         raise ValueError(f"Number of joints ({len(joints)}) does not match number of poses ({len(poses)})")
@@ -4703,8 +4710,9 @@ def bakePlantPose(plantarch_ptr, plant_id: int) -> None:
 
 def getPlantArticulation(plantarch_ptr, plant_id: int, params: Sequence[float],
                          solver_position_iterations: int):
-    """Return (links, joints) where each link is (name, ints[8], floats[14]) and each joint (ints[2], floats[9])."""
+    """Return (links, joints) where each link is (name, ints[ARTICULATION_LINK_INTS], floats[14]) and each joint (ints[2], floats[9])."""
     _require_plantarch_1398()
+    _require_marshal_layout()
     _check_plant_id(plant_id)
     if len(params) != ARTICULATION_PARAM_COUNT:
         raise ValueError(f"Articulation parameters must have {ARTICULATION_PARAM_COUNT} values, got {len(params)}")
@@ -4875,3 +4883,231 @@ def setPetioleTipPosition(plantarch_ptr, plant_id: int, shoot_id: int, node_inde
 def setGeometryUpdateScheduling(plantarch_ptr, update_frequency: int, force_update_on_collision: bool) -> None:
     _require_plantarch_1399()
     helios_lib.setGeometryUpdateScheduling(plantarch_ptr, int(update_frequency), 1 if force_update_on_collision else 0)
+
+
+# ---------------------------------------------------------------------------
+# helios-core 1.3.101: floral bud prescription, leaf sweep, self-intersection pruning, leaf PAR,
+# and the marshalled layouts that grew (joint IDs to 6 uints, LeafShapeValues to 13 floats).
+# NOTE: every wrapper function below must guard with _require_plantarch_13101().
+# ---------------------------------------------------------------------------
+LEAF_SHAPE_FLOATS = 13
+
+_PLANTARCHITECTURE_13101_AVAILABLE = False
+# (joint_id_size, leaf_shape_floats) reported by the native library; read on first use (calling a native function at
+# import time would break mock mode), and None when the library predates the probe.
+_NATIVE_MARSHAL_LAYOUT = None
+_NATIVE_MARSHAL_LAYOUT_READ = False
+try:
+    _pa = ctypes.POINTER(UPlantArchitecture)
+    _pu = ctypes.POINTER(ctypes.c_uint)
+    _pf = ctypes.POINTER(ctypes.c_float)
+    _bud = [ctypes.c_uint] * 5  # plantID, shootID, node_index, petiole_index, bud_index
+    helios_lib.getPlantArchitectureMarshalLayout.argtypes = [_pu, _pu]
+    helios_lib.getPlantArchitectureMarshalLayout.restype = ctypes.c_int
+    helios_lib.getPlantArchitectureMarshalLayout.errcheck = _check_error
+    for _name, _argtypes in (
+        ("setPeduncleTipPosition", [_pa] + _bud + [_pf]),
+        ("setPeduncleNodePositions", [_pa] + _bud + [_pf, _pf, ctypes.c_int]),
+        ("setPeduncleFlowerGeometry", [_pa] + _bud + [_pf, _pf, _pf, ctypes.c_int]),
+        ("setPeduncleFlowerCount", [_pa] + _bud + [ctypes.c_uint]),
+        ("setPetioleLeafSweep", [_pa] + [ctypes.c_uint] * 4 + [ctypes.c_float]),
+        ("pruneSelfIntersectingShoots", [_pa, ctypes.c_uint, ctypes.c_float, _pu]),
+        ("accumulateLeafPAR", [_pa, ctypes.c_float]),
+        ("pedicelHasJoint", [_pa] + _bud + [ctypes.c_uint]),
+        ("moveFloralOrganToFrame", [_pa] + _bud + [ctypes.c_uint, _pf, _pf, _pf, ctypes.c_float]),
+        ("replacePeduncleCenterline", [_pa] + _bud + [_pf, _pf, ctypes.c_int]),
+        ("recordFloralOrganCollisionTurn", [_pa] + _bud + [ctypes.c_uint, _pf, ctypes.c_float]),
+    ):
+        _fn = getattr(helios_lib, _name)
+        _fn.argtypes = _argtypes
+        _fn.restype = ctypes.c_int
+        _fn.errcheck = _check_error
+    helios_lib.getFloralBudState.argtypes = [_pa] + _bud + [_pu, _pu]
+    helios_lib.getFloralBudState.restype = _pf
+    helios_lib.getFloralBudState.errcheck = _check_error
+    _PLANTARCHITECTURE_13101_AVAILABLE = True
+except AttributeError:
+    _PLANTARCHITECTURE_13101_AVAILABLE = False
+
+
+def _require_plantarch_13101() -> None:
+    """Raise if the native library predates the helios-core 1.3.101 additions."""
+    if not _PLANTARCHITECTURE_FUNCTIONS_AVAILABLE or not _PLANTARCHITECTURE_13101_AVAILABLE:
+        raise NotImplementedError(
+            "This PlantArchitecture function is not available in the current native library. "
+            "It requires helios-core v1.3.101 or newer; rebuild with "
+            "'build_scripts/build_helios --clean'."
+        )
+
+
+def _require_marshal_layout() -> None:
+    """Refuse to marshal joint IDs or leaf shapes through a library built with other array sizes.
+
+    A stale library would read a 6-uint joint ID as 5 (shifting every following joint) or drop a leaf's sweep,
+    without any error, so a mismatch is fatal here.
+    """
+    global _NATIVE_MARSHAL_LAYOUT, _NATIVE_MARSHAL_LAYOUT_READ
+    if not _NATIVE_MARSHAL_LAYOUT_READ:
+        if _PLANTARCHITECTURE_FUNCTIONS_AVAILABLE and _PLANTARCHITECTURE_13101_AVAILABLE:
+            joint_size = ctypes.c_uint(0)
+            shape_floats = ctypes.c_uint(0)
+            helios_lib.getPlantArchitectureMarshalLayout(ctypes.byref(joint_size), ctypes.byref(shape_floats))
+            _NATIVE_MARSHAL_LAYOUT = (joint_size.value, shape_floats.value)
+        _NATIVE_MARSHAL_LAYOUT_READ = True
+    expected = (JOINT_ID_SIZE, LEAF_SHAPE_FLOATS)
+    if _NATIVE_MARSHAL_LAYOUT != expected:
+        found = "an older layout (no layout probe)" if _NATIVE_MARSHAL_LAYOUT is None else str(_NATIVE_MARSHAL_LAYOUT)
+        raise NotImplementedError(
+            f"The native PlantArchitecture library marshals joint IDs and leaf shapes as {found}, but this PyHelios "
+            f"expects {expected} (helios-core v1.3.101). Rebuild the native library with "
+            "'build_scripts/build_helios --clean'."
+        )
+
+
+def _bud_indices(plant_id: int, shoot_id: int, node_index: int, petiole_index: int, bud_index: int) -> List[int]:
+    for name, v in (("Plant ID", plant_id), ("Shoot ID", shoot_id), ("Node index", node_index),
+                    ("Petiole index", petiole_index), ("Bud index", bud_index)):
+        if v < 0:
+            raise ValueError(f"{name} must be non-negative")
+    return [plant_id, shoot_id, node_index, petiole_index, bud_index]
+
+
+def setPeduncleTipPosition(plantarch_ptr, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                           bud_index: int, tip_position: Sequence[float]) -> None:
+    _require_plantarch_13101()
+    bud = _bud_indices(plant_id, shoot_id, node_index, petiole_index, bud_index)
+    if len(tip_position) != 3:
+        raise ValueError(f"Tip position must have 3 coordinates, got {len(tip_position)}")
+    tip = (ctypes.c_float * 3)(*[float(v) for v in tip_position])
+    helios_lib.setPeduncleTipPosition(plantarch_ptr, *bud, tip)
+
+
+def setPeduncleNodePositions(plantarch_ptr, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                             bud_index: int, node_positions: List[List[float]], node_radii: List[float]) -> None:
+    _require_plantarch_13101()
+    bud = _bud_indices(plant_id, shoot_id, node_index, petiole_index, bud_index)
+    if len(node_positions) < 2:
+        raise ValueError("At least two node positions are required")
+    if len(node_radii) != len(node_positions):
+        raise ValueError(f"node_radii must have one entry per node position: got {len(node_radii)} radii "
+                         f"for {len(node_positions)} positions")
+    positions_c, count = _flatten_xyz(node_positions, "node_positions")
+    radii_c = (ctypes.c_float * count)(*[float(r) for r in node_radii])
+    helios_lib.setPeduncleNodePositions(plantarch_ptr, *bud, positions_c, radii_c, count)
+
+
+def setPeduncleFlowerGeometry(plantarch_ptr, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                              bud_index: int, flower_bases: List[List[float]], flower_rotations: List[List[float]],
+                              flower_sizes: List[float]) -> None:
+    """Rotations are (pitch, yaw, roll) in radians."""
+    _require_plantarch_13101()
+    bud = _bud_indices(plant_id, shoot_id, node_index, petiole_index, bud_index)
+    n = len(flower_bases)
+    if n < 1:
+        raise ValueError("At least one flower is required")
+    if len(flower_rotations) != n or len(flower_sizes) != n:
+        raise ValueError(f"flower_bases, flower_rotations and flower_sizes must have the same length: "
+                         f"got {n}, {len(flower_rotations)} and {len(flower_sizes)}")
+    bases_c, _ = _flatten_xyz(flower_bases, "flower_bases")
+    rotations_c, _ = _flatten_xyz(flower_rotations, "flower_rotations")
+    sizes_c = (ctypes.c_float * n)(*[float(v) for v in flower_sizes])
+    helios_lib.setPeduncleFlowerGeometry(plantarch_ptr, *bud, bases_c, rotations_c, sizes_c, n)
+
+
+def setPeduncleFlowerCount(plantarch_ptr, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                           bud_index: int, flower_count: int) -> None:
+    _require_plantarch_13101()
+    bud = _bud_indices(plant_id, shoot_id, node_index, petiole_index, bud_index)
+    if flower_count < 1:
+        raise ValueError(f"Flower count must be at least 1, got {flower_count}")
+    helios_lib.setPeduncleFlowerCount(plantarch_ptr, *bud, ctypes.c_uint(flower_count))
+
+
+def setPetioleLeafSweep(plantarch_ptr, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                        sweep_curvature: float) -> None:
+    _require_plantarch_13101()
+    _check_plant_id(plant_id)
+    helios_lib.setPetioleLeafSweep(plantarch_ptr, plant_id, shoot_id, node_index, petiole_index,
+                                   ctypes.c_float(sweep_curvature))
+
+
+def pruneSelfIntersectingShoots(plantarch_ptr, plant_id: int, clearance: float) -> int:
+    _require_plantarch_13101()
+    _check_plant_id(plant_id)
+    cuts = ctypes.c_uint(0)
+    helios_lib.pruneSelfIntersectingShoots(plantarch_ptr, plant_id, ctypes.c_float(clearance), ctypes.byref(cuts))
+    return int(cuts.value)
+
+
+def accumulateLeafPAR(plantarch_ptr, duration_hours: float) -> None:
+    _require_plantarch_13101()
+    helios_lib.accumulateLeafPAR(plantarch_ptr, ctypes.c_float(duration_hours))
+
+
+# Phytomer-level floral organ access (helios-core 1.3.101). FLORAL_ORGAN_STATE_FLOATS per flower or fruit:
+# [organ_axis(3), organ_normal(3), FloralPlacement, collision_turn_axis(3), collision_turn_angle (rad)].
+FLORAL_ORGAN_STATE_FLOATS = 11
+
+
+def _floats(values: Sequence[float], name: str, count: int = 3):
+    if len(values) != count:
+        raise ValueError(f"{name} must have {count} values, got {len(values)}")
+    return (ctypes.c_float * count)(*[float(v) for v in values])
+
+
+def pedicelHasJoint(plantarch_ptr, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                    bud_index: int, flower_index: int) -> bool:
+    _require_plantarch_13101()
+    bud = _bud_indices(plant_id, shoot_id, node_index, petiole_index, bud_index)
+    if flower_index < 0:
+        raise ValueError("Flower index must be non-negative")
+    return helios_lib.pedicelHasJoint(plantarch_ptr, *bud, flower_index) == 1
+
+
+def getFloralBudState(plantarch_ptr, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                      bud_index: int) -> Tuple[Tuple[int, int, bool], List[List[float]]]:
+    """Return ((peduncle_placement, prescribed_flower_count, flower_sizes_prescribed), organs), each organ a list of
+    FLORAL_ORGAN_STATE_FLOATS floats."""
+    _require_plantarch_13101()
+    bud = _bud_indices(plant_id, shoot_id, node_index, petiole_index, bud_index)
+    state = (ctypes.c_uint * 3)()
+    count = ctypes.c_uint(0)
+    ptr = helios_lib.getFloralBudState(plantarch_ptr, *bud, state, ctypes.byref(count))
+    n = count.value
+    flat = ptr[:FLORAL_ORGAN_STATE_FLOATS * n] if n and ptr else []
+    organs = [list(flat[FLORAL_ORGAN_STATE_FLOATS * i:FLORAL_ORGAN_STATE_FLOATS * (i + 1)]) for i in range(n)]
+    return (int(state[0]), int(state[1]), state[2] == 1), organs
+
+
+def moveFloralOrganToFrame(plantarch_ptr, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                           bud_index: int, flower_index: int, organ_base: Sequence[float], organ_axis: Sequence[float],
+                           organ_normal: Sequence[float], scale_change: float) -> None:
+    _require_plantarch_13101()
+    bud = _bud_indices(plant_id, shoot_id, node_index, petiole_index, bud_index)
+    if flower_index < 0:
+        raise ValueError("Flower index must be non-negative")
+    helios_lib.moveFloralOrganToFrame(plantarch_ptr, *bud, flower_index, _floats(organ_base, "organ_base"),
+                                      _floats(organ_axis, "organ_axis"), _floats(organ_normal, "organ_normal"),
+                                      ctypes.c_float(scale_change))
+
+
+def replacePeduncleCenterline(plantarch_ptr, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                              bud_index: int, node_positions: List[List[float]], node_radii: List[float]) -> None:
+    _require_plantarch_13101()
+    bud = _bud_indices(plant_id, shoot_id, node_index, petiole_index, bud_index)
+    if len(node_radii) != len(node_positions):
+        raise ValueError(f"node_radii must have one entry per node position: got {len(node_radii)} radii "
+                         f"for {len(node_positions)} positions")
+    positions_c, count = _flatten_xyz(node_positions, "node_positions")
+    radii_c = (ctypes.c_float * count)(*[float(r) for r in node_radii])
+    helios_lib.replacePeduncleCenterline(plantarch_ptr, *bud, positions_c, radii_c, count)
+
+
+def recordFloralOrganCollisionTurn(plantarch_ptr, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                                   bud_index: int, flower_index: int, axis: Sequence[float], angle: float) -> None:
+    _require_plantarch_13101()
+    bud = _bud_indices(plant_id, shoot_id, node_index, petiole_index, bud_index)
+    if flower_index < 0:
+        raise ValueError("Flower index must be non-negative")
+    helios_lib.recordFloralOrganCollisionTurn(plantarch_ptr, *bud, flower_index, _floats(axis, "axis"),
+                                              ctypes.c_float(angle))

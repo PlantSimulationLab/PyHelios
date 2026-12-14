@@ -960,6 +960,220 @@ PYHELIOS_API void visualizerDisableNormalMaps(Visualizer* visualizer);
  */
 PYHELIOS_API bool visualizerAreNormalMapsEnabled(const Visualizer* visualizer);
 
+//=============================================================================
+// Directional light color and direction (helios-core 1.3.101)
+//=============================================================================
+
+/**
+ * @brief Get the unit vector pointing from the scene toward the directional light
+ * @param visualizer Pointer to the Visualizer
+ * @param direction Output pointer to 3 floats receiving (x,y,z)
+ */
+PYHELIOS_API void visualizerGetLightDirection(const Visualizer* visualizer, float* direction);
+
+/**
+ * @brief Set the color of the directional light
+ * @param visualizer Pointer to the Visualizer
+ * @param color Pointer to 3 floats (r,g,b)
+ */
+PYHELIOS_API void visualizerSetLightColor(Visualizer* visualizer, const float* color);
+
+/**
+ * @brief Get the color of the directional light
+ * @param visualizer Pointer to the Visualizer
+ * @param color Output pointer to 3 floats receiving (r,g,b)
+ */
+PYHELIOS_API void visualizerGetLightColor(const Visualizer* visualizer, float* color);
+
+//=============================================================================
+// Sphere, rectangle and disk light sources (helios-core 1.3.101)
+//=============================================================================
+
+/**
+ * @brief Add a sphere light source
+ * @param visualizer Pointer to the Visualizer
+ * @param position Pointer to 3 floats: center of the sphere
+ * @param radius Radius of the sphere (positive)
+ * @return Identifier of the light source (check the error state: 0 may be a valid identifier)
+ */
+PYHELIOS_API unsigned int visualizerAddSphereLightSource(Visualizer* visualizer, const float* position, float radius);
+
+/**
+ * @brief Add a rectangular light source, emitting toward +z before rotation
+ * @param visualizer Pointer to the Visualizer
+ * @param position Pointer to 3 floats: center of the rectangle
+ * @param size Pointer to 2 floats: lengths along x and y before rotation
+ * @param rotation_rad Pointer to 3 floats: rotation in radians about x, then y, then z
+ * @return Identifier of the light source
+ */
+PYHELIOS_API unsigned int visualizerAddRectangleLightSource(Visualizer* visualizer, const float* position, const float* size, const float* rotation_rad);
+
+/**
+ * @brief Add a disk light source, emitting toward +z before rotation
+ * @param visualizer Pointer to the Visualizer
+ * @param position Pointer to 3 floats: center of the disk
+ * @param radius Radius of the disk (positive)
+ * @param rotation_rad Pointer to 3 floats: rotation in radians about x, then y, then z
+ * @return Identifier of the light source
+ */
+PYHELIOS_API unsigned int visualizerAddDiskLightSource(Visualizer* visualizer, const float* position, float radius, const float* rotation_rad);
+
+/** @brief Delete a light source */
+PYHELIOS_API void visualizerDeleteLightSource(Visualizer* visualizer, unsigned int light_ID);
+
+/** @brief Query whether a light source exists */
+PYHELIOS_API bool visualizerDoesLightSourceExist(const Visualizer* visualizer, unsigned int light_ID);
+
+/**
+ * @brief Get the identifiers of all light sources, in increasing order
+ * @param visualizer Pointer to the Visualizer
+ * @param count Output: number of identifiers
+ * @return Pointer to a thread-local buffer of identifiers, valid until the next call on this thread
+ */
+PYHELIOS_API unsigned int* visualizerGetAllLightSourceIDs(const Visualizer* visualizer, unsigned int* count);
+
+/**
+ * @brief Get the shape of a light source
+ * @return 0 (sphere), 1 (rectangle) or 2 (disk); -1 on error
+ */
+PYHELIOS_API int visualizerGetLightSourceType(const Visualizer* visualizer, unsigned int light_ID);
+
+/** @brief Set the center of a light source (3 floats) */
+PYHELIOS_API void visualizerSetLightSourcePosition(Visualizer* visualizer, unsigned int light_ID, const float* position);
+
+/** @brief Get the center of a light source into 3 floats */
+PYHELIOS_API void visualizerGetLightSourcePosition(const Visualizer* visualizer, unsigned int light_ID, float* position);
+
+/** @brief Set the rotation in radians (3 floats, about x then y then z) of a rectangle or disk light source */
+PYHELIOS_API void visualizerSetLightSourceRotation(Visualizer* visualizer, unsigned int light_ID, const float* rotation_rad);
+
+/** @brief Get the rotation in radians of a rectangle or disk light source into 3 floats */
+PYHELIOS_API void visualizerGetLightSourceRotation(const Visualizer* visualizer, unsigned int light_ID, float* rotation_rad);
+
+/** @brief Set the radius of a sphere or disk light source */
+PYHELIOS_API void visualizerSetLightSourceRadius(Visualizer* visualizer, unsigned int light_ID, float radius);
+
+/** @brief Get the radius of a sphere or disk light source */
+PYHELIOS_API float visualizerGetLightSourceRadius(const Visualizer* visualizer, unsigned int light_ID);
+
+/** @brief Set the size (2 floats) of a rectangular light source */
+PYHELIOS_API void visualizerSetLightSourceSize(Visualizer* visualizer, unsigned int light_ID, const float* size);
+
+/** @brief Get the size of a rectangular light source into 2 floats */
+PYHELIOS_API void visualizerGetLightSourceSize(const Visualizer* visualizer, unsigned int light_ID, float* size);
+
+/** @brief Set the color (3 floats) of a light source */
+PYHELIOS_API void visualizerSetLightSourceColor(Visualizer* visualizer, unsigned int light_ID, const float* color);
+
+/** @brief Get the color of a light source into 3 floats */
+PYHELIOS_API void visualizerGetLightSourceColor(const Visualizer* visualizer, unsigned int light_ID, float* color);
+
+/** @brief Set the intensity (surface brightness, not negative) of a light source */
+PYHELIOS_API void visualizerSetLightSourceIntensity(Visualizer* visualizer, unsigned int light_ID, float intensity);
+
+/** @brief Get the intensity of a light source */
+PYHELIOS_API float visualizerGetLightSourceIntensity(const Visualizer* visualizer, unsigned int light_ID);
+
+/** @brief Turn a light source on */
+PYHELIOS_API void visualizerEnableLightSource(Visualizer* visualizer, unsigned int light_ID);
+
+/** @brief Turn a light source off without deleting it */
+PYHELIOS_API void visualizerDisableLightSource(Visualizer* visualizer, unsigned int light_ID);
+
+/** @brief Query whether a light source is on */
+PYHELIOS_API bool visualizerIsLightSourceEnabled(const Visualizer* visualizer, unsigned int light_ID);
+
+/** @brief Let a light source cast shadows (the default) */
+PYHELIOS_API void visualizerEnableLightSourceShadows(Visualizer* visualizer, unsigned int light_ID);
+
+/** @brief Stop a light source from casting shadows */
+PYHELIOS_API void visualizerDisableLightSourceShadows(Visualizer* visualizer, unsigned int light_ID);
+
+/** @brief Query whether a light source casts shadows */
+PYHELIOS_API bool visualizerIsLightSourceShadowEnabled(const Visualizer* visualizer, unsigned int light_ID);
+
+/** @brief Set the side length in texels of each face of the light-source shadow maps (at least 16) */
+PYHELIOS_API void visualizerSetLightSourceShadowResolution(Visualizer* visualizer, unsigned int resolution);
+
+/** @brief Get the side length in texels of each face of the light-source shadow maps */
+PYHELIOS_API unsigned int visualizerGetLightSourceShadowResolution(const Visualizer* visualizer);
+
+//=============================================================================
+// Depth pre-pass (helios-core 1.3.101)
+//=============================================================================
+
+/** @brief Draw the depth of opaque surfaces ahead of the colors when a lighting model is active (the default) */
+PYHELIOS_API void visualizerEnableDepthPrepass(Visualizer* visualizer);
+
+/** @brief Draw each frame in a single pass */
+PYHELIOS_API void visualizerDisableDepthPrepass(Visualizer* visualizer);
+
+/** @brief Query whether the depth pre-pass is enabled */
+PYHELIOS_API bool visualizerIsDepthPrepassEnabled(const Visualizer* visualizer);
+
+//=============================================================================
+// Geometry preparation and OpenGL context (helios-core 1.3.101)
+//=============================================================================
+
+/** @brief Do the part of plotUpdate() that brings Context geometry into the visualizer, which needs no OpenGL */
+PYHELIOS_API void visualizerPrepareContextGeometry(Visualizer* visualizer);
+
+/** @brief Make this visualizer's OpenGL context the current one */
+PYHELIOS_API void visualizerMakeContextCurrent(const Visualizer* visualizer);
+
+//=============================================================================
+// Path-traced rendering (helios-core 1.3.101)
+//=============================================================================
+
+/**
+ * @brief Light path-traced renders with a uniform sky
+ * @param color Pointer to 3 floats (r,g,b), sRGB-encoded
+ * @param strength Radiance of the sky for a white color (W m^-2 sr^-1), not negative
+ */
+PYHELIOS_API void visualizerSetPathTraceSkyUniform(Visualizer* visualizer, const float* color, float strength);
+
+/**
+ * @brief Light path-traced renders with a physical (Nishita) sky; the fields of Visualizer::PathTraceNishitaSky are passed flat
+ * @param ground_color Pointer to 3 floats (r,g,b), sRGB-encoded
+ */
+PYHELIOS_API void visualizerSetPathTraceSkyNishita(Visualizer* visualizer, float strength, float sun_intensity, bool sun_disc,
+                                                   float sun_angular_diameter_degrees, float altitude, float air_density,
+                                                   float dust_density, float ozone_density, const float* ground_color,
+                                                   bool fade_ground_in_view);
+
+/** @brief Light path-traced renders with the physical sky of a clear day at sea level (default settings) */
+PYHELIOS_API void visualizerSetPathTraceSkyNishitaDefault(Visualizer* visualizer);
+
+/**
+ * @brief Light path-traced renders with a sun disc in the direction of the directional light
+ * @param color Pointer to 3 floats (r,g,b), sRGB-encoded
+ * @param irradiance Irradiance for a white color on a surface facing the sun (W m^-2), not negative
+ * @param angular_diameter_degrees Angular diameter of the sun disc in degrees, strictly between 0 and 180
+ */
+PYHELIOS_API void visualizerSetPathTraceSun(Visualizer* visualizer, const float* color, float irradiance, float angular_diameter_degrees);
+
+/** @brief Stop lighting path-traced renders with the sun (the default) */
+PYHELIOS_API void visualizerDisablePathTraceSun(Visualizer* visualizer);
+
+/**
+ * @brief Render the current view by path tracing; the fields of Visualizer::PathTraceSettings are passed flat
+ * @param output_file Path of the image (.png, .jpg, .jpeg or .exr)
+ * @param device 0 = AUTO, 1 = CPU, 2 = VULKAN
+ * @param view_transform 0 = STANDARD, 1 = AGX
+ * @param pixel_filter 0 = BOX, 1 = BLACKMAN_HARRIS
+ */
+PYHELIOS_API void visualizerRenderPathTraced(Visualizer* visualizer, const char* output_file, unsigned int samples_per_pixel,
+                                             unsigned int max_bounces, float exposure_stops, unsigned int seed, int device,
+                                             bool hardware_ray_tracing, int view_transform, int pixel_filter, float filter_width,
+                                             float aperture_diameter, float focus_distance, bool write_aovs, bool denoise,
+                                             bool draw_overlays);
+
+/**
+ * @brief Name of the device the last path-traced render ran on ("" before the first render)
+ * @return Pointer to a thread-local string, valid until the next call on this thread
+ */
+PYHELIOS_API const char* visualizerGetLastPathTraceDevice(const Visualizer* visualizer);
+
 #ifdef __cplusplus
 }
 #endif

@@ -458,6 +458,69 @@ try:
 except AttributeError:
     _NORMAL_MAP_FUNCTIONS_AVAILABLE = False
 
+# Light color, light sources, depth pre-pass, geometry preparation and path tracing (helios-core
+# 1.3.101). Registered separately so a library built before they existed keeps the rest of the visualizer.
+_VISUALIZER_13101_FUNCTIONS_AVAILABLE = False
+try:
+    _V = ctypes.POINTER(UVisualizer)
+    _F = ctypes.POINTER(ctypes.c_float)
+    _U = ctypes.c_uint
+
+    def _proto(name, argtypes, restype=None):
+        function = getattr(helios_lib, name)
+        function.argtypes = argtypes
+        function.restype = restype
+
+    _proto("visualizerGetLightDirection", [_V, _F])
+    _proto("visualizerSetLightColor", [_V, _F])
+    _proto("visualizerGetLightColor", [_V, _F])
+
+    _proto("visualizerAddSphereLightSource", [_V, _F, ctypes.c_float], _U)
+    _proto("visualizerAddRectangleLightSource", [_V, _F, _F, _F], _U)
+    _proto("visualizerAddDiskLightSource", [_V, _F, ctypes.c_float, _F], _U)
+    _proto("visualizerDeleteLightSource", [_V, _U])
+    _proto("visualizerDoesLightSourceExist", [_V, _U], ctypes.c_bool)
+    _proto("visualizerGetAllLightSourceIDs", [_V, ctypes.POINTER(_U)], ctypes.POINTER(_U))
+    _proto("visualizerGetLightSourceType", [_V, _U], ctypes.c_int)
+    for _name in ("Position", "Rotation", "Size", "Color"):
+        _proto(f"visualizerSetLightSource{_name}", [_V, _U, _F])
+        _proto(f"visualizerGetLightSource{_name}", [_V, _U, _F])
+    for _name in ("Radius", "Intensity"):
+        _proto(f"visualizerSetLightSource{_name}", [_V, _U, ctypes.c_float])
+        _proto(f"visualizerGetLightSource{_name}", [_V, _U], ctypes.c_float)
+    for _name in ("visualizerEnableLightSource", "visualizerDisableLightSource",
+                  "visualizerEnableLightSourceShadows", "visualizerDisableLightSourceShadows"):
+        _proto(_name, [_V, _U])
+    _proto("visualizerIsLightSourceEnabled", [_V, _U], ctypes.c_bool)
+    _proto("visualizerIsLightSourceShadowEnabled", [_V, _U], ctypes.c_bool)
+    _proto("visualizerSetLightSourceShadowResolution", [_V, _U])
+    _proto("visualizerGetLightSourceShadowResolution", [_V], _U)
+
+    _proto("visualizerEnableDepthPrepass", [_V])
+    _proto("visualizerDisableDepthPrepass", [_V])
+    _proto("visualizerIsDepthPrepassEnabled", [_V], ctypes.c_bool)
+
+    _proto("visualizerPrepareContextGeometry", [_V])
+    _proto("visualizerMakeContextCurrent", [_V])
+
+    _proto("visualizerSetPathTraceSkyUniform", [_V, _F, ctypes.c_float])
+    _proto("visualizerSetPathTraceSkyNishita", [
+        _V, ctypes.c_float, ctypes.c_float, ctypes.c_bool, ctypes.c_float, ctypes.c_float, ctypes.c_float,
+        ctypes.c_float, ctypes.c_float, _F, ctypes.c_bool,
+    ])
+    _proto("visualizerSetPathTraceSkyNishitaDefault", [_V])
+    _proto("visualizerSetPathTraceSun", [_V, _F, ctypes.c_float, ctypes.c_float])
+    _proto("visualizerDisablePathTraceSun", [_V])
+    _proto("visualizerRenderPathTraced", [
+        _V, ctypes.c_char_p, _U, _U, ctypes.c_float, _U, ctypes.c_int, ctypes.c_bool, ctypes.c_int, ctypes.c_int,
+        ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_bool, ctypes.c_bool, ctypes.c_bool,
+    ])
+    _proto("visualizerGetLastPathTraceDevice", [_V], ctypes.c_char_p)
+
+    _VISUALIZER_13101_FUNCTIONS_AVAILABLE = True
+except AttributeError:
+    _VISUALIZER_13101_FUNCTIONS_AVAILABLE = False
+
 def _check_for_helios_error():
     """Check for and raise Helios errors if error management is available."""
     if _ERROR_MANAGEMENT_AVAILABLE:
@@ -1858,6 +1921,168 @@ def are_normal_maps_enabled(visualizer: ctypes.POINTER(UVisualizer)) -> bool:
     result = helios_lib.visualizerAreNormalMapsEnabled(visualizer)
     _check_for_helios_error()
     return bool(result)
+
+
+def _require_13101(visualizer) -> None:
+    """Guard shared by the helios-core 1.3.101 light source, depth pre-pass and path tracing wrappers."""
+    if not _VISUALIZER_13101_FUNCTIONS_AVAILABLE:
+        raise NotImplementedError(
+            "Visualizer light sources, light color, depth pre-pass, prepareContextGeometry() and path tracing are not "
+            "available in the current Helios library. Rebuild PyHelios with the visualizer plugin against helios-core "
+            "v1.3.101 or later: build_scripts/build_helios --clean"
+        )
+    if not visualizer:
+        raise ValueError("Visualizer pointer is null")
+
+
+def _floats(values) -> ctypes.Array:
+    """Build a ctypes float array from a sequence of numbers."""
+    return (ctypes.c_float * len(values))(*[float(v) for v in values])
+
+
+def _call(visualizer, name: str, *args):
+    """Call a 1.3.101 entry point and raise any error it reported."""
+    _require_13101(visualizer)
+    result = getattr(helios_lib, name)(visualizer, *args)
+    _check_for_helios_error()
+    return result
+
+
+def _read_floats(visualizer, name: str, count: int, *args) -> Tuple[float, ...]:
+    """Call a 1.3.101 getter that writes ``count`` floats into an output array."""
+    out = (ctypes.c_float * count)()
+    _call(visualizer, name, *args, out)
+    return tuple(out)
+
+
+def get_light_direction(visualizer) -> Tuple[float, float, float]:
+    """Return the unit vector pointing from the scene toward the directional light."""
+    return _read_floats(visualizer, "visualizerGetLightDirection", 3)
+
+
+def set_light_color(visualizer, color) -> None:
+    """Set the color of the directional light from an (r, g, b) sequence."""
+    _call(visualizer, "visualizerSetLightColor", _floats(color))
+
+
+def get_light_color(visualizer) -> Tuple[float, float, float]:
+    """Return the (r, g, b) color of the directional light."""
+    return _read_floats(visualizer, "visualizerGetLightColor", 3)
+
+
+def add_sphere_light_source(visualizer, position, radius: float) -> int:
+    """Add a sphere light source and return its identifier."""
+    return int(_call(visualizer, "visualizerAddSphereLightSource", _floats(position), float(radius)))
+
+
+def add_rectangle_light_source(visualizer, position, size, rotation_rad) -> int:
+    """Add a rectangular light source and return its identifier."""
+    return int(_call(visualizer, "visualizerAddRectangleLightSource", _floats(position), _floats(size), _floats(rotation_rad)))
+
+
+def add_disk_light_source(visualizer, position, radius: float, rotation_rad) -> int:
+    """Add a disk light source and return its identifier."""
+    return int(_call(visualizer, "visualizerAddDiskLightSource", _floats(position), float(radius), _floats(rotation_rad)))
+
+
+def delete_light_source(visualizer, light_id: int) -> None:
+    _call(visualizer, "visualizerDeleteLightSource", light_id)
+
+
+def does_light_source_exist(visualizer, light_id: int) -> bool:
+    return bool(_call(visualizer, "visualizerDoesLightSourceExist", light_id))
+
+
+def get_all_light_source_ids(visualizer) -> List[int]:
+    """Return the identifiers of all light sources, in increasing order."""
+    count = ctypes.c_uint()
+    ptr = _call(visualizer, "visualizerGetAllLightSourceIDs", ctypes.byref(count))
+    if not ptr or count.value == 0:
+        return []
+    return [int(ptr[i]) for i in range(count.value)]
+
+
+def get_light_source_type(visualizer, light_id: int) -> int:
+    return int(_call(visualizer, "visualizerGetLightSourceType", light_id))
+
+
+def set_light_source_vector(visualizer, light_id: int, quantity: str, values) -> None:
+    """Set the Position, Rotation, Size or Color of a light source from a sequence of floats."""
+    _call(visualizer, f"visualizerSetLightSource{quantity}", light_id, _floats(values))
+
+
+def get_light_source_vector(visualizer, light_id: int, quantity: str, count: int) -> Tuple[float, ...]:
+    """Get the Position, Rotation, Size or Color of a light source as a tuple of ``count`` floats."""
+    return _read_floats(visualizer, f"visualizerGetLightSource{quantity}", count, light_id)
+
+
+def set_light_source_scalar(visualizer, light_id: int, quantity: str, value: float) -> None:
+    """Set the Radius or Intensity of a light source."""
+    _call(visualizer, f"visualizerSetLightSource{quantity}", light_id, float(value))
+
+
+def get_light_source_scalar(visualizer, light_id: int, quantity: str) -> float:
+    """Get the Radius or Intensity of a light source."""
+    return float(_call(visualizer, f"visualizerGetLightSource{quantity}", light_id))
+
+
+def light_source_switch(visualizer, name: str, light_id: int):
+    """Call one of the per-source enable/disable/query entry points, e.g. ``"EnableLightSourceShadows"``."""
+    return _call(visualizer, f"visualizer{name}", light_id)
+
+
+def set_light_source_shadow_resolution(visualizer, resolution: int) -> None:
+    _call(visualizer, "visualizerSetLightSourceShadowResolution", resolution)
+
+
+def get_light_source_shadow_resolution(visualizer) -> int:
+    return int(_call(visualizer, "visualizerGetLightSourceShadowResolution"))
+
+
+def call_no_argument(visualizer, name: str):
+    """Call a 1.3.101 entry point that takes only the visualizer, e.g. ``"EnableDepthPrepass"``."""
+    return _call(visualizer, f"visualizer{name}")
+
+
+def set_path_trace_sky_uniform(visualizer, color, strength: float) -> None:
+    _call(visualizer, "visualizerSetPathTraceSkyUniform", _floats(color), float(strength))
+
+
+def set_path_trace_sky_nishita(visualizer, strength: float, sun_intensity: float, sun_disc: bool,
+                               sun_angular_diameter_degrees: float, altitude: float, air_density: float,
+                               dust_density: float, ozone_density: float, ground_color, fade_ground_in_view: bool) -> None:
+    _call(visualizer, "visualizerSetPathTraceSkyNishita", float(strength), float(sun_intensity), bool(sun_disc),
+          float(sun_angular_diameter_degrees), float(altitude), float(air_density), float(dust_density),
+          float(ozone_density), _floats(ground_color), bool(fade_ground_in_view))
+
+
+def set_path_trace_sky_nishita_default(visualizer) -> None:
+    _call(visualizer, "visualizerSetPathTraceSkyNishitaDefault")
+
+
+def set_path_trace_sun(visualizer, color, irradiance: float, angular_diameter_degrees: float) -> None:
+    _call(visualizer, "visualizerSetPathTraceSun", _floats(color), float(irradiance), float(angular_diameter_degrees))
+
+
+def disable_path_trace_sun(visualizer) -> None:
+    _call(visualizer, "visualizerDisablePathTraceSun")
+
+
+def render_path_traced(visualizer, output_file: str, samples_per_pixel: int, max_bounces: int, exposure_stops: float,
+                       seed: int, device: int, hardware_ray_tracing: bool, view_transform: int, pixel_filter: int,
+                       filter_width: float, aperture_diameter: float, focus_distance: float, write_aovs: bool,
+                       denoise: bool, draw_overlays: bool) -> None:
+    """Render the current view by path tracing to ``output_file`` (the PathTraceSettings fields passed flat)."""
+    _call(visualizer, "visualizerRenderPathTraced", output_file.encode('utf-8'), samples_per_pixel, max_bounces,
+          float(exposure_stops), seed, int(device), bool(hardware_ray_tracing), int(view_transform), int(pixel_filter),
+          float(filter_width), float(aperture_diameter), float(focus_distance), bool(write_aovs), bool(denoise),
+          bool(draw_overlays))
+
+
+def get_last_path_trace_device(visualizer) -> str:
+    """Return the device the last path-traced render ran on, or "" before the first render."""
+    result = _call(visualizer, "visualizerGetLastPathTraceDevice")
+    return result.decode('utf-8') if result else ""
 
 
 # Mock implementations when visualizer is not available

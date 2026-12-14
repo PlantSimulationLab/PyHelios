@@ -945,11 +945,29 @@ tint = context.getMaterialData("leaf", "tint")  # auto-detects vec3
 
 For an entry whose type is unknown at runtime, `getMaterialDataType(material_label, data_label)` returns the `HeliosDataType` enum value (0=INT, 1=UINT, 2=FLOAT, 3=DOUBLE, 4=VEC2, 5=VEC3, 6=VEC4, 7=INT2, 8=INT3, 9=INT4, 10=STRING). Use `doesMaterialDataExist()` to check for presence and `clearMaterialData()` to remove an entry.
 
+`copyMaterialData(source_label, destination_label)` replaces the data of one material with a copy of another's, and `doMaterialsHaveSameData(label_1, label_2)` tells whether two materials hold the same labels with the same types and values (helios-core 1.3.101+).
+
+### Properties Read from a Material {#MaterialFirstData}
+
+Plug-ins read a property that may be set either on a material or on primitives **material first**: where a primitive's named material has a value, it is used, and the primitive's own primitive data with the same label is used only where the material has none (helios-core 1.3.101+). The radiation plug-in reads its spectra and radiative properties in this way (see "Setting radiative properties on a material" in the [radiation plug-in documentation](plugin_radiation.md)), and the energy balance plug-in its emissivity.
+
+```python
+context.addMaterial("leaf")
+context.assignMaterialToPrimitive(leaf_uuids, "leaf")
+context.setMaterialData("leaf", "reflectivity_spectrum", "grape_leaf_reflectivity_0000")
+```
+
+For scenes of millions of primitives this saves memory: one primitive data value costs about 50 bytes per primitive for a number and about 70 bytes for a string, and more for an array, while a material value is stored once. `getPrimitiveDataLabelCount(label)` gives the number of primitives that still hold a primitive data label. The materials Helios creates automatically for primitives of the same color or texture, whose labels begin with `"__auto_"`, and the default material are shared by every primitive of that color or texture, so plug-ins refuse such properties on them; create a named material with `addMaterial()` and assign it first. A named material keeps its data when one of its primitives is given its own color or texture: the primitive then gets a copy of the material, data included.
+
 ### Automatic and Renamed Materials {#AutomaticMaterials}
 
 A primitive created without an explicit material is given an *automatic* material shared by every primitive with the same color or texture. Changing one primitive's appearance with `setPrimitiveColor()`, `setPrimitiveTextureFile()`, `overridePrimitiveTextureColor()` or `usePrimitiveTextureColor()` (or the object-level equivalents such as `setObjectColor()`) moves that primitive to the automatic material of its new appearance, so primitives created later with the original appearance are unaffected. A named material is changed in place if the primitive is its only user, and otherwise copied for it; a material renamed from an automatic one, such as the leaf and fruit materials PlantArchitecture names, is always copied. To change a named material for every primitive using it, use `setMaterialColor()`, `setMaterialTexture()` or `setMaterialTextureColorOverride()`.
 
 **Behavior change (helios-core 1.3.95):** `renameMaterial()` no longer keeps an automatic material's old label as a lookup alias. Renaming an automatic material does not make it the material of primitives created afterward with the same color or texture: they get an automatic material of their own, and the renamed material is shared only by the primitives it is assigned to.
+
+`isMaterialAutomatic(material_id)` (helios-core 1.3.101+) is True for the default material and the automatic materials, whose labels begin with `"__auto_"`. `listMaterials()` and `getMaterialCount()` leave these out; `getAllMaterialIDs()` lists the IDs of every material, automatic ones included, in ascending order, and `getPrimitiveMaterialIDs(uuids)` gives the material ID of each of several primitives in one call. Use them with `getPrimitiveMaterialID()` and `getMaterialIDFromLabel()` to check whether a primitive needs a named material before properties are set on it.
+
+**Behavior change (helios-core 1.3.101):** the copy of an automatic material made when one of its primitives changes appearance while the material carries data is labelled `"__auto_copy_..."` instead of `"__copy_..."`, and is itself automatic: it is left out of `listMaterials()`, and the two-sided flag of a primitive using it is read from its primitive data. Copies of named materials keep the `"__copy_"` prefix and the material's data.
 
 `getObjectTextureFile()` and `objectHasTexture()` report the texture of the object's first primitive, so they follow material changes and work for polymesh objects.
 

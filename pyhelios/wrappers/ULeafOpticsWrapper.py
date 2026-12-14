@@ -175,6 +175,29 @@ try:
 except AttributeError:
     _LEAFOPTICS_OBJECT_DATA_FUNCTIONS_AVAILABLE = False
 
+# Spectra set on a named material (helios-core 1.3.101), probed separately so an older library
+# without this symbol keeps the rest of LeafOptics usable
+try:
+    helios_lib.leafOpticsRunOnMaterial.argtypes = [
+        ctypes.POINTER(ULeafOptics),
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_char_p
+    ]
+    helios_lib.leafOpticsRunOnMaterial.restype = None
+    helios_lib.leafOpticsRunOnMaterial.errcheck = _check_error
+
+    _LEAFOPTICS_MATERIAL_FUNCTIONS_AVAILABLE = True
+
+except AttributeError:
+    _LEAFOPTICS_MATERIAL_FUNCTIONS_AVAILABLE = False
+
+_MATERIAL_NOT_AVAILABLE_MSG = (
+    "LeafOptics.runOnMaterial is not available in the current Helios library "
+    "(requires helios-core 1.3.101 or later). Rebuild PyHelios to include it:\n"
+    "  build_scripts/build_helios --clean"
+)
+
 _OBJECT_DATA_NOT_AVAILABLE_MSG = (
     "LeafOptics.runFromObjectData is not available in the current Helios library "
     "(requires helios-core 1.3.95 or later). Rebuild PyHelios to include it:\n"
@@ -277,6 +300,29 @@ def leafOpticsRunNoUUIDs(leafoptics: ctypes.POINTER(ULeafOptics),
     label_bytes = label.encode('utf-8')
 
     helios_lib.leafOpticsRunNoUUIDs(leafoptics, properties_array, label_bytes)
+
+
+def leafOpticsRunOnMaterial(leafoptics: ctypes.POINTER(ULeafOptics),
+                            material_label: str,
+                            properties: List[float],
+                            label: str) -> None:
+    """Run the LeafOptics model and set the spectra labels on a named material (helios-core 1.3.101+)."""
+    if not _LEAFOPTICS_FUNCTIONS_AVAILABLE:
+        raise NotImplementedError("LeafOptics functions not available. Rebuild with leafoptics enabled.")
+    if not _LEAFOPTICS_MATERIAL_FUNCTIONS_AVAILABLE:
+        raise NotImplementedError(_MATERIAL_NOT_AVAILABLE_MSG)
+    if not leafoptics:
+        raise ValueError("LeafOptics instance is None.")
+    if len(properties) != LEAF_OPTICS_PROPERTIES_COUNT:
+        raise ValueError(f"Properties must have exactly {LEAF_OPTICS_PROPERTIES_COUNT} elements.")
+    if not material_label:
+        raise ValueError("Material label cannot be empty.")
+    if not label:
+        raise ValueError("Label cannot be empty.")
+
+    properties_array = (ctypes.c_float * LEAF_OPTICS_PROPERTIES_COUNT)(*properties)
+    helios_lib.leafOpticsRunOnMaterial(leafoptics, material_label.encode('utf-8'), properties_array,
+                                       label.encode('utf-8'))
 
 
 def leafOpticsGetLeafSpectra(leafoptics: ctypes.POINTER(ULeafOptics),
@@ -583,3 +629,4 @@ if not _LEAFOPTICS_FUNCTIONS_AVAILABLE:
     leafOpticsRunNitrogen = mock_method
     leafOpticsUpdateNitrogenBasedSpectra = mock_method
     leafOpticsRunFromObjectData = mock_method
+    leafOpticsRunOnMaterial = mock_method

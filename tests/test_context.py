@@ -985,7 +985,7 @@ class TestPrimitiveDataOperations:
         patch_uuid = basic_context.addPatch()
 
         # Test accessing non-existent data properly raises exception
-        with pytest.raises(HeliosRuntimeError, match="(key not found|map::at|invalid map<K, T> key)"):
+        with pytest.raises(HeliosRuntimeError, match="Primitive data nonexistent does not exist for primitive"):
             basic_context.getPrimitiveData(patch_uuid, "nonexistent", int)
 
         # Test unsupported data type

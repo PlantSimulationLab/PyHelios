@@ -6,6 +6,7 @@
 #include "Context.h"
 #include <string>
 #include <exception>
+#include <stdexcept>
 #include <vector>
 
 #ifdef VISUALIZER_PLUGIN_AVAILABLE
@@ -2277,6 +2278,470 @@ extern "C" {
         } catch (...) {
             setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (Visualizer::areNormalMapsEnabled): Unknown error"); return false;
         }
+    }
+
+} //extern "C"
+
+//=============================================================================
+// helios-core 1.3.101: light color, light sources, depth pre-pass, geometry preparation, path tracing
+//=============================================================================
+
+namespace {
+
+    //! Error raised for a null or out-of-range argument; thrown inside a checked body so that it becomes a PYHELIOS_ERROR_INVALID_PARAMETER error
+    struct InvalidArgument : std::invalid_argument {
+        using std::invalid_argument::invalid_argument;
+    };
+
+    template<typename Pointer>
+    void requireNonNull(Pointer pointer, const char *what) {
+        if (pointer == nullptr) {
+            throw InvalidArgument(std::string(what) + " pointer is null");
+        }
+    }
+
+    //! Run a wrapper body, translating every C++ exception into the PyHelios error state
+    template<typename Body>
+    void checkedCall(const char *name, Body &&body) {
+        try {
+            clearError();
+            body();
+        } catch (const InvalidArgument &e) {
+            setError(PYHELIOS_ERROR_INVALID_PARAMETER, std::string("ERROR (") + name + "): " + e.what());
+        } catch (const std::exception &e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (") + name + "): " + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, std::string("ERROR (") + name + "): Unknown error");
+        }
+    }
+
+    //! As checkedCall, for a body that returns a value; fallback is returned when an error is set
+    template<typename Result, typename Body>
+    Result checkedReturn(const char *name, Result fallback, Body &&body) {
+        try {
+            clearError();
+            return body();
+        } catch (const InvalidArgument &e) {
+            setError(PYHELIOS_ERROR_INVALID_PARAMETER, std::string("ERROR (") + name + "): " + e.what());
+        } catch (const std::exception &e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (") + name + "): " + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, std::string("ERROR (") + name + "): Unknown error");
+        }
+        return fallback;
+    }
+
+    helios::vec3 toVec3(const float *values) {
+        return helios::make_vec3(values[0], values[1], values[2]);
+    }
+
+    helios::RGBcolor toRGB(const float *values) {
+        return helios::make_RGBcolor(values[0], values[1], values[2]);
+    }
+
+    void fromVec3(const helios::vec3 &value, float *out) {
+        out[0] = value.x;
+        out[1] = value.y;
+        out[2] = value.z;
+    }
+
+    void fromRGB(const helios::RGBcolor &value, float *out) {
+        out[0] = value.r;
+        out[1] = value.g;
+        out[2] = value.b;
+    }
+
+} // namespace
+
+extern "C" {
+
+    //-------------------------------------------------------------------------
+    // Directional light
+    //-------------------------------------------------------------------------
+
+    PYHELIOS_API void visualizerGetLightDirection(const Visualizer* visualizer, float* direction) {
+        checkedCall("Visualizer::getLightDirection", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(direction, "Direction");
+            fromVec3(visualizer->getLightDirection(), direction);
+        });
+    }
+
+    PYHELIOS_API void visualizerSetLightColor(Visualizer* visualizer, const float* color) {
+        checkedCall("Visualizer::setLightColor", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(color, "Color");
+            visualizer->setLightColor(toRGB(color));
+        });
+    }
+
+    PYHELIOS_API void visualizerGetLightColor(const Visualizer* visualizer, float* color) {
+        checkedCall("Visualizer::getLightColor", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(color, "Color");
+            fromRGB(visualizer->getLightColor(), color);
+        });
+    }
+
+    //-------------------------------------------------------------------------
+    // Light sources
+    //-------------------------------------------------------------------------
+
+    PYHELIOS_API unsigned int visualizerAddSphereLightSource(Visualizer* visualizer, const float* position, float radius) {
+        return checkedReturn("Visualizer::addSphereLightSource", 0u, [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(position, "Position");
+            return visualizer->addSphereLightSource(toVec3(position), radius);
+        });
+    }
+
+    PYHELIOS_API unsigned int visualizerAddRectangleLightSource(Visualizer* visualizer, const float* position, const float* size, const float* rotation_rad) {
+        return checkedReturn("Visualizer::addRectangleLightSource", 0u, [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(position, "Position");
+            requireNonNull(size, "Size");
+            requireNonNull(rotation_rad, "Rotation");
+            return visualizer->addRectangleLightSource(toVec3(position), helios::make_vec2(size[0], size[1]), toVec3(rotation_rad));
+        });
+    }
+
+    PYHELIOS_API unsigned int visualizerAddDiskLightSource(Visualizer* visualizer, const float* position, float radius, const float* rotation_rad) {
+        return checkedReturn("Visualizer::addDiskLightSource", 0u, [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(position, "Position");
+            requireNonNull(rotation_rad, "Rotation");
+            return visualizer->addDiskLightSource(toVec3(position), radius, toVec3(rotation_rad));
+        });
+    }
+
+    PYHELIOS_API void visualizerDeleteLightSource(Visualizer* visualizer, unsigned int light_ID) {
+        checkedCall("Visualizer::deleteLightSource", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            visualizer->deleteLightSource(light_ID);
+        });
+    }
+
+    PYHELIOS_API bool visualizerDoesLightSourceExist(const Visualizer* visualizer, unsigned int light_ID) {
+        return checkedReturn("Visualizer::doesLightSourceExist", false, [&] {
+            requireNonNull(visualizer, "Visualizer");
+            return visualizer->doesLightSourceExist(light_ID);
+        });
+    }
+
+    PYHELIOS_API unsigned int* visualizerGetAllLightSourceIDs(const Visualizer* visualizer, unsigned int* count) {
+        if (count != nullptr) {
+            *count = 0;
+        }
+        return checkedReturn("Visualizer::getAllLightSourceIDs", static_cast<unsigned int *>(nullptr), [&]() -> unsigned int * {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(count, "Count");
+            static thread_local std::vector<unsigned int> IDs;
+            IDs = visualizer->getAllLightSourceIDs();
+            *count = static_cast<unsigned int>(IDs.size());
+            return IDs.empty() ? nullptr : IDs.data();
+        });
+    }
+
+    PYHELIOS_API int visualizerGetLightSourceType(const Visualizer* visualizer, unsigned int light_ID) {
+        return checkedReturn("Visualizer::getLightSourceType", -1, [&] {
+            requireNonNull(visualizer, "Visualizer");
+            return static_cast<int>(visualizer->getLightSourceType(light_ID));
+        });
+    }
+
+    PYHELIOS_API void visualizerSetLightSourcePosition(Visualizer* visualizer, unsigned int light_ID, const float* position) {
+        checkedCall("Visualizer::setLightSourcePosition", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(position, "Position");
+            visualizer->setLightSourcePosition(light_ID, toVec3(position));
+        });
+    }
+
+    PYHELIOS_API void visualizerGetLightSourcePosition(const Visualizer* visualizer, unsigned int light_ID, float* position) {
+        checkedCall("Visualizer::getLightSourcePosition", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(position, "Position");
+            fromVec3(visualizer->getLightSourcePosition(light_ID), position);
+        });
+    }
+
+    PYHELIOS_API void visualizerSetLightSourceRotation(Visualizer* visualizer, unsigned int light_ID, const float* rotation_rad) {
+        checkedCall("Visualizer::setLightSourceRotation", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(rotation_rad, "Rotation");
+            visualizer->setLightSourceRotation(light_ID, toVec3(rotation_rad));
+        });
+    }
+
+    PYHELIOS_API void visualizerGetLightSourceRotation(const Visualizer* visualizer, unsigned int light_ID, float* rotation_rad) {
+        checkedCall("Visualizer::getLightSourceRotation", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(rotation_rad, "Rotation");
+            fromVec3(visualizer->getLightSourceRotation(light_ID), rotation_rad);
+        });
+    }
+
+    PYHELIOS_API void visualizerSetLightSourceRadius(Visualizer* visualizer, unsigned int light_ID, float radius) {
+        checkedCall("Visualizer::setLightSourceRadius", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            visualizer->setLightSourceRadius(light_ID, radius);
+        });
+    }
+
+    PYHELIOS_API float visualizerGetLightSourceRadius(const Visualizer* visualizer, unsigned int light_ID) {
+        return checkedReturn("Visualizer::getLightSourceRadius", 0.f, [&] {
+            requireNonNull(visualizer, "Visualizer");
+            return visualizer->getLightSourceRadius(light_ID);
+        });
+    }
+
+    PYHELIOS_API void visualizerSetLightSourceSize(Visualizer* visualizer, unsigned int light_ID, const float* size) {
+        checkedCall("Visualizer::setLightSourceSize", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(size, "Size");
+            visualizer->setLightSourceSize(light_ID, helios::make_vec2(size[0], size[1]));
+        });
+    }
+
+    PYHELIOS_API void visualizerGetLightSourceSize(const Visualizer* visualizer, unsigned int light_ID, float* size) {
+        checkedCall("Visualizer::getLightSourceSize", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(size, "Size");
+            const helios::vec2 value = visualizer->getLightSourceSize(light_ID);
+            size[0] = value.x;
+            size[1] = value.y;
+        });
+    }
+
+    PYHELIOS_API void visualizerSetLightSourceColor(Visualizer* visualizer, unsigned int light_ID, const float* color) {
+        checkedCall("Visualizer::setLightSourceColor", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(color, "Color");
+            visualizer->setLightSourceColor(light_ID, toRGB(color));
+        });
+    }
+
+    PYHELIOS_API void visualizerGetLightSourceColor(const Visualizer* visualizer, unsigned int light_ID, float* color) {
+        checkedCall("Visualizer::getLightSourceColor", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(color, "Color");
+            fromRGB(visualizer->getLightSourceColor(light_ID), color);
+        });
+    }
+
+    PYHELIOS_API void visualizerSetLightSourceIntensity(Visualizer* visualizer, unsigned int light_ID, float intensity) {
+        checkedCall("Visualizer::setLightSourceIntensity", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            visualizer->setLightSourceIntensity(light_ID, intensity);
+        });
+    }
+
+    PYHELIOS_API float visualizerGetLightSourceIntensity(const Visualizer* visualizer, unsigned int light_ID) {
+        return checkedReturn("Visualizer::getLightSourceIntensity", 0.f, [&] {
+            requireNonNull(visualizer, "Visualizer");
+            return visualizer->getLightSourceIntensity(light_ID);
+        });
+    }
+
+    PYHELIOS_API void visualizerEnableLightSource(Visualizer* visualizer, unsigned int light_ID) {
+        checkedCall("Visualizer::enableLightSource", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            visualizer->enableLightSource(light_ID);
+        });
+    }
+
+    PYHELIOS_API void visualizerDisableLightSource(Visualizer* visualizer, unsigned int light_ID) {
+        checkedCall("Visualizer::disableLightSource", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            visualizer->disableLightSource(light_ID);
+        });
+    }
+
+    PYHELIOS_API bool visualizerIsLightSourceEnabled(const Visualizer* visualizer, unsigned int light_ID) {
+        return checkedReturn("Visualizer::isLightSourceEnabled", false, [&] {
+            requireNonNull(visualizer, "Visualizer");
+            return visualizer->isLightSourceEnabled(light_ID);
+        });
+    }
+
+    PYHELIOS_API void visualizerEnableLightSourceShadows(Visualizer* visualizer, unsigned int light_ID) {
+        checkedCall("Visualizer::enableLightSourceShadows", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            visualizer->enableLightSourceShadows(light_ID);
+        });
+    }
+
+    PYHELIOS_API void visualizerDisableLightSourceShadows(Visualizer* visualizer, unsigned int light_ID) {
+        checkedCall("Visualizer::disableLightSourceShadows", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            visualizer->disableLightSourceShadows(light_ID);
+        });
+    }
+
+    PYHELIOS_API bool visualizerIsLightSourceShadowEnabled(const Visualizer* visualizer, unsigned int light_ID) {
+        return checkedReturn("Visualizer::isLightSourceShadowEnabled", false, [&] {
+            requireNonNull(visualizer, "Visualizer");
+            return visualizer->isLightSourceShadowEnabled(light_ID);
+        });
+    }
+
+    PYHELIOS_API void visualizerSetLightSourceShadowResolution(Visualizer* visualizer, unsigned int resolution) {
+        checkedCall("Visualizer::setLightSourceShadowResolution", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            visualizer->setLightSourceShadowResolution(resolution);
+        });
+    }
+
+    PYHELIOS_API unsigned int visualizerGetLightSourceShadowResolution(const Visualizer* visualizer) {
+        return checkedReturn("Visualizer::getLightSourceShadowResolution", 0u, [&] {
+            requireNonNull(visualizer, "Visualizer");
+            return visualizer->getLightSourceShadowResolution();
+        });
+    }
+
+    //-------------------------------------------------------------------------
+    // Depth pre-pass
+    //-------------------------------------------------------------------------
+
+    PYHELIOS_API void visualizerEnableDepthPrepass(Visualizer* visualizer) {
+        checkedCall("Visualizer::enableDepthPrepass", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            visualizer->enableDepthPrepass();
+        });
+    }
+
+    PYHELIOS_API void visualizerDisableDepthPrepass(Visualizer* visualizer) {
+        checkedCall("Visualizer::disableDepthPrepass", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            visualizer->disableDepthPrepass();
+        });
+    }
+
+    PYHELIOS_API bool visualizerIsDepthPrepassEnabled(const Visualizer* visualizer) {
+        return checkedReturn("Visualizer::isDepthPrepassEnabled", false, [&] {
+            requireNonNull(visualizer, "Visualizer");
+            return visualizer->isDepthPrepassEnabled();
+        });
+    }
+
+    //-------------------------------------------------------------------------
+    // Geometry preparation and OpenGL context
+    //-------------------------------------------------------------------------
+
+    PYHELIOS_API void visualizerPrepareContextGeometry(Visualizer* visualizer) {
+        checkedCall("Visualizer::prepareContextGeometry", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            visualizer->prepareContextGeometry();
+        });
+    }
+
+    PYHELIOS_API void visualizerMakeContextCurrent(const Visualizer* visualizer) {
+        checkedCall("Visualizer::makeContextCurrent", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            visualizer->makeContextCurrent();
+        });
+    }
+
+    //-------------------------------------------------------------------------
+    // Path-traced rendering
+    //-------------------------------------------------------------------------
+
+    PYHELIOS_API void visualizerSetPathTraceSkyUniform(Visualizer* visualizer, const float* color, float strength) {
+        checkedCall("Visualizer::setPathTraceSkyUniform", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(color, "Color");
+            visualizer->setPathTraceSkyUniform(toRGB(color), strength);
+        });
+    }
+
+    PYHELIOS_API void visualizerSetPathTraceSkyNishita(Visualizer* visualizer, float strength, float sun_intensity, bool sun_disc,
+                                                       float sun_angular_diameter_degrees, float altitude, float air_density,
+                                                       float dust_density, float ozone_density, const float* ground_color,
+                                                       bool fade_ground_in_view) {
+        checkedCall("Visualizer::setPathTraceSkyNishita", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(ground_color, "Ground color");
+            Visualizer::PathTraceNishitaSky sky;
+            sky.strength = strength;
+            sky.sun_intensity = sun_intensity;
+            sky.sun_disc = sun_disc;
+            sky.sun_angular_diameter_degrees = sun_angular_diameter_degrees;
+            sky.altitude = altitude;
+            sky.air_density = air_density;
+            sky.dust_density = dust_density;
+            sky.ozone_density = ozone_density;
+            sky.ground_color = toRGB(ground_color);
+            sky.fade_ground_in_view = fade_ground_in_view;
+            visualizer->setPathTraceSkyNishita(sky);
+        });
+    }
+
+    PYHELIOS_API void visualizerSetPathTraceSkyNishitaDefault(Visualizer* visualizer) {
+        checkedCall("Visualizer::setPathTraceSkyNishita", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            visualizer->setPathTraceSkyNishita();
+        });
+    }
+
+    PYHELIOS_API void visualizerSetPathTraceSun(Visualizer* visualizer, const float* color, float irradiance, float angular_diameter_degrees) {
+        checkedCall("Visualizer::setPathTraceSun", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(color, "Color");
+            visualizer->setPathTraceSun(toRGB(color), irradiance, angular_diameter_degrees);
+        });
+    }
+
+    PYHELIOS_API void visualizerDisablePathTraceSun(Visualizer* visualizer) {
+        checkedCall("Visualizer::disablePathTraceSun", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            visualizer->disablePathTraceSun();
+        });
+    }
+
+    PYHELIOS_API void visualizerRenderPathTraced(Visualizer* visualizer, const char* output_file, unsigned int samples_per_pixel,
+                                                 unsigned int max_bounces, float exposure_stops, unsigned int seed, int device,
+                                                 bool hardware_ray_tracing, int view_transform, int pixel_filter, float filter_width,
+                                                 float aperture_diameter, float focus_distance, bool write_aovs, bool denoise,
+                                                 bool draw_overlays) {
+        checkedCall("Visualizer::renderPathTraced", [&] {
+            requireNonNull(visualizer, "Visualizer");
+            requireNonNull(output_file, "Output file");
+            // An out-of-range device would otherwise be treated as AUTO, which may open a GPU the caller did not ask for
+            if (device < 0 || device > 2) {
+                throw InvalidArgument("device is " + std::to_string(device) + "; it must be 0 (AUTO), 1 (CPU) or 2 (VULKAN)");
+            }
+            if (view_transform < 0 || view_transform > 1) {
+                throw InvalidArgument("view_transform is " + std::to_string(view_transform) + "; it must be 0 (STANDARD) or 1 (AGX)");
+            }
+            if (pixel_filter < 0 || pixel_filter > 1) {
+                throw InvalidArgument("pixel_filter is " + std::to_string(pixel_filter) + "; it must be 0 (BOX) or 1 (BLACKMAN_HARRIS)");
+            }
+            Visualizer::PathTraceSettings settings;
+            settings.samples_per_pixel = samples_per_pixel;
+            settings.max_bounces = max_bounces;
+            settings.exposure_stops = exposure_stops;
+            settings.seed = seed;
+            settings.device = (device == 1) ? Visualizer::PathTraceDevice::CPU : (device == 2 ? Visualizer::PathTraceDevice::VULKAN : Visualizer::PathTraceDevice::AUTO);
+            settings.hardware_ray_tracing = hardware_ray_tracing;
+            settings.view_transform = (view_transform == 0) ? Visualizer::PathTraceViewTransform::STANDARD : Visualizer::PathTraceViewTransform::AGX;
+            settings.pixel_filter = (pixel_filter == 0) ? Visualizer::PathTracePixelFilter::BOX : Visualizer::PathTracePixelFilter::BLACKMAN_HARRIS;
+            settings.filter_width = filter_width;
+            settings.aperture_diameter = aperture_diameter;
+            settings.focus_distance = focus_distance;
+            settings.write_aovs = write_aovs;
+            settings.denoise = denoise;
+            settings.draw_overlays = draw_overlays;
+            visualizer->renderPathTraced(std::string(output_file), settings);
+        });
+    }
+
+    PYHELIOS_API const char* visualizerGetLastPathTraceDevice(const Visualizer* visualizer) {
+        return checkedReturn("Visualizer::getLastPathTraceDevice", static_cast<const char *>(nullptr), [&]() -> const char * {
+            requireNonNull(visualizer, "Visualizer");
+            static thread_local std::string device;
+            device = visualizer->getLastPathTraceDevice();
+            return device.c_str();
+        });
     }
 
 } //extern "C"

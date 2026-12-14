@@ -144,13 +144,13 @@ class TestLabelBoundingBoxes:
         classes = (tmp_path / "classes.txt").read_text().strip().splitlines()
         assert classes == ["0 leaf_id", "1 fruit_id"]
 
-    def test_write_bounding_boxes_missing_directory_raises(self, labeled_scene, tmp_path):
-        from pyhelios.exceptions import HeliosRuntimeError
+    def test_write_bounding_boxes_creates_missing_directories(self, labeled_scene, tmp_path):
+        """helios-core 1.3.101: an output path with more than one missing directory level is created."""
         ctx, pixel_map = labeled_scene
-        with pytest.raises(HeliosRuntimeError):  # only one missing directory level is created
-            annotation.writeLabelBoundingBoxes(ctx, pixel_map, int2(WIDTH, HEIGHT), "leaf_id", 0,
-                                               image_file="scene.jpeg",
-                                               image_path=str(tmp_path / "does_not_exist" / "deeper") + "/")
+        out_dir = tmp_path / "does_not_exist" / "deeper"
+        annotation.writeLabelBoundingBoxes(ctx, pixel_map, int2(WIDTH, HEIGHT), "leaf_id", 0,
+                                           image_file="scene.jpeg", image_path=str(out_dir) + "/")
+        assert (out_dir / "scene.txt").is_file()
 
 
 @pytest.mark.native_only

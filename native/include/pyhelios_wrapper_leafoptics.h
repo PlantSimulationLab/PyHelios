@@ -74,6 +74,15 @@ PYHELIOS_API void leafOpticsRun(LeafOptics* leafoptics, const unsigned int* uuid
  */
 PYHELIOS_API void leafOpticsRunNoUUIDs(LeafOptics* leafoptics, const float* properties, const char* label);
 
+/**
+ * @brief Run the LeafOptics model and set the spectra labels on a named material (LeafOptics::runOnMaterial, helios-core v1.3.101+)
+ * @param leafoptics Pointer to the LeafOptics instance
+ * @param material_label Label of a named material; automatic materials ("__auto_..." and the default) are refused
+ * @param properties Array of 11 floats, in the order of leafOpticsRunNoUUIDs()
+ * @param label Label for the spectra (appended to "leaf_reflectivity_" and "leaf_transmissivity_")
+ */
+PYHELIOS_API void leafOpticsRunOnMaterial(LeafOptics* leafoptics, const char* material_label, const float* properties, const char* label);
+
 //=============================================================================
 // Spectral Data Retrieval
 //=============================================================================

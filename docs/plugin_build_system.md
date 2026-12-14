@@ -22,6 +22,8 @@ PyHelios uses a flexible plugin architecture with **13 integrated plugins** that
 
 ### Analysis and Simulation Plugins
 - **lidar**: LiDAR simulation and point cloud processing
+- **physicsengine**: MuJoCo simulation of plants, articulations and robot models (downloads and builds MuJoCo 3.16.0; not in wheels yet)
+- **robotics**: Robot arms, end effectors, parallel robot simulations and the fruit harvest task (needs physicsengine and plantarchitecture; not in wheels yet)
 - **plantarchitecture**: Advanced plant structure and architecture modeling
 - **parameteroptimization**: Parameter optimization algorithms for model calibration
 

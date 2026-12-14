@@ -226,6 +226,11 @@ class LeafPrototype:
     #: wrapped onto a circular arc without changing blade area, so the projected area falls (to
     #: 2/pi of flat at 0.5 for a uniform strip). See also :meth:`PlantArchitecture.setPlantLeafRoll`.
     roll_fraction: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
+    #: Angle in radians through which the blade sweeps sideways within its own plane from base to tip
+    #: (+ to its left seen from its upper side, - to its right), keeping the blade's length and area
+    #: (helios-core 1.3.101+). 0 leaves the blade unchanged. See also
+    #: :meth:`PlantArchitecture.setPetioleLeafSweep`.
+    sweep_curvature: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     wave_period: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     wave_amplitude: RandomParameterFloat = field(default_factory=lambda: RandomParameterFloat.constant(0.0))
     #: How the longitudinal curvature is distributed along the blade: the midrib has turned through
@@ -315,6 +320,7 @@ class LeafPrototype:
             "lateral_curvature": self.lateral_curvature.to_dict(),
             "petiole_roll": self.petiole_roll.to_dict(),
             "roll_fraction": self.roll_fraction.to_dict(),
+            "sweep_curvature": self.sweep_curvature.to_dict(),
             "wave_period": self.wave_period.to_dict(),
             "wave_amplitude": self.wave_amplitude.to_dict(),
             "longitudinal_curvature_exponent": self.longitudinal_curvature_exponent.to_dict(),
@@ -349,6 +355,7 @@ class LeafPrototype:
             lateral_curvature=_rpf(d, "lateral_curvature", base.lateral_curvature),
             petiole_roll=_rpf(d, "petiole_roll", base.petiole_roll),
             roll_fraction=_rpf(d, "roll_fraction", base.roll_fraction),
+            sweep_curvature=_rpf(d, "sweep_curvature", base.sweep_curvature),
             wave_period=_rpf(d, "wave_period", base.wave_period),
             wave_amplitude=_rpf(d, "wave_amplitude", base.wave_amplitude),
             longitudinal_curvature_exponent=_rpf(d, "longitudinal_curvature_exponent", base.longitudinal_curvature_exponent),
@@ -411,23 +418,28 @@ class LeafShapeValues:
     #: Translation of the lattice in the prototype frame: :attr:`LeafPrototype.leaf_offset`, plus
     #: the petiolule's length when the blade sits beyond one
     lattice_offset: Vec3 = (0.0, 0.0, 0.0)
+    #: :attr:`LeafPrototype.sweep_curvature` (helios-core 1.3.101+); last, so positional construction is unchanged
+    sweep_curvature: float = 0.0
 
     _FLOAT_FIELDS = ("aspect_ratio", "midrib_fold_fraction", "longitudinal_curvature",
                      "longitudinal_curvature_exponent", "lateral_curvature", "petiole_roll",
                      "wave_period", "wave_amplitude", "roll_fraction")
 
     def to_flat(self) -> Tuple[List[float], List[int]]:
-        """Return ``(values[12], subdivisions[2])`` in the layout of the native wrapper."""
+        """Return ``(values[13], subdivisions[2])`` in the layout of the native wrapper: the nine shape fields,
+        the lattice offset, then ``sweep_curvature``."""
         values = [float(getattr(self, name)) for name in self._FLOAT_FIELDS]
         values += [float(self.lattice_offset[0]), float(self.lattice_offset[1]), float(self.lattice_offset[2])]
+        values.append(float(self.sweep_curvature))
         return values, [int(self.subdivisions_x), int(self.subdivisions_y)]
 
     @classmethod
     def from_flat(cls, values: List[float], subdivisions: List[int]) -> "LeafShapeValues":
-        """Build from ``(values[12], subdivisions[2])`` in the layout of the native wrapper."""
+        """Build from ``(values[13], subdivisions[2])`` in the layout of the native wrapper."""
         kwargs = {name: float(values[i]) for i, name in enumerate(cls._FLOAT_FIELDS)}
         return cls(subdivisions_x=int(subdivisions[0]), subdivisions_y=int(subdivisions[1]),
-                   lattice_offset=(float(values[9]), float(values[10]), float(values[11])), **kwargs)
+                   lattice_offset=(float(values[9]), float(values[10]), float(values[11])),
+                   sweep_curvature=float(values[12]), **kwargs)
 
 
 @dataclass
@@ -992,6 +1004,7 @@ _NITROGEN_FIELDS = (
     "target_leaf_N_area", "minimum_leaf_N_area", "root_allocation_fraction",
     "max_N_accumulation_rate", "leaf_remobilization_rate", "leaf_remobilization_efficiency",
     "leaf_senescence_duration_fraction", "stress_senescence_advance_fraction", "fruit_N_area",
+    "leaf_N_light_half_saturation", "leaf_light_history_time_constant", "leaf_N_shade_export_rate",
 )
 
 
@@ -1010,12 +1023,32 @@ class NitrogenParameters:
     stress_senescence_advance_fraction: float = 0.30
     fruit_N_area: float = 1.0
 
-    def to_dict(self) -> Dict[str, float]:
-        return _flat_to_dict(self, _NITROGEN_FIELDS)
+    #: Make each leaf's nitrogen target and uptake rate follow the PAR it absorbs (helios-core 1.3.101+).
+    #: A leaf's target is ``minimum_leaf_N_area + (target_leaf_N_area - minimum_leaf_N_area) * Q/(Q + K)``,
+    #: with Q a running mean of its absorbed PAR per day and K ``leaf_N_light_half_saturation``, so shaded
+    #: leaves level off lower. Leaf light is collected with :meth:`PlantArchitecture.accumulateLeafPAR`.
+    light_dependent_leaf_N: bool = False
+    #: Absorbed PAR per day (mol/m^2/day) at which a leaf's target and uptake rate reach half their
+    #: saturating values. Only used with ``light_dependent_leaf_N``.
+    leaf_N_light_half_saturation: float = 6.5
+    #: Time constant (days) of the running mean of a leaf's absorbed PAR per day. Only used with
+    #: ``light_dependent_leaf_N``.
+    leaf_light_history_time_constant: float = 5.0
+    #: Rate (1/day) at which a leaf above its light-dependent target returns the excess nitrogen to the
+    #: plant. Only used with ``light_dependent_leaf_N``.
+    leaf_N_shade_export_rate: float = 0.1
+
+    def to_dict(self) -> Dict[str, Any]:
+        d: Dict[str, Any] = _flat_to_dict(self, _NITROGEN_FIELDS)
+        d["light_dependent_leaf_N"] = bool(self.light_dependent_leaf_N)
+        return d
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "NitrogenParameters":
-        return _flat_from_dict(cls, d, _NITROGEN_FIELDS)
+        n = _flat_from_dict(cls, d, _NITROGEN_FIELDS)
+        if "light_dependent_leaf_N" in d:
+            n.light_dependent_leaf_N = bool(d["light_dependent_leaf_N"])
+        return n
 
 
 # --------------------------------------------------------------------------- #

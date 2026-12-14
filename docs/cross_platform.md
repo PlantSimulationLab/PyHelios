@@ -84,7 +84,13 @@ pip install -e .
 - **GPU Acceleration**: Radiation runs on the Vulkan backend; CUDA and OptiX are not used
 - **Homebrew**: May be used for dependencies
 
-**OpenMP runtime:** a source build links the active Python environment's libomp when it has one (e.g. a conda environment with `llvm-openmp`), and Homebrew's `libomp` otherwise. The build prints which one it used. Only one OpenMP runtime can be used in a Python process. If PyHelios would load a second one, `import pyhelios` raises an error naming both libraries, and you can rebuild against a specific runtime:
+**OpenMP runtime:** PyTorch, scikit-learn and conda each bring their own OpenMP library (libomp), and two of them in one Python process abort it with `OMP: Error #15`. A source build therefore does not link a particular one. When PyHelios is imported, it uses the first of these that exists:
+1. the OpenMP runtime already loaded in the process
+2. PyTorch's, if PyTorch is installed (PyHelios does not import PyTorch to find it)
+3. the Python environment's (e.g. a conda environment with `llvm-openmp`)
+4. the one PyHelios was built with, which the build prints: the environment's when it has one, and Homebrew's `libomp` otherwise
+
+PyHelios and PyTorch can be imported in either order. To change the runtime PyHelios is built with, or to build without OpenMP:
 ```bash
 build_scripts/build_helios --clean \
   "--cmake-args=-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp" \

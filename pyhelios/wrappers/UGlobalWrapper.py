@@ -347,3 +347,51 @@ def classMapAreaFractions(classes, width: int, height: int, uv) -> List[tuple]:
     if n == 0 or not out_classes or not out_fractions:
         return []
     return [(int(out_classes[i]), float(out_fractions[i])) for i in range(n)]
+
+
+# EXR images from core/global.h (helios-core v1.3.101+), probed separately for the
+# same reason as the blocks above.
+_EXR_FUNCTIONS_AVAILABLE = False
+try:
+    helios_lib.readEXR.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+                                   ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_void_p),
+                                   ctypes.POINTER(ctypes.c_uint)]
+    helios_lib.readEXR.restype = ctypes.POINTER(ctypes.c_float)
+    helios_lib.readEXR.errcheck = _check_error
+
+    _EXR_FUNCTIONS_AVAILABLE = True
+except AttributeError:
+    _EXR_FUNCTIONS_AVAILABLE = False
+
+
+def readEXR(filename: str):
+    """Read the channels of an EXR image.
+
+    Returns ``(width, height, channels)``, ``channels`` a dict from channel name (in file order) to a
+    float32 ndarray of ``width * height`` values, index ``row * width + column`` with row 0 at the top.
+    """
+    import numpy as np
+    if not _EXR_FUNCTIONS_AVAILABLE:
+        raise RuntimeError(
+            "readEXR is not available in the current native library. It requires helios-core v1.3.101 or newer; "
+            "rebuild with 'build_scripts/build_helios --clean'."
+        )
+    width = ctypes.c_uint()
+    height = ctypes.c_uint()
+    channel_count = ctypes.c_uint()
+    names_ptr = ctypes.c_void_p()
+    names_size = ctypes.c_uint()
+    ptr = helios_lib.readEXR(filename.encode('utf-8'), ctypes.byref(width), ctypes.byref(height),
+                             ctypes.byref(channel_count), ctypes.byref(names_ptr), ctypes.byref(names_size))
+    w, h, n = width.value, height.value, channel_count.value
+    raw_names = ctypes.string_at(names_ptr.value, names_size.value) if names_ptr.value and names_size.value else b""
+    names = [name.decode('utf-8') for name in raw_names.split(b"\0")[:-1]] if raw_names else []
+    if len(names) != n:
+        raise RuntimeError(f"readEXR returned {len(names)} channel names for {n} channels of '{filename}'.")
+    pixel_count = w * h
+    if n * pixel_count == 0:
+        return w, h, {name: np.zeros(pixel_count, dtype=np.float32) for name in names}
+    if not ptr:
+        raise RuntimeError(f"readEXR returned no pixel data for the {w} x {h} image '{filename}'.")
+    values = np.ctypeslib.as_array(ptr, shape=(n * pixel_count,)).astype(np.float32, copy=True)
+    return w, h, {name: values[c * pixel_count:(c + 1) * pixel_count] for c, name in enumerate(names)}

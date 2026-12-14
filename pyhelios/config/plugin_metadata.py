@@ -21,6 +21,7 @@ class PluginMetadata:
     gpu_required: bool
     optional: bool
     test_symbols: List[str]  # Functions to test for plugin availability
+    in_wheels: bool = True  # False for a plugin built by default but left out of the PyPI wheels
 
 
 # Comprehensive metadata for all available Helios plugins
@@ -146,6 +147,30 @@ PLUGIN_METADATA: Dict[str, PluginMetadata] = {
         test_symbols=["createSoilTransportModel", "runSoilTransportModel"]
     ),
     
+    "physicsengine": PluginMetadata(
+        name="physicsengine",
+        description="MuJoCo-based simulation of rigid and articulated bodies, including plants as articulations, in many parallel instances",
+        system_dependencies=[],  # MuJoCo 3.16.0 is downloaded and built by CMake unless mujoco_DIR points at an installed copy
+        plugin_dependencies=[],  # plant support is compiled when plantarchitecture is also in the build
+        platforms=["windows", "linux", "macos"],
+        gpu_required=False,
+        optional=True,
+        test_symbols=["createPhysicsEngine", "destroyPhysicsEngine"],
+        in_wheels=False  # MuJoCo packaging in wheels is not yet verified on every platform
+    ),
+
+    "robotics": PluginMetadata(
+        name="robotics",
+        description="Robot arms, end effectors and parallel robot simulations on the physics engine, with the fruit harvest reinforcement learning task",
+        system_dependencies=[],
+        plugin_dependencies=["physicsengine", "plantarchitecture"],
+        platforms=["windows", "linux", "macos"],
+        gpu_required=False,
+        optional=True,
+        test_symbols=["createFruitHarvestTask", "fruitHarvestTaskTreeHasReachableFruit"],
+        in_wheels=False  # MuJoCo packaging in wheels is not yet verified on every platform
+    ),
+
     "plantarchitecture": PluginMetadata(
         name="plantarchitecture",
         description="Advanced plant structure and architecture modeling with procedural plant library",
@@ -222,6 +247,16 @@ def get_platform_compatible_plugins() -> List[str]:
             compatible_plugins.append(name)
     
     return compatible_plugins
+
+
+def get_wheel_plugins() -> List[str]:
+    """Get the plugins a PyPI wheel for the current platform ships."""
+    return [name for name in get_platform_compatible_plugins() if PLUGIN_METADATA[name].in_wheels]
+
+
+def get_wheel_excluded_plugins() -> List[str]:
+    """Get the plugins built by default but left out of the PyPI wheels."""
+    return [name for name, metadata in PLUGIN_METADATA.items() if not metadata.in_wheels]
 
 
 def get_gpu_dependent_plugins() -> List[str]:

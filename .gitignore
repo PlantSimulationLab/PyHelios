@@ -57,3 +57,15 @@ docs/examples/output/
 # Runtime plugin assets staged by build_helios.py (compiled shaders, CMake scratch).
 # Generated output belongs under pyhelios_build/build/; this path is a staging copy.
 /pyhelios_build/plugins/
+
+# Files the radiation camera tests (tests/test_radiation_model.py) write into the working directory
+/annotations/
+/classes.txt
+/plant_classes.txt
+/*segmentation*.json
+/test_image.txt
+/gpu_test_*.jpeg
+/test_camera_*.jpeg
+
+# Claude Code runtime lock
+.claude/scheduled_tasks.lock

@@ -447,33 +447,19 @@ jobs:
                     lib_path = info.get('library_path', 'Unknown')
                     print(f'[SUCCESS] Native library loaded: {lib_path}')
             
-                    # Test Linux testable plugins including headless visualizer
-                    # Only GPU-accelerated plugins require special hardware not available in CI
+                    # Every plugin plugin_metadata.py ships in wheels for this platform must be in the wheel.
+                    # Available means compiled in, not runnable: GPU plugins are required too.
+                    from pyhelios.config.plugin_metadata import get_wheel_plugins
                     available_plugins = info.get('available_plugins', [])
-                    testable_plugins = ['weberpenntree', 'visualizer', 'photosynthesis', 'solarposition', 'stomatalconductance', 'planthydraulics', 'soiltransport', 'plantarchitecture']
-                    built_plugins = ['weberpenntree', 'visualizer', 'photosynthesis', 'solarposition', 'stomatalconductance', 'planthydraulics', 'soiltransport', 'energybalance', 'radiation', 'plantarchitecture']
-            
+                    expected_plugins = get_wheel_plugins()
                     print(f'[INFO] Available plugins: {sorted(available_plugins)}')
-                    print(f'[INFO] Built plugins (expected): {sorted(built_plugins)}')
-                    print(f'[INFO] Testable plugins (in CI): {sorted(testable_plugins)}')
-            
-                    # Check that we have at least the testable plugins
-                    missing_testable = set(testable_plugins) - set(available_plugins)
-                    if missing_testable:
-                        print(f'[FAILED] Missing testable plugins: {sorted(missing_testable)}')
-                        print('[INFO] Visualizer plugin requires headless OpenGL support in CI')
-                        raise RuntimeError(f'Missing testable plugins: {missing_testable}')
-                    else:
-                        print(f'[SUCCESS] All {len(testable_plugins)} testable plugins are available')
-            
-                    # Report on GPU plugins (built but may not be testable in CI without GPU hardware)
-                    gpu_plugins = ['energybalance', 'radiation']
-                    available_gpu = [p for p in gpu_plugins if p in available_plugins]
-                    if available_gpu:
-                        print(f'[INFO] GPU plugins available for testing: {sorted(available_gpu)}')
-                    else:
-                        print(f'[INFO] GPU plugins not available for CI testing (expected in containerized environment without GPU)')
-            
+                    print(f'[INFO] Expected plugins (plugin_metadata.py): {sorted(expected_plugins)}')
+                    missing_plugins = set(expected_plugins) - set(available_plugins)
+                    if missing_plugins:
+                        print(f'[FAILED] Missing expected plugins: {sorted(missing_plugins)}')
+                        raise RuntimeError(f'Missing expected plugins: {sorted(missing_plugins)}')
+                    print(f'[SUCCESS] All {len(expected_plugins)} expected plugins are available')
+
                 # Asset validation (non-critical, allow failure)
                 try:
                     from pyhelios.assets import get_asset_manager
@@ -546,18 +532,17 @@ jobs:
                     lib_path = info.get('library_path', 'Unknown')
                     print(f'[SUCCESS] Native library loaded: {lib_path}')
             
-                    # Test macOS expected plugins (8 plugins including Vulkan-based radiation)
+                    # Every plugin plugin_metadata.py ships in wheels for this platform must be in the wheel.
+                    from pyhelios.config.plugin_metadata import get_wheel_plugins
                     available_plugins = info.get('available_plugins', [])
-                    expected_plugins = ['weberpenntree', 'visualizer', 'photosynthesis', 'solarposition', 'stomatalconductance', 'planthydraulics', 'soiltransport', 'plantarchitecture', 'radiation', 'energybalance']
+                    expected_plugins = get_wheel_plugins()
                     print(f'[INFO] Available plugins: {sorted(available_plugins)}')
-                    print(f'[INFO] Expected plugins: {sorted(expected_plugins)}')
-            
+                    print(f'[INFO] Expected plugins (plugin_metadata.py): {sorted(expected_plugins)}')
                     missing_plugins = set(expected_plugins) - set(available_plugins)
                     if missing_plugins:
                         print(f'[FAILED] Missing expected plugins: {sorted(missing_plugins)}')
-                        raise RuntimeError(f'Missing expected plugins: {missing_plugins}')
-                    else:
-                        print(f'[SUCCESS] All {len(expected_plugins)} expected plugins are available')
+                        raise RuntimeError(f'Missing expected plugins: {sorted(missing_plugins)}')
+                    print(f'[SUCCESS] All {len(expected_plugins)} expected plugins are available')
             
                 # Asset validation (non-critical, allow failure)
                 try:
@@ -636,31 +621,18 @@ jobs:
                     lib_path = info.get('library_path', 'Unknown')
                     print(f'[SUCCESS] Native library loaded: {lib_path}')
 
-                    # Test Windows testable plugins (CI containers don't have GPU for radiation/energybalance testing)
-                    # We build GPU plugins but can't test them in CI environment
+                    # Every plugin plugin_metadata.py ships in wheels for this platform must be in the wheel.
+                    # Available means compiled in, not runnable: GPU plugins are required too.
+                    from pyhelios.config.plugin_metadata import get_wheel_plugins
                     available_plugins = info.get('available_plugins', [])
-                    testable_plugins = ['weberpenntree', 'visualizer', 'photosynthesis', 'solarposition', 'stomatalconductance', 'planthydraulics', 'soiltransport', 'plantarchitecture']
-                    built_plugins = ['weberpenntree', 'visualizer', 'photosynthesis', 'solarposition', 'stomatalconductance', 'planthydraulics', 'soiltransport', 'energybalance', 'radiation', 'plantarchitecture']
-
+                    expected_plugins = get_wheel_plugins()
                     print(f'[INFO] Available plugins: {sorted(available_plugins)}')
-                    print(f'[INFO] Built plugins (expected): {sorted(built_plugins)}')
-                    print(f'[INFO] Testable plugins (in CI): {sorted(testable_plugins)}')
-
-                    # Check that we have at least the testable plugins (GPU plugins may not be testable in CI)
-                    missing_testable = set(testable_plugins) - set(available_plugins)
-                    if missing_testable:
-                        print(f'[FAILED] Missing testable plugins: {sorted(missing_testable)}')
-                        raise RuntimeError(f'Missing testable plugins: {missing_testable}')
-                    else:
-                        print(f'[SUCCESS] All {len(testable_plugins)} testable plugins are available')
-
-                    # Report on GPU plugins (built but may not be testable in CI)
-                    gpu_plugins = ['energybalance', 'radiation']
-                    available_gpu = [p for p in gpu_plugins if p in available_plugins]
-                    if available_gpu:
-                        print(f'[INFO] GPU plugins available for testing: {sorted(available_gpu)}')
-                    else:
-                        print(f'[INFO] GPU plugins not available for CI testing (expected in containerized environment)')
+                    print(f'[INFO] Expected plugins (plugin_metadata.py): {sorted(expected_plugins)}')
+                    missing_plugins = set(expected_plugins) - set(available_plugins)
+                    if missing_plugins:
+                        print(f'[FAILED] Missing expected plugins: {sorted(missing_plugins)}')
+                        raise RuntimeError(f'Missing expected plugins: {sorted(missing_plugins)}')
+                    print(f'[SUCCESS] All {len(expected_plugins)} expected plugins are available')
 
                 # Asset validation (non-critical, allow failure)
                 try:
@@ -1424,18 +1396,19 @@ jobs:
                   # Test GPU plugin availability (critical for GPU wheels)
                   available_plugins = info.get('available_plugins', [])
                   gpu_plugins = ['energybalance', 'radiation']
-                  expected_plugins = ['weberpenntree', 'visualizer', 'photosynthesis', 'solarposition', 'stomatalconductance', 'planthydraulics', 'soiltransport', 'plantarchitecture', 'energybalance', 'radiation']
+                  # Every plugin plugin_metadata.py ships in wheels for this platform must be in the wheel.
+                  from pyhelios.config.plugin_metadata import get_wheel_plugins
+                  expected_plugins = get_wheel_plugins()
 
                   print(f'[INFO] Available plugins: {sorted(available_plugins)}')
-                  print(f'[INFO] Expected plugins: {sorted(expected_plugins)}')
+                  print(f'[INFO] Expected plugins (plugin_metadata.py): {sorted(expected_plugins)}')
                   print(f'[INFO] GPU plugins to test: {sorted(gpu_plugins)}')
 
-                  # Check for missing expected plugins
                   missing_plugins = set(expected_plugins) - set(available_plugins)
                   if missing_plugins:
-                      print(f'[WARNING] Missing expected plugins: {sorted(missing_plugins)}')
-                      if 'plantarchitecture' in missing_plugins:
-                          print('[CRITICAL] PlantArchitecture is missing! This is the bug we are investigating.')
+                      print(f'[FAILED] Missing expected plugins: {sorted(missing_plugins)}')
+                      raise RuntimeError(f'Missing expected plugins: {sorted(missing_plugins)}')
+                  print(f'[SUCCESS] All {len(expected_plugins)} expected plugins are available')
 
                   available_gpu = [p for p in gpu_plugins if p in available_plugins]
                   if available_gpu:

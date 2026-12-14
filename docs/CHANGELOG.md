@@ -1,5 +1,86 @@
 # Changelog
 
+# [v0.1.45] 2026-12-14
+
+- Updated helios-core to v1.3.101
+
+## Context
+- Added `getAllMaterialIDs()`, `getPrimitiveMaterialIDs()` and `isMaterialAutomatic()`
+- Added `copyMaterialData()` and `doMaterialsHaveSameData()`
+- Added `getPrimitiveDataLabelCount()`, the number of primitives that hold a primitive data label
+- Added `Global.readEXR()`, which reads the channels of an EXR image as Helios writes them
+- Radiation and energy balance optical properties (spectra, `reflectivity_<band>`, `emissivity_<band>`, ...) can now be set once on a named material with `setMaterialData()`, the material's value taking precedence over primitive data
+- The copy of an automatic material made when a primitive changes appearance is now named `__auto_copy_...` and is left out of `listMaterials()` and `getMaterialCount()`
+- `annotation.writeLabelBoundingBoxes()` now creates an output directory with more than one missing level instead of raising
+
+## Visualizer
+- Added path-traced rendering (`renderPathTraced()`, `PathTraceSettings`), on the CPU or a Vulkan GPU, with denoising, depth of field and EXR channel output
+- Added a uniform sky (`setPathTraceSkyUniform()`), a physical Nishita sky (`setPathTraceSkyNishita()`, `PathTraceNishitaSky`) and a sun disc (`setPathTraceSun()`) for path-traced renders
+- Added sphere, rectangle and disk light sources (`addSphereLightSource()`, `addRectangleLightSource()`, `addDiskLightSource()`) with settable position, size, rotation, color, intensity and soft shadows
+- Added `setLightColor()`, `getLightColor()` and `getLightDirection()`
+- Added `enableDepthPrepass()` / `disableDepthPrepass()`; the depth pre-pass is on by default and speeds up lit canopy renders
+- Added `prepareContextGeometry()` and `makeContextCurrent()` for working with several visualizers
+- `getWindowPixelsRGB()` and `getDepthMap()` now return rows top-down, as `getPixelUUIDs()` and saved images do; code that flipped their rows must stop
+
+## Photosynthesis
+- Added leaf nitrogen scaling of photosynthetic capacities (`enableLeafNitrogenScaling()`, `disableLeafNitrogenScaling()`, `LeafNitrogenPhotosynthesisScaling`), with the optional outputs `Vcmax25`, `Jmax25` and `Vpmax25`
+- Fixed the Farquhar model lowering net photosynthesis by up to about 0.25 umol/m^2/s where two limiting rates are nearly equal
+
+## LeafOptics
+- Added `runOnMaterial()`, which sets leaf spectra once on a named material instead of on every leaf primitive
+
+## Packaging
+- Wheel builds now fail if any plug-in `plugin_metadata.py` ships for the platform is missing from the wheel, instead of checking a fixed list that left out five plug-ins (including LiDAR and SimpleCanopy)
+
+## Build
+- The `physicsengine` and `robotics` plugins are built by default, downloading and building MuJoCo 3.16.0; PyPI wheels do not include them yet
+- Source builds on macOS now use the OpenMP runtime already in the Python process, or PyTorch's when it is installed, instead of one fixed at build time
+- Fixed the process aborting with "OMP: Error #15" on macOS when PyTorch was imported after PyHelios, and PyHelios refusing to import after PyTorch
+
+## PhysicsEngine
+- Added the `PhysicsEngine` plugin, which simulates plants, articulations, kinematic boxes and robot models with MuJoCo in many parallel instances
+- Added `PlantPhysicsArticulation`, which chooses which links of a plant are simulated, and how
+- Added `NearestPlantOrgan`, which finds the plant organ nearest a point, at rest or where the plant is now in a simulation
+- Added `ContactSensor`, which splits the contact force on a robot body by what touches it
+- Added `PlantPhysicsParameters.stiffness_scaled_links` and `stiffness_scales`, which scale the stiffness of chosen plant joints
+- Added `PhysicsEngineParameters.ground_friction` and `ground_rolling_friction`, so that fallen links come to rest on the ground
+- Added soft, force-capped contact between robots and wood thinner than `PhysicsEngineParameters.soft_contact_radius`
+- Added breaking wood: a plant joint whose bending moment passes `PlantPhysicsParameters.modulus_of_rupture` breaks and hangs limp until its instance is reset
+- Added `PhysicsEngine.getGeomLink()`, which finds the articulation link a MuJoCo geom belongs to
+
+## Robotics
+- Added `Robot`, which loads a URDF or MJCF robot into a physics simulation with servo-driven joints, inverse kinematics and tool force
+- Added `ControlLoop` and `ParallelRobotSimulations`, which step many copies of a robot simulation in parallel and read or set every copy in one call
+- Added the end effectors `VacuumCup` and `ParallelGripper`, with their grip actions
+- Added the robot actions `ToolVelocityAction`, `JointPositionAction`, `JointVelocityAction` and `BaseVelocityAction`
+- Added `ProtectiveStop`, which stops a robot when its contact force passes a limit
+- Added `VacuumCup.applyForces()` and `ParallelGripper.applyForces()`, needed to hold a grip when stepping a `PhysicsEngine` without a `ControlLoop`
+- Added `RobotCamera`, which renders color, depth, primitive and object images of a simulation instance
+- Added `FruitHarvestTask`, the robotics plugin's fruit-picking reinforcement learning task, with its wrist camera and movie rendering
+
+## RobotLearning
+- Added `pyhelios.robotlearning` (experimental: its interfaces may still change), which turns a robot task written in Python as a `RobotTask` into a Stable-Baselines3 vector environment with `make_vec_env()`
+- Added `FruitHarvestVecEnv`, a Stable-Baselines3 vector environment over the fruit harvest task, with its scripted controller
+- Added `evaluate()`, `record()`, `render_movie()` and `export_policy()` (to ONNX) for robot learning environments
+- Added the `two_arm_apple_harvest` task, in which a gantry with two suction arms picks apples from a fruiting wall into a bin
+- Added the `three_level_apple_harvest` task, in which a harvester with three stacked suction arms that cannot pass each other picks apples from a row of fruiting-wall trees while driving down it
+- Added `harvest_scheduling`, which assigns fruit to the arms of a multi-level harvester and decides when each arm sets off, using CP-SAT or earliest-deadline-first
+- Added the `rl` install extra (`pip install pyhelios3d[rl]`), with Stable-Baselines3, ONNX export, movie writing and OR-Tools
+
+## PlantArchitecture
+- Added the `PlantJointType.PEDICEL` joint and `PlantJointID.flower_index`, which turn a single flower or fruit on its peduncle
+- Peduncle joints can now be lengthened and bent (`length_scale`, `bend_degrees`, `bend_lateral_degrees`, `setPlantJointLength()`)
+- Added `setPeduncleTipPosition()`, which bends and stretches a peduncle so that its tip reaches a given point
+- Added `setPeduncleNodePositions()`, `setPeduncleFlowerCount()` and `setPeduncleFlowerGeometry()`, which prescribe a floral bud's peduncle, number of flowers or fruit, and their placement from measurements
+- Added `getFloralBudState()` (`FloralBudState`, `FloralPlacement`), which tells whether a peduncle, flower or fruit was grown, posed or prescribed and how each organ is oriented, and `pedicelHasJoint()`
+- Added the low-level floral placement functions `moveFloralOrganToFrame()`, `replacePeduncleCenterline()` and `recordFloralOrganCollisionTurn()`
+- Added `LeafPrototype.sweep_curvature` and `setPetioleLeafSweep()`, which sweep a leaf blade sideways within its own plane
+- Added `pruneSelfIntersectingShoots()`, which cuts the branches that pass through other branches of the same plant
+- Added light-dependent leaf nitrogen (`NitrogenParameters.light_dependent_leaf_N` and its three parameters) and `accumulateLeafPAR()`, which collects the PAR each leaf absorbs
+- A posed peduncle, flower or fruit is now kept when its bud changes from flower to fruit instead of being rebuilt
+- Flower and fruit links of `getPlantArticulation()` now name their own pedicel joint instead of the peduncle joint
+- In the nitrogen model, `max_N_accumulation_rate` now limits mature leaves only; expanding leaves take the nitrogen they need to reach their target
+
 # [v0.1.44] 2026-12-04
 
 - Updated helios-core to v1.3.100

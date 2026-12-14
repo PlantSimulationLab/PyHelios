@@ -566,7 +566,7 @@ radiation.enableEmission("thermal")
 radiation.disableEmission("PAR")  # PAR typically doesn't emit
 ```
 
-Each primitive emits with emissivity `emissivity_<band>` (default 1) at its `temperature` primitive data (default 300 K). How much it emits depends on whether the band has wavelength bounds:
+Each primitive emits with emissivity `emissivity_<band>` (default 1; primitive data, or material data on its named material, see [Setting radiative properties on a material](#RadMaterialProps)) at its `temperature` primitive data (default 300 K). An emissivity outside [0, 1] is clamped to that range. How much it emits depends on whether the band has wavelength bounds:
 
 - A band added without bounds, such as `addRadiationBand("LW")`, is treated as broadband longwave and emits the full εσT⁴. This is the usual setup for the longwave band of an energy balance.
 - A band added with bounds, such as `addRadiationBand("thermal", 8000, 14000)`, emits only the part of the Planck spectrum inside them, εσT⁴ times the blackbody band fraction. A thermal camera band with bounds therefore records in-band radiance: at 300 K the 8-14 µm band holds about 38% of σT⁴. \ref pyhelios.RadiationModel.RadiationModel.getCameraPixelBrightnessTemperature "getCameraPixelBrightnessTemperature()" converts a thermal camera's pixels back to brightness temperatures by inverting this relation for each pixel (see [Thermal Cameras](#RadThermalCamera)).
@@ -886,7 +886,7 @@ The source- and camera-weighted forms return weighted averages rather than plain
 
 ### Spectral Surface Properties {#RadSpectralSurfaceProperties}
 
-Setting the primitive data `reflectivity_spectrum` or `transmissivity_spectrum` to the label of a spectrum in Context global data makes the model compute that primitive's reflectivity or transmissivity in each band that has wavelength bounds, by averaging the spectrum over the band weighted by the incident radiation's spectrum.
+Setting the primitive data `reflectivity_spectrum` or `transmissivity_spectrum` to the label of a spectrum in Context global data (or in the plug-in's spectral libraries) makes the model compute that primitive's reflectivity or transmissivity in each band that has wavelength bounds, by averaging the spectrum over the band weighted by the incident radiation's spectrum. The same labels can be set once on a named material instead of on every primitive; see [Setting radiative properties on a material](#RadMaterialProps).
 
 ```python
 radiation.addRadiationBand("PAR", 400, 700)
@@ -894,11 +894,54 @@ context.setPrimitiveDataString(leaf_uuids, "reflectivity_spectrum", "leaf_reflec
 context.setPrimitiveDataString(leaf_uuids, "transmissivity_spectrum", "leaf_transmissivity")
 ```
 
-- **A band value overrides the spectrum.** If `reflectivity_<band>` or `transmissivity_<band>` is also set on the primitive, that value is used in that band instead of the spectrum, including a value of 0. Before helios-core 1.3.90 a value of 0 was ignored and the spectrum used, so a scene that carries a band value of 0 alongside a spectrum (for example, one loaded from XML) now uses 0.
+- **A band value overrides the spectrum.** If `reflectivity_<band>` or `transmissivity_<band>` is also set for the primitive (as primitive data or on its material), that value is used in that band instead of the spectrum, including a value of 0. Before helios-core 1.3.90 a value of 0 was ignored and the spectrum used, so a scene that carries a band value of 0 alongside a spectrum (for example, one loaded from XML) now uses 0.
 - **Spectra are zero outside their tabulated range.** This holds for source spectra and for reflectivity and transmissivity spectra alike. A reflectivity or transmissivity spectrum that does not overlap a band at all has no defined value in it, and `runBand()` raises when that band is run; set a constant `reflectivity_<band>` or `transmissivity_<band>` for that band instead.
 - **Bands without wavelength bounds use the camera responses.** A band added without bounds has no range to integrate over, so a spectrum there is weighted by the spectral response of the cameras that image the band instead: the band reflectivity and transmissivity are the camera-weighted values divided by the camera-weighted value of a white surface, averaged over the cameras with a response in the band. This is how satellite or multispectral bands defined only by a camera's spectral response are set up. Without such a camera a spectrum has no value in a band without bounds, and the default of 0 is used. (Before helios-core 1.3.96 the transmissivity stayed 0 in such a band, so leaves were opaque there and camera images of canopies over soil were too dark.)
 - **A source needs energy where it has flux.** If a source has a flux in a band (for example from `setSourceFlux()`) but its spectrum has no energy in that band, or a diffuse flux has a diffuse spectrum with no energy in the band, `runBand()` raises when the band is run with surfaces that have spectral properties. Earlier versions silently used a reflectivity and transmissivity of 0, so surfaces absorbed all of that radiation.
 - **Several sources.** Radiation coming directly from a source uses properties weighted by that source's spectrum. Diffuse, scattered and emitted radiation use properties weighted by the band's combined incident spectrum: each source's spectrum and the diffuse spectrum, in proportion to their band fluxes. Before helios-core 1.3.90 they were weighted by the spectrum of source 0 alone, so results with several differently coloured sources in one band depended on the order the sources were added.
+
+
+### Setting radiative properties on a material {#RadMaterialProps}
+
+Every radiative property label can be set once on a named material with `Context.setMaterialData()` (or the typed `setMaterialDataString()` / `setMaterialDataFloat()`), instead of on each primitive (helios-core 1.3.101+). Each primitive that uses the material then has the material's value. The labels read this way, **material first**, are:
+
+| Label | Type | Meaning |
+|---|---|---|
+| `reflectivity_spectrum`, `transmissivity_spectrum` | `str` | Label of a spectrum in global data or the spectral libraries |
+| `reflectivity_<band>`, `transmissivity_<band>` | `float` | Constant reflectivity or transmissivity in a band |
+| `emissivity_<band>` | `float` | Emissivity in a band |
+| `glass_n_<band>`, `glass_KL_<band>` | `float` | Refractive index and absorption product of a translucent cover |
+| `fluspect_spectrum` | `str` | Leaf biochemistry from which fluorescence is computed (see the SIF camera section below) |
+| `specular_roughness`, `specular_n`, `specular_n_<band>` | `float` | Specular surface layer |
+
+The labels are read one at a time, and the rules that combine them are the same wherever each was set: a band value beats a spectrum, and a translucent-cover index beats both, whether the band value is on the primitive and the spectrum on the material or the other way around.
+
+**The material's value wins.** A material value takes precedence over primitive data with the same label, as for the two-sided flag. When it hides a value set on primitives, `runBand()` prints one warning giving the number of primitives affected. `temperature`, `twosided_flag` primitive data and `invisibility_flag` are read from primitives only; the two-sided flag of a named material is set with `Context.setMaterialTwosidedFlag()`.
+
+```python
+from pyhelios import Context, RadiationModel
+from pyhelios.types import vec2, vec3
+
+with Context() as context:
+    leaf_uuids = [context.addPatch(center=vec3(0.2 * i, 0, 1), size=vec2(0.1, 0.1)) for i in range(100)]
+    ground = context.addPatch(center=vec3(10, 0, 0), size=vec2(30, 4))
+
+    # One material shared by every leaf, holding their spectra once
+    context.addMaterial("vine_leaf")
+    context.assignMaterialToPrimitive(leaf_uuids, "vine_leaf")
+    context.setMaterialData("vine_leaf", "reflectivity_spectrum", "grape_leaf_reflectivity_0000")
+    context.setMaterialData("vine_leaf", "transmissivity_spectrum", "grape_leaf_transmissivity_0000")
+    context.setMaterialData("vine_leaf", "emissivity_LW", 0.96)
+
+    with RadiationModel(context) as radiation:
+        radiation.addRadiationBand("PAR", 400, 700)
+        radiation.addRadiationBand("LW")
+        ...
+```
+
+For a large canopy this saves memory and time. A spectrum label stored on every primitive costs tens of bytes per primitive (about 70 bytes for a label of more than 15 characters), which for millions of primitives is hundreds of megabytes, while on a material it is stored once. The radiation model also resolves each distinct set of radiative properties only once: primitives whose resolved properties are the same (the same spectra, band values, translucent-cover data and surface layer, whether they come from the material or from primitive data) share one set of reflectivity and transmissivity values per source, band and camera, and each primitive holds only a 4-byte index into these sets. A primitive with a spectral texture has a set of its own, and each class of its palette another. Setting the same values as primitive data on every primitive therefore costs the radiation model no more than setting them on a material, but it still costs the Context the memory of the primitive data. \ref pyhelios.LeafOptics.LeafOptics.runOnMaterial "LeafOptics.runOnMaterial()" computes leaf spectra and sets their labels on a material in one call.
+
+**Automatic materials are refused.** Data cannot be set on the materials Helios creates automatically for primitives of the same color or texture (labels beginning with `"__auto_"`, including the copies `"__auto_copy_"`, and the default material), since every primitive of that color or texture shares them: `runBand()` raises an error naming the material if a primitive using one is reached. Check a material with \ref pyhelios.Context.Context.isMaterialAutomatic "Context.isMaterialAutomatic(material_id)" (with the ID from `getPrimitiveMaterialID()` or `getMaterialIDFromLabel()`), and assign such primitives a named material first, as above. When a primitive of a named material is given its own color or texture (e.g., `Context.setPrimitiveColor()`), Helios gives it a copy of the material labelled `"__copy_..."`, which keeps the material's data, so its radiative properties do not change. A copy made in this way from an automatic material is labelled `"__auto_copy_..."` and is itself automatic. Changing a material's data takes effect at the next `runBand()`.
 
 The model supports at most 255 radiation sources.
 
@@ -1042,6 +1085,8 @@ radiation.interpolateSpectrumFromObjectData(
 
 ## Camera Management
 
+Radiation cameras are the rendering path for multispectral or thermal images, and for images coupled to the rest of the simulation (leaf optical properties, temperatures, absorbed fluxes). For fast previews while a scene is being developed, use the Visualizer's OpenGL view; for high-quality RGB still images that need no coupling to the physics, use its path tracer (`Visualizer.renderPathTraced()`, see the [Visualizer documentation](plugin_visualizer.md)).
+
 ### Dynamic Camera Control
 
 ```python
@@ -1106,7 +1151,7 @@ Each emission band is locked to a single excitation bin width — re-flagging th
 
 Each leaf face emits the Fluspect-B *backward* spectrum of the excitation it receives plus the *forward* spectrum of the excitation received by the opposite face, so for a leaf lit from above the top face emits the backward spectrum. The two differ most in the red band near 685 nm, where backward emission is about twice as strong for a typical leaf because red fluorescence is reabsorbed crossing the leaf.
 
-The fluorescence quantum yield Φ_F follows van der Tol et al. (2014), Eq. 19, with its unstressed parameter set (the SCOPE default). It is driven by the per-leaf `electron_transport_ratio` primitive data — the relative light saturation Ja/Je, which is 1 in the dark and falls as light saturates photosynthesis — and by leaf `temperature` (the radiation model's default of 300 K when absent; a non-positive temperature is an error). `electron_transport_ratio` is written by the Farquhar and C4 photosynthesis models when requested as an optional output (see [Photosynthesis optional outputs](plugin_photosynthesis.md#PhotoOptionalOutputData)); the empirical model cannot drive SIF. Primitives without `fluspect_spectrum` do not fluoresce, but a primitive that has `fluspect_spectrum` and no `electron_transport_ratio` when a SIF band is run makes `runBand()` raise an error. Run the PAR band before photosynthesis, or every leaf sees zero light and gets the dark-adapted yield (Ja/Je = 1) regardless of its actual illumination.
+The fluorescence quantum yield Φ_F follows van der Tol et al. (2014), Eq. 19, with its unstressed parameter set (the SCOPE default). It is driven by the per-leaf `electron_transport_ratio` primitive data — the relative light saturation Ja/Je, which is 1 in the dark and falls as light saturates photosynthesis — and by leaf `temperature` (the radiation model's default of 300 K when absent; a non-positive temperature is an error). `electron_transport_ratio` is written by the Farquhar and C4 photosynthesis models when requested as an optional output (see [Photosynthesis optional outputs](plugin_photosynthesis.md#PhotoOptionalOutputData)); the empirical model cannot drive SIF. Primitives without `fluspect_spectrum` (as primitive data or on their material; a material's value takes precedence, and a warning gives the number of leaves whose own `fluspect_spectrum` was not used because of it) do not fluoresce, but a primitive that has `fluspect_spectrum` and no `electron_transport_ratio` when a SIF band is run makes `runBand()` raise an error. Run the PAR band before photosynthesis, or every leaf sees zero light and gets the dark-adapted yield (Ja/Je = 1) regardless of its actual illumination.
 
 > **Note:** helios-core 1.3.89 corrected the SIF emission scaling and fluorescence yield, so absolute SIF values are much lower than those produced by earlier versions.
 
@@ -1964,7 +2009,7 @@ with RadiationModel(context) as radiation:
     radiation.disableCameraFluxSmoothing()                 # back to per-facet flux
 ```
 
-Toggling smoothing after geometry has been built re-uploads the geometry and rebuilds the acceleration structure, which is not cheap — prefer calling it before `updateGeometry()`.
+Toggling smoothing after geometry has been built re-uploads the geometry and rebuilds the acceleration structure, which is not cheap — prefer calling it before `updateGeometry()`. The upload happens at once only while the Context's geometry is still the one that was built. If primitives have been added, deleted, moved or reshaped since, a geometry built from the whole Context is rebuilt by the next `runBand()`, and one built from a list of primitives (`updateGeometry(uuids)`) makes `runBand()` raise an error until `updateGeometry()` is called again (helios-core 1.3.101+; earlier versions uploaded the changed positions while keeping the areas of the build).
 
 | Method | Description |
 |---|---|

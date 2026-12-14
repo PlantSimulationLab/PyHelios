@@ -158,32 +158,89 @@ class PlantArchitectureError(Exception):
 
 
 class PlantJointType(IntEnum):
-    """Type of a joint of a plant's skeleton (helios-core 1.3.98). Values match the native ``PlantJointType``."""
+    """Type of a joint of a plant's skeleton (helios-core 1.3.98; PEDICEL since 1.3.101). Values match the native
+    ``PlantJointType``."""
     ROOT = 0       #: Base of the plant; turns the whole plant
     SHOOT = 1      #: Attachment of a shoot to its parent (the base shoot has none; ROOT turns it)
     INTERNODE = 2  #: Base of an internode
-    PETIOLE = 3    #: Base of a petiole
-    PEDUNCLE = 4   #: Base of a peduncle
+    PETIOLE = 3    #: Base of a petiole; carries the petiole and its leaves
+    PEDUNCLE = 4   #: Base of the peduncle of a floral bud; carries the peduncle and its flowers or fruit
+    PEDICEL = 5    #: Attachment of one flower or fruit to its peduncle; carries that flower or fruit
 
 
 @dataclass(frozen=True, order=True)
 class PlantJointID:
     """Identifier of one joint of a plant's skeleton, as listed by :meth:`PlantArchitecture.getPlantJoints`.
 
-    Fields that do not apply to a joint's type are 0. Hashable, so it can key a dict of poses.
+    Fields that do not apply to a joint's type are 0 (a native call refuses an identifier with one set).
+    ``node_index`` is used by internode, petiole, peduncle and pedicel joints, ``petiole_index`` by petiole,
+    peduncle and pedicel joints, ``bud_index`` by peduncle and pedicel joints, and ``flower_index`` (helios-core
+    1.3.101) by pedicel joints only. Hashable, so it can key a dict of poses.
     """
     type: PlantJointType = PlantJointType.ROOT
     shootID: int = 0
     node_index: int = 0
     petiole_index: int = 0
     bud_index: int = 0
+    flower_index: int = 0
 
     def _to_list(self) -> List[int]:
-        return [int(self.type), int(self.shootID), int(self.node_index), int(self.petiole_index), int(self.bud_index)]
+        return [int(self.type), int(self.shootID), int(self.node_index), int(self.petiole_index), int(self.bud_index),
+                int(self.flower_index)]
 
     @classmethod
     def _from_list(cls, values: Sequence[int]) -> "PlantJointID":
-        return cls(PlantJointType(values[0]), int(values[1]), int(values[2]), int(values[3]), int(values[4]))
+        return cls(PlantJointType(values[0]), int(values[1]), int(values[2]), int(values[3]), int(values[4]),
+                   int(values[5]))
+
+
+class FloralPlacement(IntEnum):
+    """How a floral bud's peduncle, or a flower or fruit on it, came to be where it is (helios-core 1.3.101).
+
+    Grown geometry is rebuilt by the model when the bud changes state (closed to open flower, flower to
+    fruit); kept and prescribed geometry is not. Values match the native ``FloralPlacement``.
+    """
+    GROWN = 0       #: Placed by the model as the plant grew
+    KEPT = 1        #: Posed at a peduncle or pedicel joint and made permanent (bakePlantPose or advanceTime)
+    PRESCRIBED = 2  #: Prescribed with setPeduncleNodePositions() or setPeduncleFlowerGeometry()
+
+
+@dataclass
+class FloralOrganState:
+    """Placement of one flower or fruit of a floral bud (helios-core 1.3.101), from
+    :meth:`PlantArchitecture.getFloralBudState`.
+
+    Attributes:
+        organ_axis: Unit direction of the organ's long axis (its prototype's +x) as it stands, in world coordinates
+        organ_normal: Unit direction of its prototype's +z, perpendicular to ``organ_axis``
+        placement: Whether the organ was grown, posed and kept, or prescribed
+        collision_turn_axis: Unit axis of every turn collision avoidance has given the organ about its
+            attachment point, combined
+        collision_turn_angle: Angle of that combined turn, in radians (0 if never turned by a collision)
+    """
+    organ_axis: vec3
+    organ_normal: vec3
+    placement: FloralPlacement
+    collision_turn_axis: vec3
+    collision_turn_angle: float
+
+
+@dataclass
+class FloralBudState:
+    """How a floral bud's peduncle, flowers and fruit were placed (helios-core 1.3.101), from
+    :meth:`PlantArchitecture.getFloralBudState`.
+
+    Attributes:
+        peduncle_placement: Whether the peduncle was grown, posed and kept, or prescribed
+        prescribed_flower_count: Number of flowers or fruit set with ``setPeduncleFlowerCount()``; 0 if the
+            model decides the number
+        flower_sizes_prescribed: Whether ``setPeduncleFlowerGeometry()`` fixed the organs' sizes
+        organs: One :class:`FloralOrganState` per flower or fruit, in order of ``flower_index``
+    """
+    peduncle_placement: FloralPlacement
+    prescribed_flower_count: int
+    flower_sizes_prescribed: bool
+    organs: List["FloralOrganState"]
 
 
 @dataclass
@@ -194,15 +251,17 @@ class PlantJointPose:
         pitch_degrees: Tilt of the organ away from its parent axis about the joint's pitch axis
         yaw_degrees: Rotation of the organ around its parent axis
         roll_degrees: Rotation of the organ around its own axis
-        length_scale: For an internode or petiole, its length as a multiple of its grown length (1 = unchanged)
-        bend_degrees: For a petiole only (helios-core 1.3.99+), a smooth bend along its length about
-            the joint's pitch axis; positive curls it further from what it grows from, as a positive
-            ``pitch_degrees`` tilts it. The angle between the petiole's base and tip directions
-            changes by the bend, with no kink. Must be 0 for any other joint, and a petiole needs at
-            least two segments to be bent.
-        bend_lateral_degrees: For a petiole only (helios-core 1.3.99+), a sideways bend along its
-            length, positive the way a positive ``yaw_degrees`` turns it. Together with
-            ``bend_degrees`` it forms one bend of the size of their vector sum.
+        length_scale: For an internode, petiole or peduncle (peduncles since helios-core 1.3.101), its
+            length as a multiple of its grown length (1 = unchanged). What the organ carries (leaves on
+            a petiole, flowers or fruit on a peduncle) moves with its point of attachment.
+        bend_degrees: For a petiole (helios-core 1.3.99+) or a peduncle (1.3.101+), a smooth bend
+            along its length about the joint's pitch axis; positive curls it further from what it
+            grows from, as a positive ``pitch_degrees`` tilts it. The angle between the organ's base
+            and tip directions changes by the bend, with no kink. Must be 0 for any other joint, and
+            the organ needs at least two segments to be bent.
+        bend_lateral_degrees: For a petiole or peduncle, a sideways bend along its length, positive
+            the way a positive ``yaw_degrees`` turns it. Together with ``bend_degrees`` it forms one
+            bend of the size of their vector sum.
     """
     pitch_degrees: float = 0.0
     yaw_degrees: float = 0.0
@@ -288,7 +347,8 @@ class PlantArticulationLink:
         mass: Mass (kg)
         inertia_diagonal: Principal moments of inertia (kg m²)
         source_objID: Context object the link was built from
-        joint: Joint of the plant's skeleton that carries the link
+        joint: Joint of the plant's skeleton that carries the link; for a flower or fruit link, its own PEDICEL
+            joint (helios-core 1.3.101+; before, the peduncle joint)
     """
     name: str
     type: PlantArticulationLinkType
@@ -1167,8 +1227,14 @@ class PlantArchitecture:
         expanding leaves, remobilizes it from mature leaves under limitation, senesces leaves,
         and writes the object data ``leaf_nitrogen_gN_m2`` (g N/m², on each leaf object) and
         ``nitrogen_stress_factor`` (0-1, on each of the plant's objects). Read them with
-        :meth:`Context.getObjectData`. No plugin reads the stress factor; scale growth or
-        photosynthesis with it yourself if wanted.
+        :meth:`Context.getObjectData`. With ``NitrogenParameters.light_dependent_leaf_N``
+        (helios-core 1.3.101+) leaves also carry ``leaf_nitrogen_target_gN_m2`` and
+        ``leaf_mean_daily_PAR_mol_m2_d``; collect their light with :meth:`accumulateLeafPAR`.
+
+        To make photosynthesis follow leaf nitrogen, use
+        :meth:`PhotosynthesisModel.enableLeafNitrogenScaling`, which reads ``leaf_nitrogen_gN_m2``.
+        Do not also scale the coefficients by ``nitrogen_stress_factor``, which would count the leaf
+        nitrogen twice. No plugin reads the stress factor itself.
 
         Raises:
             PlantArchitectureError: If the operation fails
@@ -7882,7 +7948,7 @@ class PlantArchitecture:
     def _validateJointID(joint) -> List[int]:
         if not isinstance(joint, PlantJointID):
             raise ValueError(f"Joint must be a PlantJointID, got {type(joint).__name__}")
-        for name in ("shootID", "node_index", "petiole_index", "bud_index"):
+        for name in ("shootID", "node_index", "petiole_index", "bud_index", "flower_index"):
             value = getattr(joint, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"PlantJointID.{name} must be a non-negative int, got {value!r}")
@@ -7911,7 +7977,9 @@ class PlantArchitecture:
 
         The skeleton is the plant's own structure: one ROOT joint at the base of the plant, one SHOOT
         joint where each shoot is attached to its parent, and one joint at the base of each internode,
-        petiole and peduncle. Every joint comes after the joints that carry it. The base shoot has no
+        petiole and peduncle, and (helios-core 1.3.101+) one PEDICEL joint after each peduncle joint for
+        every flower or fruit on it, numbered by ``flower_index``. Every joint comes after the joints
+        that carry it. The base shoot has no
         SHOOT joint (ROOT already turns it); the first internode of every shoot has an INTERNODE joint
         whose pivot is the shoot's attachment point. Sessile petioles (zero length), peduncles not yet
         built, and pruned shoots contribute no joints.
@@ -7963,8 +8031,10 @@ class PlantArchitecture:
         Re-pose a grown plant by turning one of its joints.
 
         The organ the joint carries is turned, together with everything growing from it, as one rigid
-        body about the joint; an internode or petiole can also be lengthened or shortened
-        (``pose.length_scale``). The Context geometry and the model's stored state move together, and
+        body about the joint; an internode, petiole or peduncle can also be lengthened or shortened
+        (``pose.length_scale``), and a petiole or peduncle bent along its length (``pose.bend_degrees``,
+        ``pose.bend_lateral_degrees``; peduncles since helios-core 1.3.101). A PEDICEL joint turns a
+        single flower or fruit about where it is attached to its peduncle. The Context geometry and the model's stored state move together, and
         no organ is rebuilt: object IDs and primitive UUIDs are unchanged.
 
         The pose is an **offset from the plant as it grew**, not an increment on its current pose, so
@@ -7973,9 +8043,9 @@ class PlantArchitecture:
         settle under gravity again in their new orientation.
 
         A pose lasts until the plant next grows or changes structure: :meth:`advanceTime` first makes
-        it permanent (as :meth:`bakePlantPose` does) and growth continues from the posed plant. A
-        flower or fruit is rebuilt when its bud changes state, so a peduncle pose lasts only until
-        then. If a pose cannot be applied (e.g. a turn about an internode of zero length), an error is
+        it permanent (as :meth:`bakePlantPose` does) and growth continues from the posed plant. Since
+        helios-core 1.3.101 a posed peduncle, flower or fruit is kept when its bud changes state (closed
+        to open flower, flower to fruit), rather than rebuilt where the model builds it. If a pose cannot be applied (e.g. a turn about an internode of zero length), an error is
         raised and the plant keeps the poses it had.
 
         Note:
@@ -8035,7 +8105,8 @@ class PlantArchitecture:
 
     def setPlantJointLength(self, plant_id: int, joint: PlantJointID, length: float) -> None:
         """
-        Set the length of an internode or petiole of a grown plant, in meters.
+        Set the length of an internode, petiole or peduncle of a grown plant, in meters (peduncles since
+        helios-core 1.3.101).
 
         A convenience for :meth:`setPlantJointPose`: the length is converted to
         ``PlantJointPose.length_scale`` using the length the organ grew to, and the angles already set
@@ -8043,12 +8114,12 @@ class PlantArchitecture:
 
         Args:
             plant_id: ID of the plant instance
-            joint: An INTERNODE or PETIOLE joint, as listed by :meth:`getPlantJoints`
+            joint: An INTERNODE, PETIOLE or PEDUNCLE joint, as listed by :meth:`getPlantJoints`
             length: Length of the organ along its centerline (m)
 
         Raises:
             ValueError: If an argument has the wrong type, or ``length`` is not a positive finite number
-            PlantArchitectureError: If the joint does not exist or is not an internode or petiole
+            PlantArchitectureError: If the joint does not exist or is not an internode, petiole or peduncle
             NotImplementedError: If the native library predates helios-core v1.3.98
         """
         plant_id = self._validatePlantIdentifier(plant_id)
@@ -8102,6 +8173,511 @@ class PlantArchitecture:
         self._poseCall(f"set the tip position of petiole {petiole_index} (plant {plant_id}, shoot {shoot_id}, "
                        f"node {node_index})", plantarch_wrapper.setPetioleTipPosition, plant_id, shoot_id,
                        node_index, petiole_index, [tip_position.x, tip_position.y, tip_position.z])
+
+    # ------------------------------------------------------------------
+    # helios-core 1.3.101: floral bud prescription, leaf sweep, self-intersection pruning, leaf PAR
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _validateBudArgs(plant_id, shoot_id, node_index, petiole_index, bud_index) -> None:
+        _check_uint_args((("Plant ID", plant_id), ("Shoot ID", shoot_id), ("Node index", node_index),
+                          ("Petiole index", petiole_index), ("Bud index", bud_index)))
+
+    def setPeduncleTipPosition(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                               bud_index: int, tip_position: vec3) -> None:
+        """
+        Push or pull the tip of a peduncle to a given position, bending it smoothly along its length.
+
+        The peduncle counterpart of :meth:`setPetioleTipPosition`, and a convenience for
+        :meth:`setPlantJointPose` on the bud's PEDUNCLE joint: the peduncle's bend (``bend_degrees``,
+        ``bend_lateral_degrees``) and length (``length_scale``) are worked out so that the tip of its
+        centerline lands on ``tip_position``, keeping the pitch, yaw and roll already set for the joint.
+        Each flower or fruit is carried rigidly with the point of the peduncle it is attached to. Read the
+        result back with :meth:`getPlantJointPose`; undo it with :meth:`resetPlantPose`.
+
+        A floral bud is addressed by the indices of its PEDUNCLE joint in :meth:`getPlantJoints`.
+
+        Requires helios-core v1.3.101 or newer.
+
+        Args:
+            plant_id: ID of the plant instance
+            shoot_id: ID of the shoot carrying the phytomer
+            node_index: Index of the phytomer within the shoot
+            petiole_index: Index of the petiole the bud belongs to (for a terminal bud, the entry after
+                the phytomer's petioles), as listed by :meth:`getPlantJoints`
+            bud_index: Index of the floral bud, as listed by :meth:`getPlantJoints`
+            tip_position: Target for the tip of the peduncle's centerline, in world coordinates (m)
+
+        Raises:
+            ValueError: If an index is not a non-negative int or ``tip_position`` is not a vec3
+            PlantArchitectureError: If the bud has no peduncle, the target is out of reach (no bend
+                reaches it, the bend would exceed 180 degrees, or the length would scale by less than
+                0.25 or more than 4; turn the joint toward the target first), or the peduncle has a
+                single segment and cannot bend. The plant is left as it was.
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        self._validateBudArgs(plant_id, shoot_id, node_index, petiole_index, bud_index)
+        if not isinstance(tip_position, vec3):
+            raise ValueError(f"tip_position must be a vec3, got {type(tip_position).__name__}")
+        self._poseCall(f"set the tip position of the peduncle of bud {bud_index} (plant {plant_id}, shoot {shoot_id}, "
+                       f"node {node_index}, petiole {petiole_index})", plantarch_wrapper.setPeduncleTipPosition,
+                       plant_id, shoot_id, node_index, petiole_index, bud_index,
+                       [tip_position.x, tip_position.y, tip_position.z])
+
+    def setPeduncleNodePositions(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                                 bud_index: int, node_positions: List[vec3], node_radii: List[float]) -> None:
+        """
+        Prescribe the centerline of a floral bud's peduncle from measured node positions.
+
+        The peduncle counterpart of :meth:`setPetioleNodePositions`, for reconstructing flowers and fruit
+        from measurements such as a segmented point cloud. The bud must be flowering or fruiting, so that it
+        has a peduncle. The peduncle is put on the given centerline and its tube rebuilt with the given
+        radii; each flower or fruit stays at the fraction of the peduncle's length it was attached at and is
+        turned as the peduncle's direction there turned. Place them afterwards with
+        :meth:`setPeduncleFlowerGeometry`.
+
+        The first position must be at the bud's base, within 1 mm or twice the internode radius (the whole
+        path is then moved onto the base); farther off raises an error. The prescribed peduncle is held as
+        given from then on: it is kept, with its radii, when the bud changes state (flower to fruit), is left
+        alone by fruit-branch collision avoidance, and is saved by :meth:`writePlantStructureXML`.
+
+        Requires helios-core v1.3.101 or newer.
+
+        Args:
+            plant_id: ID of the plant instance
+            shoot_id: ID of the shoot carrying the phytomer
+            node_index: Index of the phytomer within the shoot
+            petiole_index: Index of the petiole the bud belongs to, as listed by :meth:`getPlantJoints`
+            bud_index: Index of the floral bud, as listed by :meth:`getPlantJoints`
+            node_positions: At least two node positions in world coordinates (m), from the base outward
+            node_radii: Radius of the peduncle at each node (m), one per position, all > 0
+
+        Raises:
+            ValueError: If an index is invalid, a position is not a vec3, a radius is not positive, fewer
+                than two nodes are given, or the counts differ
+            PlantArchitectureError: If the bud has no peduncle, the first node is too far from the bud's
+                base, or the native call fails
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        self._validateBudArgs(plant_id, shoot_id, node_index, petiole_index, bud_index)
+        positions, radii = self._validateNodesAndRadii(node_positions, node_radii, "node_positions", "node_radii")
+        self._poseCall(f"set the peduncle node positions of bud {bud_index} (plant {plant_id}, shoot {shoot_id}, "
+                       f"node {node_index}, petiole {petiole_index})", plantarch_wrapper.setPeduncleNodePositions,
+                       plant_id, shoot_id, node_index, petiole_index, bud_index, positions, radii)
+
+    def setPeduncleFlowerGeometry(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                                  bud_index: int, flower_bases: List[vec3], flower_rotations: List[AxisRotation],
+                                  flower_sizes: List[float]) -> None:
+        """
+        Prescribe where each flower or fruit of a floral bud is attached, how it is turned, and its size.
+
+        The flower and fruit counterpart of :meth:`setPetioleLeafGeometry`. Every flower or fruit of the
+        bud is prescribed in one call, one list entry per organ, in the order of the bud's PEDICEL joints
+        (``flower_index``); change their number first with :meth:`setPeduncleFlowerCount` if it differs.
+        Each organ is moved and scaled in place, keeping its object, primitives and their data.
+
+        Each attachment point must lie on the peduncle, within 1 mm or twice the peduncle's radius of its
+        centerline (prescribe the peduncle first with :meth:`setPeduncleNodePositions` if it was measured).
+
+        **Rotation units and frame.** ``flower_rotations`` are ``AxisRotation(pitch, yaw, roll)`` in
+        **radians**, in the organ's rest frame on the peduncle: from the peduncle direction ``t`` where the
+        organ is attached, the horizontal direction ``h`` perpendicular to it (world +y when ``t`` is
+        vertical) and ``n = t x h``, which points up. With all three zero the organ's long axis points along
+        ``t``. Yaw turns it about ``n``, pitch raises its tip toward ``n``, and roll turns it about its own
+        long axis, in that order: a fruit hanging straight down from a horizontal peduncle has a pitch of
+        ``-pi/2``.
+
+        A size is the organ's scale relative to its prototype, and is held as the plant grows: a prescribed
+        fruit does not grow further. Prescribed organs are not turned toward hanging, are left alone by
+        fruit-branch collision avoidance and the solid-obstacle fruit adjustment, and are saved by
+        :meth:`writePlantStructureXML`.
+
+        Requires helios-core v1.3.101 or newer.
+
+        Args:
+            plant_id: ID of the plant instance
+            shoot_id: ID of the shoot carrying the phytomer
+            node_index: Index of the phytomer within the shoot
+            petiole_index: Index of the petiole the bud belongs to, as listed by :meth:`getPlantJoints`
+            bud_index: Index of the floral bud, as listed by :meth:`getPlantJoints`
+            flower_bases: Attachment point of each flower or fruit on the peduncle, in world coordinates (m)
+            flower_rotations: ``AxisRotation(pitch, yaw, roll)`` of each organ, in radians
+            flower_sizes: Scale of each organ relative to its prototype; all > 0
+
+        Raises:
+            ValueError: If an index is invalid, a base is not a vec3, a rotation is not an AxisRotation, a
+                size is not positive, or the lists differ in length
+            PlantArchitectureError: If the number of organs does not match the bud, an attachment point is
+                off the peduncle, or the native call fails
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        self._validateBudArgs(plant_id, shoot_id, node_index, petiole_index, bud_index)
+        for name, seq in (("flower_bases", flower_bases), ("flower_rotations", flower_rotations),
+                          ("flower_sizes", flower_sizes)):
+            if not isinstance(seq, (list, tuple)):
+                raise ValueError(f"{name} must be a list, got {type(seq).__name__}")
+        n = len(flower_bases)
+        if n < 1:
+            raise ValueError("flower_bases must contain at least one flower or fruit")
+        if len(flower_rotations) != n or len(flower_sizes) != n:
+            raise ValueError(f"flower_bases, flower_rotations and flower_sizes must have the same length: "
+                             f"got {n}, {len(flower_rotations)} and {len(flower_sizes)}")
+        bases, rotations, sizes = [], [], []
+        for i, b in enumerate(flower_bases):
+            if not isinstance(b, vec3):
+                raise ValueError(f"flower_bases[{i}] must be a vec3, got {type(b).__name__}")
+            bases.append([b.x, b.y, b.z])
+        for i, r in enumerate(flower_rotations):
+            if not isinstance(r, AxisRotation):
+                raise ValueError(f"flower_rotations[{i}] must be an AxisRotation, got {type(r).__name__}")
+            rotations.append([r.pitch, r.yaw, r.roll])
+        for i, sz in enumerate(flower_sizes):
+            if isinstance(sz, bool) or not isinstance(sz, numbers.Real) or not math.isfinite(sz) or sz <= 0:
+                raise ValueError(f"flower_sizes[{i}] must be a positive finite number, got {sz!r}")
+            sizes.append(float(sz))
+        self._poseCall(f"set the flower geometry of bud {bud_index} (plant {plant_id}, shoot {shoot_id}, "
+                       f"node {node_index}, petiole {petiole_index})", plantarch_wrapper.setPeduncleFlowerGeometry,
+                       plant_id, shoot_id, node_index, petiole_index, bud_index, bases, rotations, sizes)
+
+    def setPeduncleFlowerCount(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                               bud_index: int, flower_count: int) -> None:
+        """
+        Change the number of flowers or fruit of a floral bud.
+
+        The flower and fruit counterpart of :meth:`setPetioleLeafCount`. The bud's flowers or fruit are
+        deleted and ``flower_count`` are built afresh along its peduncle, placed as the model places them,
+        from new draws of the plant's random parameters; a fruit is built at the growth stage the bud's
+        fruit had reached. The bud keeps the number, and its peduncle's centerline, when it changes state,
+        and :meth:`writePlantStructureXML` records them. Call it before :meth:`setPeduncleFlowerGeometry`.
+
+        Requires helios-core v1.3.101 or newer.
+
+        Args:
+            plant_id: ID of the plant instance
+            shoot_id: ID of the shoot carrying the phytomer
+            node_index: Index of the phytomer within the shoot
+            petiole_index: Index of the petiole the bud belongs to, as listed by :meth:`getPlantJoints`
+            bud_index: Index of the floral bud, as listed by :meth:`getPlantJoints`
+            flower_count: Number of flowers or fruit, at least 1
+
+        Raises:
+            ValueError: If an index is invalid or ``flower_count`` is less than 1
+            PlantArchitectureError: If the bud does not exist or has no peduncle, or the native call fails
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        self._validateBudArgs(plant_id, shoot_id, node_index, petiole_index, bud_index)
+        _check_uint_args((("Flower count", flower_count),))
+        if flower_count < 1:
+            raise ValueError(f"Flower count must be at least 1, got {flower_count}")
+        self._poseCall(f"set the flower count of bud {bud_index} (plant {plant_id}, shoot {shoot_id}, "
+                       f"node {node_index}, petiole {petiole_index})", plantarch_wrapper.setPeduncleFlowerCount,
+                       plant_id, shoot_id, node_index, petiole_index, bud_index, flower_count)
+
+    @staticmethod
+    def _validateDirection(value, name: str) -> List[float]:
+        if not isinstance(value, vec3):
+            raise ValueError(f"{name} must be a vec3, got {type(value).__name__}")
+        v = [float(value.x), float(value.y), float(value.z)]
+        if not all(math.isfinite(c) for c in v) or math.sqrt(sum(c * c for c in v)) < 1e-6:
+            raise ValueError(f"{name} must be a finite, non-zero direction, got {value}")
+        return v
+
+    def pedicelHasJoint(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int, bud_index: int,
+                        flower_index: int) -> bool:
+        """
+        Whether one flower or fruit of a floral bud has a PEDICEL joint in the plant's skeleton.
+
+        True when the bud's peduncle has a joint and the flower or fruit exists (the same condition
+        :meth:`getPlantJoints` uses). Requires helios-core v1.3.101 or newer.
+
+        Args:
+            plant_id: ID of the plant instance
+            shoot_id: ID of the shoot carrying the phytomer
+            node_index: Index of the phytomer within the shoot
+            petiole_index: Index of the petiole the bud belongs to, as listed by :meth:`getPlantJoints`
+            bud_index: Index of the floral bud
+            flower_index: Index of the flower or fruit within the bud
+
+        Raises:
+            ValueError: If an index is not a non-negative int
+            PlantArchitectureError: If the bud does not exist
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        self._validateBudArgs(plant_id, shoot_id, node_index, petiole_index, bud_index)
+        _check_uint_args((("Flower index", flower_index),))
+        return self._poseCall(f"check the pedicel joint of flower {flower_index} (plant {plant_id}, shoot {shoot_id}, "
+                              f"node {node_index}, petiole {petiole_index}, bud {bud_index})",
+                              plantarch_wrapper.pedicelHasJoint, plant_id, shoot_id, node_index, petiole_index,
+                              bud_index, flower_index)
+
+    def getFloralBudState(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                          bud_index: int) -> FloralBudState:
+        """
+        Read how a floral bud's peduncle, flowers and fruit were placed, and each organ's orientation.
+
+        Returns the native ``FloralBud`` fields ``peduncle_placement``, ``prescribed_flower_count`` and
+        ``flower_sizes_prescribed``, and the ``AxisRotation`` fields ``organ_axis``, ``organ_normal``,
+        ``organ_placement`` and ``collision_turn_axis``/``collision_turn_angle`` of every flower or fruit.
+        Requires helios-core v1.3.101 or newer.
+
+        Args:
+            plant_id: ID of the plant instance
+            shoot_id: ID of the shoot carrying the phytomer
+            node_index: Index of the phytomer within the shoot
+            petiole_index: Index of the petiole the bud belongs to, as listed by :meth:`getPlantJoints`
+            bud_index: Index of the floral bud
+
+        Returns:
+            FloralBudState
+
+        Raises:
+            ValueError: If an index is not a non-negative int
+            PlantArchitectureError: If the bud does not exist
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        self._validateBudArgs(plant_id, shoot_id, node_index, petiole_index, bud_index)
+        (placement, count, sizes), organs = self._poseCall(
+            f"read the state of bud {bud_index} (plant {plant_id}, shoot {shoot_id}, node {node_index}, "
+            f"petiole {petiole_index})", plantarch_wrapper.getFloralBudState, plant_id, shoot_id, node_index,
+            petiole_index, bud_index)
+        return FloralBudState(
+            peduncle_placement=FloralPlacement(placement), prescribed_flower_count=count, flower_sizes_prescribed=sizes,
+            organs=[FloralOrganState(organ_axis=vec3(*o[0:3]), organ_normal=vec3(*o[3:6]), placement=FloralPlacement(int(o[6])),
+                                     collision_turn_axis=vec3(*o[7:10]), collision_turn_angle=float(o[10])) for o in organs])
+
+    def moveFloralOrganToFrame(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int, bud_index: int,
+                               flower_index: int, organ_base: vec3, organ_axis: vec3, organ_normal: vec3,
+                               scale_change: float = 1.0) -> None:
+        """
+        Move one flower or fruit rigidly to a new attachment point and orientation, and scale it there.
+
+        A low-level counterpart of :meth:`setPeduncleFlowerGeometry` (native ``Phytomer::moveFloralOrganToFrame``).
+        The organ keeps its object and primitives, and its stored orientation follows. Unlike
+        :meth:`setPeduncleFlowerGeometry`, the organ is **not** marked prescribed, so it is rebuilt by the
+        model when its bud next changes state, and the attachment point is not checked against the peduncle.
+        Prefer :meth:`setPeduncleFlowerGeometry`, or :meth:`setPlantJointPose` on the PEDICEL joint, unless you
+        need exactly this. Requires helios-core v1.3.101 or newer.
+
+        Args:
+            plant_id: ID of the plant instance
+            shoot_id: ID of the shoot carrying the phytomer
+            node_index: Index of the phytomer within the shoot
+            petiole_index: Index of the petiole the bud belongs to, as listed by :meth:`getPlantJoints`
+            bud_index: Index of the floral bud
+            flower_index: Index of the flower or fruit within the bud
+            organ_base: New attachment point in world coordinates (m)
+            organ_axis: Direction for the organ's long axis (its prototype's +x)
+            organ_normal: Direction for its prototype's +z; not parallel to ``organ_axis``
+            scale_change: Factor by which to scale the organ about its new attachment point (> 0)
+
+        Raises:
+            ValueError: If an index is invalid, an argument is not a vec3, a direction is zero or not finite,
+                or ``scale_change`` is not positive
+            PlantArchitectureError: If the organ does not exist or the native call fails
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        self._validateBudArgs(plant_id, shoot_id, node_index, petiole_index, bud_index)
+        _check_uint_args((("Flower index", flower_index),))
+        if not isinstance(organ_base, vec3):
+            raise ValueError(f"organ_base must be a vec3, got {type(organ_base).__name__}")
+        base = [float(organ_base.x), float(organ_base.y), float(organ_base.z)]
+        if not all(math.isfinite(c) for c in base):
+            raise ValueError(f"organ_base must be finite, got {organ_base}")
+        axis = self._validateDirection(organ_axis, "organ_axis")
+        normal = self._validateDirection(organ_normal, "organ_normal")
+        _check_finite_args((("scale_change", scale_change),))
+        if scale_change <= 0:
+            raise ValueError(f"scale_change must be positive, got {scale_change}")
+        self._poseCall(f"move flower {flower_index} of bud {bud_index} (plant {plant_id}, shoot {shoot_id}, "
+                       f"node {node_index}, petiole {petiole_index})", plantarch_wrapper.moveFloralOrganToFrame,
+                       plant_id, shoot_id, node_index, petiole_index, bud_index, flower_index, base, axis, normal,
+                       float(scale_change))
+
+    def replacePeduncleCenterline(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                                  bud_index: int, node_positions: List[vec3], node_radii: List[float]) -> None:
+        """
+        Put a floral bud's peduncle on a new centerline, carrying its flowers or fruit with it.
+
+        A low-level counterpart of :meth:`setPeduncleNodePositions` (native ``Phytomer::replacePeduncleCenterline``):
+        the peduncle tube is rebuilt on the given centerline and each flower or fruit stays at the fraction of the
+        peduncle's length it was attached at. Unlike :meth:`setPeduncleNodePositions`, the first node is neither
+        checked against nor moved to the bud's base, and the peduncle is **not** marked prescribed, so the model
+        rebuilds it when the bud next changes state. Prefer :meth:`setPeduncleNodePositions` unless you need
+        exactly this. Requires helios-core v1.3.101 or newer.
+
+        Args:
+            plant_id: ID of the plant instance
+            shoot_id: ID of the shoot carrying the phytomer
+            node_index: Index of the phytomer within the shoot
+            petiole_index: Index of the petiole the bud belongs to, as listed by :meth:`getPlantJoints`
+            bud_index: Index of the floral bud
+            node_positions: At least two node positions in world coordinates (m), from the bud's base outward
+            node_radii: Radius of the peduncle at each node (m), one per position, all > 0
+
+        Raises:
+            ValueError: If an index is invalid, a position is not a vec3, a radius is not positive, fewer than
+                two nodes are given, or the counts differ
+            PlantArchitectureError: If the bud has no peduncle or the native call fails
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        self._validateBudArgs(plant_id, shoot_id, node_index, petiole_index, bud_index)
+        positions, radii = self._validateNodesAndRadii(node_positions, node_radii, "node_positions", "node_radii")
+        self._poseCall(f"replace the peduncle centerline of bud {bud_index} (plant {plant_id}, shoot {shoot_id}, "
+                       f"node {node_index}, petiole {petiole_index})", plantarch_wrapper.replacePeduncleCenterline,
+                       plant_id, shoot_id, node_index, petiole_index, bud_index, positions, radii)
+
+    def recordFloralOrganCollisionTurn(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                                       bud_index: int, flower_index: int, axis: vec3, angle: float) -> None:
+        """
+        Record a turn you have given a flower or fruit about its attachment point as a collision turn.
+
+        Updates the organ's stored orientation and composes the turn into its recorded collision turn
+        (``FloralOrganState.collision_turn_axis`` / ``collision_turn_angle``), which the model takes back out when
+        the bud keeps the organ through a change of state. The organ's object is **not** turned: rotate it first
+        with :meth:`Context.rotateObject` about the same axis through its attachment point, or the model and the
+        Context will disagree. This is the bookkeeping the built-in collision avoidance does itself (native
+        ``Phytomer::recordFloralOrganCollisionTurn``); most code should use
+        :meth:`enableFruitBranchCollisionAvoidance` instead. Requires helios-core v1.3.101 or newer.
+
+        Args:
+            plant_id: ID of the plant instance
+            shoot_id: ID of the shoot carrying the phytomer
+            node_index: Index of the phytomer within the shoot
+            petiole_index: Index of the petiole the bud belongs to, as listed by :meth:`getPlantJoints`
+            bud_index: Index of the floral bud
+            flower_index: Index of the flower or fruit within the bud
+            axis: Axis of the turn in world coordinates; normalized internally
+            angle: Angle of the turn in **radians**, in the sense of :meth:`Context.rotateObject`
+
+        Raises:
+            ValueError: If an index is invalid, ``axis`` is not a non-zero vec3, or ``angle`` is not finite
+            PlantArchitectureError: If the organ does not exist or the native call fails
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        self._validateBudArgs(plant_id, shoot_id, node_index, petiole_index, bud_index)
+        _check_uint_args((("Flower index", flower_index),))
+        unit = self._validateDirection(axis, "axis")
+        _check_finite_args((("angle", angle),))
+        self._poseCall(f"record a collision turn of flower {flower_index} (plant {plant_id}, shoot {shoot_id}, "
+                       f"node {node_index}, petiole {petiole_index}, bud {bud_index})",
+                       plantarch_wrapper.recordFloralOrganCollisionTurn, plant_id, shoot_id, node_index, petiole_index,
+                       bud_index, flower_index, unit, float(angle))
+
+    def setPetioleLeafSweep(self, plant_id: int, shoot_id: int, node_index: int, petiole_index: int,
+                            sweep_curvature: float) -> None:
+        """
+        Sweep the leaves of one petiole sideways, within the planes of their blades.
+
+        Bends each blade's midrib within the blade's own plane by ``sweep_curvature`` (see
+        ``LeafPrototype.sweep_curvature``), keeping its length, width and area, the way a grass blade sweeps
+        sideways like a sabre. The leaves are reshaped in place, keeping their object IDs and object data,
+        their size, orientation and position, and the rest of their shape; a drooping leaf is deflected
+        again from its new rest shape. The phytomer's own copy of the leaf prototype takes the value, so
+        leaves it builds later are swept too, and the sweep is recorded by :meth:`writePlantStructureXML`.
+        A blade laid along a prescribed midrib (:meth:`setLeafMidrib`) follows the midrib instead, and its
+        sweep cannot be changed until the midrib is cleared.
+
+        A sweep sharp enough to fold the blade's inner edge back over itself,
+        ``abs(sweep_curvature) * leaf_aspect_ratio / 2 >= 1``, raises an error.
+
+        Requires helios-core v1.3.101 or newer.
+
+        Args:
+            plant_id: ID of the plant instance
+            shoot_id: ID of the shoot carrying the phytomer
+            node_index: Index of the phytomer within the shoot
+            petiole_index: Index of the petiole within the phytomer
+            sweep_curvature: Angle in **radians** through which each blade sweeps from base to tip
+                (+ to its left seen from its upper side, - to its right)
+
+        Raises:
+            ValueError: If an index is invalid or ``sweep_curvature`` is not a finite number
+            PlantArchitectureError: If a leaf is OBJ-loaded or custom-built (only generic leaf prototypes
+                can be swept), the sweep is too sharp, or the native call fails
+            NotImplementedError: If the native library predates helios-core v1.3.101
+
+        Example:
+            >>> plantarch.setPetioleLeafSweep(plant_id, shoot_id=0, node_index=3, petiole_index=0,
+            ...                               sweep_curvature=0.4)
+        """
+        _check_uint_args((("Plant ID", plant_id), ("Shoot ID", shoot_id),
+                          ("Node index", node_index), ("Petiole index", petiole_index)))
+        _check_finite_args((("sweep_curvature", sweep_curvature),))
+        self._poseCall(f"set the leaf sweep of petiole {petiole_index} (plant {plant_id}, shoot {shoot_id}, "
+                       f"node {node_index})", plantarch_wrapper.setPetioleLeafSweep,
+                       plant_id, shoot_id, node_index, petiole_index, float(sweep_curvature))
+
+    def pruneSelfIntersectingShoots(self, plant_id: int, clearance: float = 0.0) -> int:
+        """
+        Prune the shoots of a plant whose internodes pass through other internodes of the same plant.
+
+        Removes non-physical crossings of a plant's branches. Only internodes are tested (not leaves,
+        petioles, flowers, fruit or other plants), and the plant is changed only when this is called, never
+        during growth. The overlap a plant is built with is not counted: consecutive internodes overlapping
+        where they meet, and a shoot emerging inside the stem that bears it. An intersection is overlap after
+        two internodes have separated, such as a shoot that leaves another and later grows back into it.
+
+        Each intersection is removed by cutting one of its two shoots with :meth:`pruneBranch`, choosing
+        cuts that remove as little internode wood as possible; main stems (rank 0) are never cut.
+
+        Requires helios-core v1.3.101 or newer.
+
+        Args:
+            plant_id: ID of the plant instance
+            clearance: Gap (m) internode surfaces must keep from each other to not count as intersecting.
+                The default of 0 keeps internodes that only touch.
+
+        Returns:
+            Number of cuts made (each a call to :meth:`pruneBranch`); shoots removed along with a cut shoot
+            are not counted separately
+
+        Raises:
+            ValueError: If ``plant_id`` is invalid or ``clearance`` is negative or not finite
+            PlantArchitectureError: If the plant does not exist or the native call fails (including a call
+                made from a phytomer callback)
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        _check_finite_args((("clearance", clearance),))
+        if clearance < 0:
+            raise ValueError(f"clearance must be >= 0, got {clearance}")
+        return self._poseCall(f"prune the self-intersecting shoots of plant {plant_id}",
+                              plantarch_wrapper.pruneSelfIntersectingShoots, plant_id, float(clearance))
+
+    def accumulateLeafPAR(self, duration_hours: float = 1.0) -> None:
+        """
+        Collect the PAR absorbed by every leaf over an interval, for light-dependent leaf nitrogen.
+
+        Reads ``"radiation_flux_PAR"`` primitive data (absorbed PAR, W/m^2, as written by
+        :class:`RadiationModel` for a band labelled ``"PAR"``, or by your own code) from the primitives of
+        every leaf, area-weights it over each leaf, and adds
+        ``flux * 4.57 umol/J * duration_hours * 3600 s/h`` to the PAR each leaf has absorbed since its plant
+        was last advanced. The next :meth:`advanceTime` turns this into each leaf's absorbed PAR per day and
+        updates its running mean, which set the leaf's nitrogen target and uptake rate when
+        ``NitrogenParameters.light_dependent_leaf_N`` is enabled (see :meth:`setPlantNitrogenParameters`).
+        The leaves then carry the object data ``"leaf_nitrogen_target_gN_m2"`` and
+        ``"leaf_mean_daily_PAR_mol_m2_d"``.
+
+        Call it once per radiation interval (typically each hour, including night hours whose flux is not
+        zero), and advance the plants by whole days (``dt`` of 1 or more): uptake follows the PAR absorbed
+        per day over the advance. Only plants with ``light_dependent_leaf_N``, while the nitrogen model is
+        enabled, collect light; for other plants this does nothing. A leaf with no ``"radiation_flux_PAR"``
+        on any primitive (for example one grown since the radiation model was last updated) is skipped.
+
+        Requires helios-core v1.3.101 or newer.
+
+        Args:
+            duration_hours: Length of the interval the current flux represents, in hours (> 0)
+
+        Raises:
+            ValueError: If ``duration_hours`` is not a positive finite number
+            PlantArchitectureError: If a plant with ``light_dependent_leaf_N`` has leaves but none carries
+                ``"radiation_flux_PAR"``, or the native call fails
+            NotImplementedError: If the native library predates helios-core v1.3.101
+        """
+        _check_finite_args((("duration_hours", duration_hours),))
+        if duration_hours <= 0:
+            raise ValueError(f"duration_hours must be positive, got {duration_hours}")
+        self._poseCall("accumulate leaf PAR", plantarch_wrapper.accumulateLeafPAR, float(duration_hours))
 
     def setShootNodePositions(self, plant_id: int, shoot_id: int, node_positions: List[vec3]) -> None:
         """
@@ -8288,7 +8864,7 @@ class PlantArchitecture:
                 position=vec3(*floats[0:3]), orientation=tuple(floats[3:7]),
                 radius=float(floats[7]), half_length=float(floats[8]), mass=float(floats[9]),
                 inertia_diagonal=vec3(*floats[10:13]), source_objID=int(ints[2]) & 0xFFFFFFFF,
-                joint=PlantJointID._from_list([v & 0xFFFFFFFF for v in ints[3:8]])))
+                joint=PlantJointID._from_list([v & 0xFFFFFFFF for v in ints[3:3 + plantarch_wrapper.JOINT_ID_SIZE]])))
         joints = [PlantArticulationJoint(parent_index=int(ints[0]), child_index=int(ints[1]),
                                          anchor_in_parent=vec3(*floats[0:3]), anchor_in_child=vec3(*floats[3:6]),
                                          stiffness=float(floats[6]), damping=float(floats[7]),

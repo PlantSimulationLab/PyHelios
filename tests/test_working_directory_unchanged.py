@@ -114,6 +114,18 @@ class TestPluginAssetsResolveWithoutChdir:
         assert os.path.exists("frame.jpeg")
         assert chdir_calls == []
 
+    def test_fruit_harvest_task_builds_and_steps(self, chdir_calls):
+        """The robotics plug-in opens its robot model through HELIOS_BUILD; its wrapper used to change directory around every call"""
+        import numpy as np
+        from pyhelios.FruitHarvestTask import FruitHarvestTask
+        from tests.test_robotics import small_harvest_parameters
+        _require_plugin("robotics")
+        with FruitHarvestTask([1], copies_per_tree=1, thread_count=1, seed=0, parameters=small_harvest_parameters()) as task:
+            observations = task.reset()
+            task.step(np.zeros((task.getCopyCount(), FruitHarvestTask.getActionSize()), np.float32))
+            assert np.all(np.isfinite(observations))
+        assert chdir_calls == []
+
 
 @pytest.mark.native_only
 class TestOverlappingThreads:

@@ -53,7 +53,9 @@ INTEGRATED_PLUGINS = [
     "lidar",
     "parameteroptimization",
     "planthydraulics",
-    "soiltransport"
+    "soiltransport",
+    "physicsengine",
+    "robotics"
 ]
 
 # Execute dependency_resolver.py to get PluginDependencyResolver
@@ -77,18 +79,18 @@ PluginDependencyResolver = dependency_resolver_globals['PluginDependencyResolver
 
 def environment_openmp_cmake_args(platform_name: str, prefixes: List[str],
                                   user_cmake_args: List[str]) -> List[str]:
-    """CMake arguments that link the OpenMP runtime of the Python environment doing the build.
+    """CMake arguments that build against the OpenMP runtime of the Python environment doing the build.
 
-    On macOS, Helios otherwise falls back to Homebrew's libomp. If the Python that will
-    import PyHelios (a conda environment, typically) already uses its own libomp, the
-    process ends up with two OpenMP runtimes and aborts with "OMP: Error #15". Linking
-    the environment's copy keeps a single runtime. Returns an empty list when no prefix
+    On macOS, Helios otherwise falls back to Homebrew's libomp. The runtime built against
+    is the one PyHelios uses when the Python process has no other, so the environment's own
+    copy (a conda environment has one, typically) is the better default: what else runs in
+    that environment uses it too. Returns an empty list when no prefix
     holds both lib/libomp.dylib and include/omp.h, off macOS, or when the user passed
     any OpenMP-related CMake argument themselves.
     """
     if platform_name != 'Darwin':
         return []
-    if any('openmp' in arg.lower() for arg in user_cmake_args):
+    if any('openmp' in arg.lower() and 'PYHELIOS_SHARE_OPENMP_RUNTIME' not in arg for arg in user_cmake_args):
         return []
     for prefix in prefixes:
         library = Path(prefix) / 'lib' / 'libomp.dylib'
@@ -110,6 +112,17 @@ def python_environment_prefixes() -> List[str]:
     if conda_prefix and conda_prefix not in prefixes:
         prefixes.append(conda_prefix)
     return prefixes
+
+
+def provide_openmp_runtime(library_path: Path) -> None:
+    """Load the OpenMP runtime a macOS build recorded beside the library, which does not link one itself.
+
+    ctypes can then load the library to validate it. At run time pyhelios/plugins/loader.py does this.
+    """
+    record = Path(library_path).parent / 'openmp_runtime.txt'
+    if record.exists():
+        import ctypes
+        ctypes.CDLL(record.read_text(encoding='utf-8').strip(), mode=ctypes.RTLD_GLOBAL)
 
 
 class HeliosBuildError(Exception):
@@ -1159,6 +1172,7 @@ class HeliosBuilder:
                 test_lib = ctypes.WinDLL(str(library_path))
             else:
                 # Test Unix shared library loading
+                provide_openmp_runtime(library_path)
                 test_lib = ctypes.CDLL(str(library_path))
             
             # If we get here, the library loaded successfully
@@ -1731,7 +1745,11 @@ class HeliosBuilder:
         print("RadiationModel will copy these to working directory as needed")
     
     def report_linked_openmp(self, library_path: Path) -> None:
-        """Print which OpenMP runtime the built library links, so it is visible after the build."""
+        """Print which OpenMP runtime the built library uses, so it is visible after the build."""
+        record = library_path.parent / 'openmp_runtime.txt'
+        if self.platform_name == 'Darwin' and record.exists():
+            print(f"[OpenMP] Uses the runtime of the Python process, by default {record.read_text(encoding='utf-8').strip()}")
+            return
         if self.platform_name == 'Darwin':
             command = ['otool', '-L', str(library_path)]
         elif self.platform_name == 'Linux':
@@ -2228,6 +2246,7 @@ Build Examples:
             if platform.system() == 'Windows':
                 lib = ctypes.WinDLL(str(output_library))
             else:
+                provide_openmp_runtime(output_library)
                 lib = ctypes.CDLL(str(output_library))
             print("[OK] Library can be loaded successfully")
             
