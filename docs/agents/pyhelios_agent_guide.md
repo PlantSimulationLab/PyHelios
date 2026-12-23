@@ -121,6 +121,8 @@ PyHelios makes images in three ways. Pick by what the image is for, and ask the 
 - **`rotateObject()` / `scaleObject()` with `about_origin=True` pivot about the object's own origin**
   (its bounding-box center at creation), not about (0,0,0). For a polymesh, the translation in
   `getObjectTransformationMatrix()` is an arbitrary anchor, not the origin; use `getObjectCenter()`.
+- **`PhysicsEngine.getLinkPointPosition()` takes the point's world position in the rest pose**, not
+  coordinates relative to the link. Link-relative values give a wrong position without an error.
 - **`LiDARCloud.addScan()` clamps a negative minimum azimuth to 0**; a scan aimed along +x has
   azimuths around π/2.
 - **Never `os.chdir()` to make assets load.** PyHelios resolves its shipped assets itself; output

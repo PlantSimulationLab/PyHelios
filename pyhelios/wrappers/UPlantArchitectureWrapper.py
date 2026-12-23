@@ -436,28 +436,6 @@ try:
     ]
     helios_lib.writeQSMCylinderFile.restype = ctypes.c_int
 
-    helios_lib.writePlantStructureUSD.argtypes = [
-        ctypes.POINTER(UPlantArchitecture),
-        ctypes.c_uint,    # plantID
-        ctypes.c_char_p,  # filename
-        ctypes.c_float,   # elastic_modulus
-        ctypes.c_float,   # wood_density
-        ctypes.c_float,   # damping_time_constant
-        ctypes.c_float,   # armature_stability_ratio
-        ctypes.c_float,   # physics_steps_per_second
-        ctypes.c_float,   # static_friction
-        ctypes.c_float,   # dynamic_friction
-        ctypes.c_float,   # restitution
-        ctypes.c_float,   # organ_spring_stiffness
-        ctypes.c_float,   # organ_spring_damping
-        ctypes.c_float,   # leaf_mass_per_area
-        ctypes.c_float,   # fruit_mass
-        ctypes.c_float,   # flower_mass
-        ctypes.c_uint,    # solver_position_iterations
-        ctypes.c_float    # min_segment_length
-    ]
-    helios_lib.writePlantStructureUSD.restype = ctypes.c_int
-
     helios_lib.registerGrowthFrame.argtypes = [
         ctypes.POINTER(UPlantArchitecture),
         ctypes.c_uint,    # plantID
@@ -719,7 +697,6 @@ if _PLANTARCHITECTURE_FUNCTIONS_AVAILABLE:
     helios_lib.writePlantMeshVertices.errcheck = _check_error
     helios_lib.writePlantStructureXML.errcheck = _check_error
     helios_lib.writeQSMCylinderFile.errcheck = _check_error
-    helios_lib.writePlantStructureUSD.errcheck = _check_error
     helios_lib.registerGrowthFrame.errcheck = _check_error
     helios_lib.writePlantGrowthUSD.errcheck = _check_error
     helios_lib.clearGrowthFrames.errcheck = _check_error
@@ -2519,47 +2496,6 @@ def writeQSMCylinderFile(plantarch_ptr: ctypes.POINTER(UPlantArchitecture),
     result = helios_lib.writeQSMCylinderFile(plantarch_ptr, plant_id, filename_bytes)
     if result != 0:
         raise RuntimeError(f"Failed to write QSM cylinder file to {filename}")
-
-def writePlantStructureUSD(plantarch_ptr: ctypes.POINTER(UPlantArchitecture),
-                           plant_id: int, filename: str,
-                           elastic_modulus: float = 5e9,
-                           wood_density: float = 800.0,
-                           damping_time_constant: float = 0.02,
-                           armature_stability_ratio: float = 8.0,
-                           physics_steps_per_second: float = 60.0,
-                           static_friction: float = 0.5,
-                           dynamic_friction: float = 0.3,
-                           restitution: float = 0.1,
-                           organ_spring_stiffness: float = 10.0,
-                           organ_spring_damping: float = 1.0,
-                           leaf_mass_per_area: float = 0.05,
-                           fruit_mass: float = 0.01,
-                           flower_mass: float = 0.002,
-                           solver_position_iterations: int = 32,
-                           min_segment_length: float = 0.001) -> None:
-    """Write plant structure as a USD articulated rigid body file for IsaacSim physics."""
-    if not _PLANTARCHITECTURE_FUNCTIONS_AVAILABLE:
-        raise NotImplementedError(
-            "PlantArchitecture methods not available. Rebuild with plantarchitecture enabled."
-        )
-
-    if plant_id < 0:
-        raise ValueError("Plant ID must be non-negative")
-    if not filename:
-        raise ValueError("Filename cannot be empty")
-
-    filename_bytes = filename.encode('utf-8')
-    result = helios_lib.writePlantStructureUSD(
-        plantarch_ptr, plant_id, filename_bytes,
-        elastic_modulus, wood_density, damping_time_constant,
-        armature_stability_ratio, physics_steps_per_second,
-        static_friction, dynamic_friction, restitution,
-        organ_spring_stiffness, organ_spring_damping,
-        leaf_mass_per_area, fruit_mass, flower_mass,
-        solver_position_iterations, min_segment_length
-    )
-    if result != 0:
-        raise RuntimeError(f"Failed to write plant structure USD to {filename}")
 
 def registerGrowthFrame(plantarch_ptr: ctypes.POINTER(UPlantArchitecture),
                         plant_id: int, min_segment_length: float = 0.001) -> None:
@@ -4548,11 +4484,10 @@ def addPlantsNitrogen(plantarch_ptr, plant_ids: List[int], amount_gN: float) -> 
 JOINT_ID_SIZE = 6
 JOINT_POSE_SIZE = 6
 JOINT_FRAME_SIZE = 13
-ARTICULATION_PARAM_COUNT = 14
-ARTICULATION_LINK_INTS = 3 + JOINT_ID_SIZE  # [type, parent, source_objID, joint(6)]
+ARTICULATION_LINK_INTS = 5 + JOINT_ID_SIZE  # [type, parent, source_objID, joint(6), leaf_segment, leaf_segment_count]
 ARTICULATION_LINK_FLOATS = 14
-ARTICULATION_JOINT_INTS = 2
-ARTICULATION_JOINT_FLOATS = 9
+ARTICULATION_JOINT_INTS = 3  # [parent, child, is_hinge]
+ARTICULATION_JOINT_FLOATS = 15  # [anchor_in_parent(3), anchor_in_child(3), stiffness, damping, armature, hinge_axis(3), spring_preload(3)]
 
 _PLANTARCHITECTURE_1398_AVAILABLE = False
 try:
@@ -4571,7 +4506,6 @@ try:
         ("isPlantPosed", [_pa, ctypes.c_uint], ctypes.c_int),
         ("resetPlantPose", [_pa, ctypes.c_uint], ctypes.c_int),
         ("bakePlantPose", [_pa, ctypes.c_uint], ctypes.c_int),
-        ("computePlantArticulation", [_pa, ctypes.c_uint, _pf, ctypes.c_uint, _pu, _pu], ctypes.c_int),
         ("copyPlantArticulationLinks", [_pi, _pf, ctypes.c_uint], ctypes.c_int),
         ("getPlantArticulationLinkName", [ctypes.c_uint, ctypes.c_char_p, ctypes.c_int], ctypes.c_int),
         ("copyPlantArticulationJoints", [_pi, _pf, ctypes.c_uint], ctypes.c_int),
@@ -4706,42 +4640,6 @@ def bakePlantPose(plantarch_ptr, plant_id: int) -> None:
     _require_plantarch_1398()
     _check_plant_id(plant_id)
     helios_lib.bakePlantPose(plantarch_ptr, plant_id)
-
-
-def getPlantArticulation(plantarch_ptr, plant_id: int, params: Sequence[float],
-                         solver_position_iterations: int):
-    """Return (links, joints) where each link is (name, ints[ARTICULATION_LINK_INTS], floats[14]) and each joint (ints[2], floats[9])."""
-    _require_plantarch_1398()
-    _require_marshal_layout()
-    _check_plant_id(plant_id)
-    if len(params) != ARTICULATION_PARAM_COUNT:
-        raise ValueError(f"Articulation parameters must have {ARTICULATION_PARAM_COUNT} values, got {len(params)}")
-    param_arr = (ctypes.c_float * ARTICULATION_PARAM_COUNT)(*[float(v) for v in params])
-    n_links, n_joints = ctypes.c_uint(0), ctypes.c_uint(0)
-    try:
-        helios_lib.computePlantArticulation(plantarch_ptr, plant_id, param_arr, int(solver_position_iterations),
-                                            ctypes.byref(n_links), ctypes.byref(n_joints))
-        nl, nj = n_links.value, n_joints.value
-        link_ints = (ctypes.c_int * max(ARTICULATION_LINK_INTS * nl, 1))()
-        link_floats = (ctypes.c_float * max(ARTICULATION_LINK_FLOATS * nl, 1))()
-        helios_lib.copyPlantArticulationLinks(link_ints, link_floats, nl)
-        joint_ints = (ctypes.c_int * max(ARTICULATION_JOINT_INTS * nj, 1))()
-        joint_floats = (ctypes.c_float * max(ARTICULATION_JOINT_FLOATS * nj, 1))()
-        helios_lib.copyPlantArticulationJoints(joint_ints, joint_floats, nj)
-        links = []
-        for i in range(nl):
-            length = helios_lib.getPlantArticulationLinkName(i, None, 0)
-            buf = ctypes.create_string_buffer(length + 1)
-            helios_lib.getPlantArticulationLinkName(i, buf, length + 1)
-            links.append((buf.value.decode('utf-8'),
-                          list(link_ints[ARTICULATION_LINK_INTS * i:ARTICULATION_LINK_INTS * (i + 1)]),
-                          list(link_floats[ARTICULATION_LINK_FLOATS * i:ARTICULATION_LINK_FLOATS * (i + 1)])))
-        joints = [(list(joint_ints[ARTICULATION_JOINT_INTS * i:ARTICULATION_JOINT_INTS * (i + 1)]),
-                   list(joint_floats[ARTICULATION_JOINT_FLOATS * i:ARTICULATION_JOINT_FLOATS * (i + 1)]))
-                  for i in range(nj)]
-    finally:
-        helios_lib.clearPlantArticulationCache()
-    return links, joints
 
 
 # ---------------------------------------------------------------------------
@@ -5111,3 +5009,128 @@ def recordFloralOrganCollisionTurn(plantarch_ptr, plant_id: int, shoot_id: int, 
         raise ValueError("Flower index must be non-negative")
     helios_lib.recordFloralOrganCollisionTurn(plantarch_ptr, *bud, flower_index, _floats(axis, "axis"),
                                               ctypes.c_float(angle))
+
+
+# ---------------------------------------------------------------------------
+# helios-core 1.3.102: leaves divided into hinged segments. The settings of writePlantStructureUSD() and
+# getPlantArticulation() cross the boundary as one struct, through functions named apart from the older ones that took
+# them as separate values, so that an older library is refused instead of ignoring the newer settings.
+# NOTE: every wrapper function below must guard with _require_plantarch_13102().
+# ---------------------------------------------------------------------------
+class CUSDExportParameters(ctypes.Structure):
+    """Mirror of PyHeliosUSDExportParameters in native/include/pyhelios_wrapper_plantarchitecture.h"""
+    _fields_ = [
+        ("elastic_modulus", ctypes.c_float),
+        ("wood_density", ctypes.c_float),
+        ("damping_time_constant", ctypes.c_float),
+        ("armature_stability_ratio", ctypes.c_float),
+        ("physics_steps_per_second", ctypes.c_float),
+        ("static_friction", ctypes.c_float),
+        ("dynamic_friction", ctypes.c_float),
+        ("restitution", ctypes.c_float),
+        ("organ_spring_stiffness", ctypes.c_float),
+        ("organ_spring_damping", ctypes.c_float),
+        ("leaf_mass_per_area", ctypes.c_float),
+        ("fruit_mass", ctypes.c_float),
+        ("flower_mass", ctypes.c_float),
+        ("solver_position_iterations", ctypes.c_uint),
+        ("min_segment_length", ctypes.c_float),
+        ("leaf_segments", ctypes.c_uint),
+        ("leaf_bending_stiffness", ctypes.c_float),
+        ("has_segmented_leaf_objIDs", ctypes.c_int),
+        ("segmented_leaf_objIDs", ctypes.POINTER(ctypes.c_uint)),
+        ("segmented_leaf_count", ctypes.c_uint),
+        ("petiole_elastic_modulus", ctypes.c_float),
+        ("gravity_preload", ctypes.c_int),
+        ("damping_ratio", ctypes.c_float),
+    ]
+
+
+_PLANTARCHITECTURE_13102_AVAILABLE = False
+try:
+    _pa = ctypes.POINTER(UPlantArchitecture)
+    _pu = ctypes.POINTER(ctypes.c_uint)
+    _pf = ctypes.POINTER(ctypes.c_float)
+    _params = ctypes.POINTER(CUSDExportParameters)
+    for _name, _argtypes, _restype in (
+        ("writePlantStructureUSDWithParameters", [_pa, ctypes.c_uint, ctypes.c_char_p, _params], ctypes.c_int),
+        ("computePlantArticulationWithParameters", [_pa, ctypes.c_uint, _params, _pu, _pu], ctypes.c_int),
+        ("getPlantArticulationLinkTriangles", [ctypes.c_uint, _pu], _pf),
+        ("getPlantArticulationLinkVertices", [ctypes.c_uint, _pu], _pu),
+        ("getPlantLeafObjectIDsNearFruit", [_pa, ctypes.c_uint, ctypes.c_float, _pu], _pu),
+    ):
+        _fn = getattr(helios_lib, _name)
+        _fn.argtypes = _argtypes
+        _fn.restype = _restype
+        _fn.errcheck = _check_error
+    _PLANTARCHITECTURE_13102_AVAILABLE = True
+except AttributeError:
+    _PLANTARCHITECTURE_13102_AVAILABLE = False
+
+
+def _require_plantarch_13102() -> None:
+    """Raise if the native library predates the helios-core 1.3.102 additions."""
+    if not _PLANTARCHITECTURE_FUNCTIONS_AVAILABLE or not _PLANTARCHITECTURE_13102_AVAILABLE:
+        raise NotImplementedError(
+            "This PlantArchitecture function is not available in the current native library. "
+            "It requires helios-core v1.3.102 or newer; rebuild with "
+            "'build_scripts/build_helios --clean'."
+        )
+
+
+def writePlantStructureUSD(plantarch_ptr, plant_id: int, filename: str, parameters: CUSDExportParameters) -> None:
+    """Write plant structure as a USD articulated rigid body file for IsaacSim physics."""
+    _require_plantarch_13102()
+    _check_plant_id(plant_id)
+    if not filename:
+        raise ValueError("Filename cannot be empty")
+    helios_lib.writePlantStructureUSDWithParameters(plantarch_ptr, plant_id, filename.encode('utf-8'), ctypes.byref(parameters))
+
+
+def getPlantLeafObjectIDsNearFruit(plantarch_ptr, plant_id: int, distance: float) -> List[int]:
+    """Object IDs of the leaves that come within a distance (m) of any fruit of the plant."""
+    _require_plantarch_13102()
+    _check_plant_id(plant_id)
+    count = ctypes.c_uint(0)
+    ptr = helios_lib.getPlantLeafObjectIDsNearFruit(plantarch_ptr, plant_id, float(distance), ctypes.byref(count))
+    return list(ptr[:count.value]) if count.value > 0 else []
+
+
+def getPlantArticulation(plantarch_ptr, plant_id: int, parameters: CUSDExportParameters):
+    """Return (links, joints). Each link is (name, ints[ARTICULATION_LINK_INTS], floats[ARTICULATION_LINK_FLOATS], segment triangle
+    corners as flat floats, segment vertex indices), and each joint (ints[ARTICULATION_JOINT_INTS], floats[ARTICULATION_JOINT_FLOATS])."""
+    _require_plantarch_13102()
+    _require_marshal_layout()
+    _check_plant_id(plant_id)
+    n_links, n_joints = ctypes.c_uint(0), ctypes.c_uint(0)
+    try:
+        helios_lib.computePlantArticulationWithParameters(plantarch_ptr, plant_id, ctypes.byref(parameters),
+                                                          ctypes.byref(n_links), ctypes.byref(n_joints))
+        nl, nj = n_links.value, n_joints.value
+        link_ints = (ctypes.c_int * max(ARTICULATION_LINK_INTS * nl, 1))()
+        link_floats = (ctypes.c_float * max(ARTICULATION_LINK_FLOATS * nl, 1))()
+        helios_lib.copyPlantArticulationLinks(link_ints, link_floats, nl)
+        joint_ints = (ctypes.c_int * max(ARTICULATION_JOINT_INTS * nj, 1))()
+        joint_floats = (ctypes.c_float * max(ARTICULATION_JOINT_FLOATS * nj, 1))()
+        helios_lib.copyPlantArticulationJoints(joint_ints, joint_floats, nj)
+        links = []
+        for i in range(nl):
+            length = helios_lib.getPlantArticulationLinkName(i, None, 0)
+            buf = ctypes.create_string_buffer(length + 1)
+            helios_lib.getPlantArticulationLinkName(i, buf, length + 1)
+            ints = list(link_ints[ARTICULATION_LINK_INTS * i:ARTICULATION_LINK_INTS * (i + 1)])
+            corners, vertices = [], []
+            if ints[-1] > 1:  # a segment of a divided leaf
+                count = ctypes.c_uint(0)
+                ptr = helios_lib.getPlantArticulationLinkTriangles(i, ctypes.byref(count))
+                corners = list(ptr[:3 * count.value]) if count.value > 0 else []
+                ptr = helios_lib.getPlantArticulationLinkVertices(i, ctypes.byref(count))
+                vertices = list(ptr[:count.value]) if count.value > 0 else []
+            links.append((buf.value.decode('utf-8'), ints,
+                          list(link_floats[ARTICULATION_LINK_FLOATS * i:ARTICULATION_LINK_FLOATS * (i + 1)]), corners, vertices))
+        joints = [(list(joint_ints[ARTICULATION_JOINT_INTS * i:ARTICULATION_JOINT_INTS * (i + 1)]),
+                   list(joint_floats[ARTICULATION_JOINT_FLOATS * i:ARTICULATION_JOINT_FLOATS * (i + 1)]))
+                  for i in range(nj)]
+    finally:
+        helios_lib.clearPlantArticulationCache()
+    return links, joints

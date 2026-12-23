@@ -5,6 +5,7 @@ This module provides a user-friendly interface to the plant architecture modelin
 capabilities with graceful plugin handling and informative error messages.
 """
 
+import ctypes
 import functools
 import logging
 import math
@@ -12,9 +13,11 @@ import numbers
 import os
 import weakref
 from pathlib import Path
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from enum import IntEnum
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+
+import numpy as np
 
 from .Context import Context, check_context_alive
 from .exceptions import HeliosInvalidArgumentError
@@ -332,6 +335,112 @@ class PlantArticulationLinkType(IntEnum):
     FLOWER = 5
 
 
+def _physics_number(name: str, value, positive: bool = False) -> float:
+    if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value) or value < 0 \
+            or (positive and value == 0):
+        raise ValueError(f"{name} must be a {'positive' if positive else 'non-negative'} finite number, got {value!r}")
+    return float(value)
+
+
+@dataclass
+class USDExportParameters:
+    """Physical properties of a plant's wood and organs, for a physics simulation. The defaults match the plug-in's.
+
+    :meth:`PlantArchitecture.writePlantStructureUSD` and :meth:`PlantArchitecture.getPlantArticulation` take the same settings as
+    keyword arguments, and :meth:`PhysicsEngine.addPlant` takes this object.
+    """
+    #: Young's modulus (Pa) for joint stiffness: K = E I / L
+    elastic_modulus: float = 5e9
+    #: Density (kg/m^3) for mass from capsule volume
+    wood_density: float = 800.0
+    #: Damping time constant (s): damping = stiffness * time constant
+    damping_time_constant: float = 0.02
+    #: Ratio of joint armature to what stability needs at physics_steps_per_second
+    armature_stability_ratio: float = 8.0
+    #: Physics steps per second the armature is sized for
+    physics_steps_per_second: float = 60.0
+    #: Static friction coefficient
+    static_friction: float = 0.5
+    #: Dynamic friction coefficient
+    dynamic_friction: float = 0.3
+    #: Restitution coefficient
+    restitution: float = 0.1
+    #: Stiffness of organ (leaf, fruit, flower) attachment springs
+    organ_spring_stiffness: float = 10.0
+    #: Damping of organ attachment springs
+    organ_spring_damping: float = 1.0
+    #: Leaf mass per area (kg/m^2)
+    leaf_mass_per_area: float = 0.05
+    #: Mass of each fruit (kg)
+    fruit_mass: float = 0.01
+    #: Mass of each flower (kg)
+    flower_mass: float = 0.002
+    #: Solver position iterations (for USD export)
+    solver_position_iterations: int = 32
+    #: Shortest segment length (m) of a link
+    min_segment_length: float = 0.001
+    #: Number of rigid segments each leaf blade is divided into along its midrib, joined by hinges. More than 1 needs
+    #: leaf_bending_stiffness. Only leaves built by the default leaf prototype can be divided; others stay in one piece.
+    leaf_segments: int = 1
+    #: Bending stiffness (N m) of the blade per unit of its width. 0 keeps the blade rigid. From a blade clamped level at its base whose
+    #: tip droops by d over its length L: leaf_mass_per_area * 9.81 * L**4 / (8 * d), for a droop small compared with L.
+    leaf_bending_stiffness: float = 0.0
+    #: Object IDs of the leaves to divide, such as those from getPlantLeafObjectIDsNearFruit(). None divides every leaf; an empty list, none.
+    segmented_leaf_objIDs: Optional[Sequence[int]] = None
+    #: Young's modulus (Pa) of petioles and leaflet stalks. 0 uses elastic_modulus.
+    petiole_elastic_modulus: float = 0.0
+    #: Preload every joint to carry the weight beyond it, so that the plant keeps its shape under gravity
+    gravity_preload: bool = False
+    #: Least damping of each joint, as a fraction of the critical damping of everything beyond it. 0 leaves the damping above.
+    damping_ratio: float = 0.0
+
+    def _to_c(self) -> "plantarch_wrapper.CUSDExportParameters":
+        c = plantarch_wrapper.CUSDExportParameters()
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if f.name in ("solver_position_iterations", "leaf_segments"):
+                minimum = 1 if f.name == "leaf_segments" else 0
+                if isinstance(value, bool) or not isinstance(value, numbers.Integral) or not minimum <= value <= 0xFFFFFFFF:
+                    raise ValueError(f"{f.name} must be an int of at least {minimum}, got {value!r}")
+                setattr(c, f.name, int(value))
+            elif f.name == "gravity_preload":
+                if not isinstance(value, (bool, np.bool_)):
+                    raise ValueError(f"gravity_preload must be a bool, got {type(value).__name__}")
+                c.gravity_preload = int(value)
+            elif f.name == "segmented_leaf_objIDs":
+                if value is None:
+                    continue
+                if isinstance(value, (str, bytes)) or not isinstance(value, (Sequence, np.ndarray)):
+                    raise ValueError(f"segmented_leaf_objIDs must be a list of object IDs or None, got {type(value).__name__}")
+                for objID in value:
+                    if isinstance(objID, bool) or not isinstance(objID, numbers.Integral) or not 0 <= objID <= 0xFFFFFFFF:
+                        raise ValueError(f"segmented_leaf_objIDs must hold non-negative ints, got {objID!r}")
+                c.has_segmented_leaf_objIDs = 1
+                # The struct keeps a reference to the array it points into
+                c.segmented_leaf_objIDs = (ctypes.c_uint * max(len(value), 1))(*[int(v) for v in value])
+                c.segmented_leaf_count = len(value)
+            else:
+                setattr(c, f.name, _physics_number(f.name, value, positive=f.name in ("armature_stability_ratio", "physics_steps_per_second")))
+        if self.leaf_segments > 1 and self.leaf_bending_stiffness == 0:
+            raise ValueError(
+                f"leaf_segments is {self.leaf_segments}, but leaf_bending_stiffness is 0. Dividing leaves needs the bending stiffness "
+                "of the blade per unit width (N m); see USDExportParameters for how to measure it.")
+        return c
+
+    @classmethod
+    def _from_c(cls, c: "plantarch_wrapper.CUSDExportParameters") -> "USDExportParameters":
+        values = {}
+        for f in fields(cls):
+            raw = getattr(c, f.name)
+            if f.name == "segmented_leaf_objIDs":
+                values[f.name] = list(raw[:c.segmented_leaf_count]) if c.has_segmented_leaf_objIDs else None
+            elif f.name == "gravity_preload":
+                values[f.name] = bool(raw)
+            else:
+                values[f.name] = raw
+        return cls(**values)
+
+
 @dataclass
 class PlantArticulationLink:
     """One rigid body of a plant articulation (see :meth:`PlantArchitecture.getPlantArticulation`).
@@ -349,6 +458,12 @@ class PlantArticulationLink:
         source_objID: Context object the link was built from
         joint: Joint of the plant's skeleton that carries the link; for a flower or fruit link, its own PEDICEL
             joint (helios-core 1.3.101+; before, the peduncle joint)
+        leaf_segment: Which segment of a divided leaf the link is, counted from the base of the blade; 0 for any other link
+        leaf_segment_count: Number of segments the leaf is divided into; 1 for a leaf in one piece and for any other link
+        segment_triangles: Corners of the triangles of a segment of a divided leaf, three per triangle, in the link's frame;
+            empty for any other link
+        segment_vertices: Vertices of the leaf that move with the segment, as indices into
+            :meth:`Context.getPolymeshObjectVertices`; empty for any other link
     """
     name: str
     type: PlantArticulationLinkType
@@ -361,6 +476,10 @@ class PlantArticulationLink:
     inertia_diagonal: vec3
     source_objID: int
     joint: PlantJointID
+    leaf_segment: int = 0
+    leaf_segment_count: int = 1
+    segment_triangles: List[vec3] = field(default_factory=list)
+    segment_vertices: List[int] = field(default_factory=list)
 
 
 @dataclass
@@ -375,6 +494,10 @@ class PlantArticulationJoint:
         stiffness: Rotational stiffness (N m/rad)
         damping: Rotational damping (N m s/rad)
         armature: Armature (artificial inertia) added for solver stability
+        is_hinge: Whether the joint turns only about hinge_axis, as between two segments of a leaf; other joints turn about every axis
+        hinge_axis: Unit axis of a hinge in the child link's frame, across the blade; a positive angle moves the leaf's tip toward its underside
+        spring_preload: Moment (N m, child link's frame) the spring exerts in the rest pose to carry the weight beyond the joint;
+            zero unless the joint is preloaded
     """
     parent_index: int
     child_index: int
@@ -383,6 +506,9 @@ class PlantArticulationJoint:
     stiffness: float
     damping: float
     armature: float
+    is_hinge: bool = False
+    hinge_axis: vec3 = field(default_factory=lambda: vec3(0, 0, 0))
+    spring_preload: vec3 = field(default_factory=lambda: vec3(0, 0, 0))
 
 
 @dataclass
@@ -3964,7 +4090,12 @@ class PlantArchitecture:
                                min_segment_length: float = 0.001,
                                armature_stability_ratio: float = 8.0,
                                physics_steps_per_second: float = 60.0,
-                               damping_ratio: Optional[float] = None) -> None:
+                               damping_ratio: float = 0.0,
+                               leaf_segments: int = 1,
+                               leaf_bending_stiffness: float = 0.0,
+                               segmented_leaf_objIDs: Optional[Sequence[int]] = None,
+                               petiole_elastic_modulus: float = 0.0,
+                               gravity_preload: bool = False) -> None:
         """
         Export plant structure as a USD articulated rigid body for NVIDIA IsaacSim physics.
 
@@ -4001,57 +4132,64 @@ class PlantArchitecture:
                 the physics step rate. Lower is more stable. Must be positive.
             physics_steps_per_second: Physics step rate (Hz) the simulation is expected to run at,
                 used to size the joint armature. Must be positive.
-            damping_ratio: Removed; raises ValueError if given. See the note below.
+            damping_ratio: Least damping of each joint, as a fraction of the critical damping of everything beyond it
+                (helios-core 1.3.102+). Settles leaves on soft petioles, which can otherwise sway for seconds; 0.5 is a good start.
+            leaf_segments: Number of rigid segments each leaf blade is divided into along its midrib, joined by hinges, so that
+                leaves bend when pushed (helios-core 1.3.102+). More than 1 needs leaf_bending_stiffness; 3 is usually enough.
+            leaf_bending_stiffness: Bending stiffness (N*m) of the blade per unit of its width. There is no default for any species:
+                clamp a blade level at its base, measure the droop d of its tip over its length L, and use
+                leaf_mass_per_area * 9.81 * L**4 / (8 * d). 0 keeps the blade rigid.
+            segmented_leaf_objIDs: Object IDs of the leaves to divide, such as those from
+                :meth:`getPlantLeafObjectIDsNearFruit`. None divides every leaf; an empty list divides none.
+            petiole_elastic_modulus: Young's modulus (Pa) of petioles and leaflet stalks; 0 uses elastic_modulus
+            gravity_preload: Preload every joint to carry the weight beyond it, so that the plant keeps its shape under gravity
 
         Raises:
-            ValueError: If plant_id is negative, filename is empty, a damping or armature
-                parameter is out of range, or the removed damping_ratio parameter is given
+            ValueError: If plant_id is negative, filename is empty, a parameter is out of range, or
+                leaf_segments is more than 1 without a leaf_bending_stiffness
             PlantArchitectureError: If plant doesn't exist or file cannot be written
 
         Note:
-            ``damping_ratio`` was removed in helios-core 1.3.90, where joint damping became
-            proportional to stiffness. Use ``damping_time_constant`` (seconds) instead; the two
-            are not interchangeable.
+            Joint damping is proportional to stiffness (``damping_time_constant``), and ``damping_ratio``
+            only raises it where that is less. Before helios-core 1.3.90 ``damping_ratio`` set the damping by itself.
 
         Example:
             >>> plantarch.writePlantStructureUSD(plant_id, "plant.usda")
         """
-        if damping_ratio is not None:
-            raise ValueError(
-                "writePlantStructureUSD() no longer accepts damping_ratio: joint damping is now "
-                "proportional to stiffness and is set with damping_time_constant (seconds, default 0.02). "
-                "The two are not interchangeable, so the old value cannot be converted."
-            )
         if plant_id < 0:
             raise ValueError("Plant ID must be non-negative")
         if not filename:
             raise ValueError("Filename cannot be empty")
-        if damping_time_constant < 0:
-            raise ValueError(f"damping_time_constant must be non-negative, got {damping_time_constant}")
-        if armature_stability_ratio <= 0:
-            raise ValueError(f"armature_stability_ratio must be positive, got {armature_stability_ratio}")
-        if physics_steps_per_second <= 0:
-            raise ValueError(f"physics_steps_per_second must be positive, got {physics_steps_per_second}")
+        parameters = USDExportParameters(
+            elastic_modulus=elastic_modulus,
+            wood_density=wood_density,
+            damping_time_constant=damping_time_constant,
+            armature_stability_ratio=armature_stability_ratio,
+            physics_steps_per_second=physics_steps_per_second,
+            static_friction=static_friction,
+            dynamic_friction=dynamic_friction,
+            restitution=restitution,
+            organ_spring_stiffness=organ_spring_stiffness,
+            organ_spring_damping=organ_spring_damping,
+            leaf_mass_per_area=leaf_mass_per_area,
+            fruit_mass=fruit_mass,
+            flower_mass=flower_mass,
+            solver_position_iterations=solver_position_iterations,
+            min_segment_length=min_segment_length,
+            leaf_segments=leaf_segments,
+            leaf_bending_stiffness=leaf_bending_stiffness,
+            segmented_leaf_objIDs=segmented_leaf_objIDs,
+            petiole_elastic_modulus=petiole_elastic_modulus,
+            gravity_preload=gravity_preload,
+            damping_ratio=damping_ratio)._to_c()
 
         absolute_path = _resolve_user_path(filename)
 
         self._check_context_alive()
         try:
-            plantarch_wrapper.writePlantStructureUSD(
-                self._plantarch_ptr, plant_id, absolute_path,
-                elastic_modulus=elastic_modulus, wood_density=wood_density,
-                damping_time_constant=damping_time_constant,
-                armature_stability_ratio=armature_stability_ratio,
-                physics_steps_per_second=physics_steps_per_second,
-                static_friction=static_friction, dynamic_friction=dynamic_friction,
-                restitution=restitution,
-                organ_spring_stiffness=organ_spring_stiffness,
-                organ_spring_damping=organ_spring_damping,
-                leaf_mass_per_area=leaf_mass_per_area, fruit_mass=fruit_mass,
-                flower_mass=flower_mass,
-                solver_position_iterations=solver_position_iterations,
-                min_segment_length=min_segment_length
-            )
+            plantarch_wrapper.writePlantStructureUSD(self._plantarch_ptr, plant_id, absolute_path, parameters)
+        except NotImplementedError:
+            raise
         except Exception as e:
             raise PlantArchitectureError(f"Failed to write plant structure USD to {filename}: {e}")
 
@@ -8802,7 +8940,13 @@ class PlantArchitecture:
                              solver_position_iterations: int = 32,
                              min_segment_length: float = 0.001,
                              armature_stability_ratio: float = 8.0,
-                             physics_steps_per_second: float = 60.0) -> PlantArticulation:
+                             physics_steps_per_second: float = 60.0,
+                             damping_ratio: float = 0.0,
+                             leaf_segments: int = 1,
+                             leaf_bending_stiffness: float = 0.0,
+                             segmented_leaf_objIDs: Optional[Sequence[int]] = None,
+                             petiole_elastic_modulus: float = 0.0,
+                             gravity_preload: bool = False) -> PlantArticulation:
         """
         Get the articulated rigid-body description of a plant for physics simulation.
 
@@ -8824,53 +8968,85 @@ class PlantArchitecture:
             PlantArticulation with every parent link preceding its children
 
         Raises:
-            ValueError: If ``plant_id`` is invalid, or a damping or armature parameter is out of range
+            ValueError: If ``plant_id`` is invalid, or a parameter is out of range
             PlantArchitectureError: If the plant does not exist
-            NotImplementedError: If the native library predates helios-core v1.3.98
+            NotImplementedError: If the native library predates helios-core v1.3.102
 
         Example:
             >>> art = plantarch.getPlantArticulation(plant_id)
             >>> total_mass = sum(link.mass for link in art.links)
         """
         plant_id = self._validatePlantIdentifier(plant_id)
-        if damping_time_constant < 0:
-            raise ValueError(f"damping_time_constant must be non-negative, got {damping_time_constant}")
-        if armature_stability_ratio <= 0:
-            raise ValueError(f"armature_stability_ratio must be positive, got {armature_stability_ratio}")
-        if physics_steps_per_second <= 0:
-            raise ValueError(f"physics_steps_per_second must be positive, got {physics_steps_per_second}")
-        if isinstance(solver_position_iterations, bool) or not isinstance(solver_position_iterations, int) \
-                or solver_position_iterations < 0:
-            raise ValueError(f"solver_position_iterations must be a non-negative int, got {solver_position_iterations!r}")
-        named = {"elastic_modulus": elastic_modulus, "wood_density": wood_density,
-                 "damping_time_constant": damping_time_constant,
-                 "armature_stability_ratio": armature_stability_ratio,
-                 "physics_steps_per_second": physics_steps_per_second, "static_friction": static_friction,
-                 "dynamic_friction": dynamic_friction, "restitution": restitution,
-                 "organ_spring_stiffness": organ_spring_stiffness, "organ_spring_damping": organ_spring_damping,
-                 "leaf_mass_per_area": leaf_mass_per_area, "fruit_mass": fruit_mass, "flower_mass": flower_mass,
-                 "min_segment_length": min_segment_length}
-        for name, value in named.items():
-            if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value) or value < 0:
-                raise ValueError(f"{name} must be a non-negative finite number, got {value!r}")
-        params = list(named.values())
+        parameters = USDExportParameters(
+            elastic_modulus=elastic_modulus,
+            wood_density=wood_density,
+            damping_time_constant=damping_time_constant,
+            armature_stability_ratio=armature_stability_ratio,
+            physics_steps_per_second=physics_steps_per_second,
+            static_friction=static_friction,
+            dynamic_friction=dynamic_friction,
+            restitution=restitution,
+            organ_spring_stiffness=organ_spring_stiffness,
+            organ_spring_damping=organ_spring_damping,
+            leaf_mass_per_area=leaf_mass_per_area,
+            fruit_mass=fruit_mass,
+            flower_mass=flower_mass,
+            solver_position_iterations=solver_position_iterations,
+            min_segment_length=min_segment_length,
+            leaf_segments=leaf_segments,
+            leaf_bending_stiffness=leaf_bending_stiffness,
+            segmented_leaf_objIDs=segmented_leaf_objIDs,
+            petiole_elastic_modulus=petiole_elastic_modulus,
+            gravity_preload=gravity_preload,
+            damping_ratio=damping_ratio)._to_c()
         raw_links, raw_joints = self._poseCall(f"get the articulation of plant {plant_id}",
-                                               plantarch_wrapper.getPlantArticulation, plant_id, params,
-                                               solver_position_iterations)
+                                               plantarch_wrapper.getPlantArticulation, plant_id, parameters)
         links = []
-        for name, ints, floats in raw_links:
+        joint_end = 3 + plantarch_wrapper.JOINT_ID_SIZE
+        for name, ints, floats, corners, vertices in raw_links:
             links.append(PlantArticulationLink(
                 name=name, type=PlantArticulationLinkType(ints[0]), parent_index=int(ints[1]),
                 position=vec3(*floats[0:3]), orientation=tuple(floats[3:7]),
                 radius=float(floats[7]), half_length=float(floats[8]), mass=float(floats[9]),
                 inertia_diagonal=vec3(*floats[10:13]), source_objID=int(ints[2]) & 0xFFFFFFFF,
-                joint=PlantJointID._from_list([v & 0xFFFFFFFF for v in ints[3:3 + plantarch_wrapper.JOINT_ID_SIZE]])))
+                joint=PlantJointID._from_list([v & 0xFFFFFFFF for v in ints[3:joint_end]]),
+                leaf_segment=int(ints[joint_end]), leaf_segment_count=int(ints[joint_end + 1]),
+                segment_triangles=[vec3(*corners[k:k + 3]) for k in range(0, len(corners), 3)],
+                segment_vertices=vertices))
         joints = [PlantArticulationJoint(parent_index=int(ints[0]), child_index=int(ints[1]),
                                          anchor_in_parent=vec3(*floats[0:3]), anchor_in_child=vec3(*floats[3:6]),
                                          stiffness=float(floats[6]), damping=float(floats[7]),
-                                         armature=float(floats[8]))
+                                         armature=float(floats[8]), is_hinge=bool(ints[2]),
+                                         hinge_axis=vec3(*floats[9:12]), spring_preload=vec3(*floats[12:15]))
                   for ints, floats in raw_joints]
         return PlantArticulation(links=links, joints=joints)
+
+    def getPlantLeafObjectIDsNearFruit(self, plant_id: int, distance: float) -> List[int]:
+        """
+        Get the object IDs of the leaves of a plant that come within a distance of any of its fruit.
+
+        These are the leaves that can hide a fruit or be in the way of picking it, and so those worth dividing into
+        segments in a physics simulation (``segmented_leaf_objIDs`` of :meth:`writePlantStructureUSD`).
+
+        Args:
+            plant_id: ID of the plant instance
+            distance: Largest distance (m) between a vertex of the leaf and a vertex of the fruit
+
+        Returns:
+            Object IDs of the leaves, in the order of :meth:`getPlantLeafObjectIDs`; empty if the plant has no fruit
+
+        Raises:
+            ValueError: If ``plant_id`` or ``distance`` is invalid
+            PlantArchitectureError: If the plant does not exist
+            NotImplementedError: If the native library predates helios-core v1.3.102
+
+        Example:
+            >>> leaves = plantarch.getPlantLeafObjectIDsNearFruit(plant_id, 0.05)
+        """
+        plant_id = self._validatePlantIdentifier(plant_id)
+        distance = _physics_number("distance", distance)
+        return self._poseCall(f"get the leaves near the fruit of plant {plant_id}",
+                              plantarch_wrapper.getPlantLeafObjectIDsNearFruit, plant_id, distance)
 
     def getPlantInternodeObjectIDs(self, plant_id: int, shoot_type_label: Optional[str] = None) -> List[int]:
         """

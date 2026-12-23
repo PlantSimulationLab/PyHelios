@@ -3248,8 +3248,9 @@ The following file I/O methods are available:
 3. **`writePlantMeshVertices()`**: Export all mesh vertices for external processing
 4. **`writeQSMCylinderFile()`**: Export to TreeQSM format for biomechanical analysis
 5. **`writePlantStructureUSD()`**: Export plant structure as a USD articulated rigid body for NVIDIA IsaacSim physics simulation
-6. **`getPlantArticulation()`**: Return the same links and joints as `writePlantStructureUSD()` as Python objects, without writing a file (helios-core 1.3.98)
-7. **`registerGrowthFrame()`** / **`writePlantGrowthUSD()`** / **`clearGrowthFrames()`** / **`getGrowthFrameCount()`**: Capture and export per-step growth snapshots as a time-sampled USD animation file (importable into Blender)
+6. **`getPlantLeafObjectIDsNearFruit()`**: Get the leaves close to fruit, for dividing only those into bending segments (helios-core 1.3.102)
+7. **`getPlantArticulation()`**: Return the same links and joints as `writePlantStructureUSD()` as Python objects, without writing a file (helios-core 1.3.98)
+8. **`registerGrowthFrame()`** / **`writePlantGrowthUSD()`** / **`clearGrowthFrames()`** / **`getGrowthFrameCount()`**: Capture and export per-step growth snapshots as a time-sampled USD animation file (importable into Blender)
 
 All methods work with both string paths and `pathlib.Path` objects, and correctly handle relative/absolute paths.
 
@@ -3436,9 +3437,38 @@ with Context() as context:
         )
 ```
 
+### Leaves That Bend in a Physics Simulation {#PlantArchBendingLeaves}
+
+By default each leaf is one rigid piece on a stiff joint. When leaves are pushed aside, such as by a robot reaching for fruit behind them, their blades can be made to bend by dividing them into segments with hinges between them (helios-core 1.3.102). `writePlantStructureUSD()`, `getPlantArticulation()` and `USDExportParameters` (for `PhysicsEngine.addPlant()`) take the same settings:
+
+```python
+leaves = plantarch.getPlantLeafObjectIDsNearFruit(plant_id, 0.05)  # only the leaves within 5 cm of a fruit
+
+plantarch.writePlantStructureUSD(
+    plant_id, "strawberry.usda",
+    leaf_segments=3,
+    leaf_bending_stiffness=2e-4,      # N m; bending stiffness of the blade per unit width, measured as described below
+    segmented_leaf_objIDs=leaves,
+    petiole_elastic_modulus=1e8,      # Pa; green petioles are much softer than wood
+    gravity_preload=True,             # the plant keeps the shape it was grown in
+    damping_ratio=0.5,                # leaves settle soon after they are let go
+)
+```
+
+The stiffnesses above are placeholders that show the units, not measurements for any species.
+
+- **Stiffness.** To measure `leaf_bending_stiffness`, clamp a leaf level at the base of its blade and record how far its tip droops, `d`, over its length `L`. If the droop is small compared with the length, the stiffness is `leaf_mass_per_area * 9.81 * L**4 / (8 * d)`.
+- **Number of segments.** The droop of a uniform blade under its own weight does not depend on the number of segments; three are usually enough for a leaf that is pushed by something.
+- **Which leaves.** Each segment adds a joint, so divide only the leaves that matter. `segmented_leaf_objIDs=None` (the default) divides every leaf, and an empty list divides none. Leaves left in one piece get the same stiffness at their base.
+- **Weight.** A leaf already has the shape it takes under its own weight, so its joints are preloaded to carry that weight and gravity does not bend it a second time. `gravity_preload` does the same for the rest of the plant, and is worth setting whenever petioles are soft.
+- **Damping.** Soft petioles that carry much weight can sway for several seconds after they are let go. `damping_ratio` damps each joint for the weight beyond it: 0.5 settles a leaf within a swing or two.
+- **Limits.** The blade bends along its length but does not fold about its midrib. Only leaves built by the default leaf prototype can be divided; leaves read from an OBJ file or built by a custom prototype function stay in one piece, and a warning gives their number.
+
 ### Articulation Without a File
 
 `getPlantArticulation(plant_id, ...)` (helios-core 1.3.98) builds the same links and joints that `writePlantStructureUSD()` exports and returns them as a `PlantArticulation`, so a physics engine can be driven directly from Python. It takes the same physical parameters as `writePlantStructureUSD()`. Each `PlantArticulationLink` has a name, type (internode, petiole, peduncle, leaf, fruit or flower), parent link index (every parent precedes its children), center-of-mass position, orientation quaternion `(qw, qx, qy, qz)`, capsule radius and half length, mass, principal inertia, source object ID, and the `PlantJointID` of the skeleton joint that carries it (see [Re-posing a Grown Plant](#PlantArchPose)); a flower or fruit link names its own `PEDICEL` joint (helios-core 1.3.101+; before, its peduncle joint). Each `PlantArticulationJoint` gives the parent and child link indices, the anchor in each link's frame, and the stiffness, damping and armature.
+
+With `leaf_segments`, each segment of a divided leaf is a link of its own: `leaf_segment` counts from the base of the blade, `leaf_segment_count` gives the number of segments, and `segment_triangles` and `segment_vertices` give the part of the leaf's mesh that moves with it. The joint between two segments has `is_hinge` set and turns about `hinge_axis`; `spring_preload` is the moment a joint's spring exerts in the rest pose.
 
 ```python
 articulation = plantarch.getPlantArticulation(plant_id, wood_density=700.0)

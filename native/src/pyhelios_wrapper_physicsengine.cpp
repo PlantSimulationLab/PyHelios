@@ -9,6 +9,7 @@
 #include "../include/pyhelios_wrapper_physicsengine.h"
 #include "PhysicsEngine.h"
 #include "ContactSensor.h"
+#include "../include/pyhelios_wrapper_usd_parameters.h"
 
 using namespace pyhelios_guarded;
 
@@ -151,7 +152,7 @@ namespace {
         if (n > 0) {
             for (const void *p: {static_cast<const void *>(a->parent_indices), static_cast<const void *>(a->positions), static_cast<const void *>(a->orientations), static_cast<const void *>(a->masses),
                                  static_cast<const void *>(a->inertia_diagonals), static_cast<const void *>(a->joint_types), static_cast<const void *>(a->anchors_in_parent),
-                                 static_cast<const void *>(a->stiffnesses), static_cast<const void *>(a->dampings), static_cast<const void *>(a->armatures),
+                                 static_cast<const void *>(a->hinge_axes), static_cast<const void *>(a->stiffnesses), static_cast<const void *>(a->spring_preloads), static_cast<const void *>(a->dampings), static_cast<const void *>(a->armatures),
                                  static_cast<const void *>(a->max_rotations), static_cast<const void *>(a->rupture_moments)}) {
                 requirePointer(p, "link array");
             }
@@ -170,12 +171,14 @@ namespace {
             link.mass = a->masses[i];
             link.inertia_diagonal = toVec3(a->inertia_diagonals + 3 * i, "inertia_diagonals");
             const int joint_type = a->joint_types[i];
-            if (joint_type < PHYSICS_JOINT_WELDED || joint_type > PHYSICS_JOINT_DETACHABLE) {
+            if (joint_type < PHYSICS_JOINT_WELDED || joint_type > PHYSICS_JOINT_HINGE) {
                 throw std::invalid_argument("link " + std::to_string(i) + " has an invalid joint type " + std::to_string(joint_type));
             }
             link.joint_type = static_cast<PhysicsJointType>(joint_type);
             link.anchor_in_parent = toVec3(a->anchors_in_parent + 3 * i, "anchors_in_parent");
+            link.hinge_axis = toVec3(a->hinge_axes + 3 * i, "hinge_axes");
             link.stiffness = a->stiffnesses[i];
+            link.spring_preload = toVec3(a->spring_preloads + 3 * i, "spring_preloads");
             link.damping = a->dampings[i];
             link.armature = a->armatures[i];
             link.max_rotation = a->max_rotations[i];
@@ -279,6 +282,15 @@ extern "C" {
 
     PYHELIOS_API void physicsEngineBindObjectToBody(PhysicsEngine *engine, unsigned int objID, const char *body_name) {
         guardedVoid("physicsEngineBindObjectToBody", [&]() { requireEngine(engine)->bindObjectToBody(objID, requirePointer(body_name, "body_name")); });
+    }
+
+    PYHELIOS_API void physicsEngineBindPolymeshVerticesToLinks(PhysicsEngine *engine, unsigned int objID, unsigned int articulationID, const unsigned int *vertex_link_indices, unsigned int count) {
+        guardedVoid("physicsEngineBindPolymeshVerticesToLinks", [&]() {
+            if (count > 0) {
+                requirePointer(vertex_link_indices, "vertex_link_indices");
+            }
+            requireEngine(engine)->bindPolymeshVerticesToLinks(objID, articulationID, std::vector<uint>(vertex_link_indices, vertex_link_indices + count));
+        });
     }
 
     PYHELIOS_API void physicsEngineBindTubeNodesToLinks(PhysicsEngine *engine, unsigned int objID, unsigned int articulationID, const unsigned int *node_link_indices, unsigned int count) {
@@ -606,26 +618,7 @@ extern "C" {
 
 namespace {
 
-    USDExportParameters fromC(const PyHeliosUSDExportParameters *p) {
-        requirePointer(p, "USDExportParameters");
-        USDExportParameters params;
-        params.elastic_modulus = p->elastic_modulus;
-        params.wood_density = p->wood_density;
-        params.damping_time_constant = p->damping_time_constant;
-        params.armature_stability_ratio = p->armature_stability_ratio;
-        params.physics_steps_per_second = p->physics_steps_per_second;
-        params.static_friction = p->static_friction;
-        params.dynamic_friction = p->dynamic_friction;
-        params.restitution = p->restitution;
-        params.organ_spring_stiffness = p->organ_spring_stiffness;
-        params.organ_spring_damping = p->organ_spring_damping;
-        params.leaf_mass_per_area = p->leaf_mass_per_area;
-        params.fruit_mass = p->fruit_mass;
-        params.flower_mass = p->flower_mass;
-        params.solver_position_iterations = p->solver_position_iterations;
-        params.min_segment_length = p->min_segment_length;
-        return params;
-    }
+    using pyhelios_usd::fromC;
 
     PlantPhysicsParameters fromC(const PyHeliosPlantPhysicsParameters *p) {
         requirePointer(p, "PlantPhysicsParameters");
@@ -686,25 +679,7 @@ namespace {
 extern "C" {
 
     PYHELIOS_API void getDefaultUSDExportParameters(PyHeliosUSDExportParameters *parameters) {
-        guardedVoid("getDefaultUSDExportParameters", [&]() {
-            requirePointer(parameters, "USDExportParameters");
-            const USDExportParameters params;
-            parameters->elastic_modulus = params.elastic_modulus;
-            parameters->wood_density = params.wood_density;
-            parameters->damping_time_constant = params.damping_time_constant;
-            parameters->armature_stability_ratio = params.armature_stability_ratio;
-            parameters->physics_steps_per_second = params.physics_steps_per_second;
-            parameters->static_friction = params.static_friction;
-            parameters->dynamic_friction = params.dynamic_friction;
-            parameters->restitution = params.restitution;
-            parameters->organ_spring_stiffness = params.organ_spring_stiffness;
-            parameters->organ_spring_damping = params.organ_spring_damping;
-            parameters->leaf_mass_per_area = params.leaf_mass_per_area;
-            parameters->fruit_mass = params.fruit_mass;
-            parameters->flower_mass = params.flower_mass;
-            parameters->solver_position_iterations = params.solver_position_iterations;
-            parameters->min_segment_length = params.min_segment_length;
-        });
+        guardedVoid("getDefaultUSDExportParameters", [&]() { pyhelios_usd::toC(USDExportParameters(), parameters); });
     }
 
     PYHELIOS_API void getDefaultPlantPhysicsParameters(PyHeliosPlantPhysicsParameters *parameters) {
@@ -797,6 +772,16 @@ extern "C" {
 
     PYHELIOS_API void plantArticulationGetLinkMasses(PlantArticulation *articulation, float *masses, unsigned int count) {
         guardedVoid("plantArticulationGetLinkMasses", [&]() { fillPerLink(articulation, masses, count, 1, "masses", [](const PlantArticulationLink &l, float *o) { o[0] = l.mass; }); });
+    }
+
+    PYHELIOS_API void plantArticulationGetLinkLeafSegments(PlantArticulation *articulation, unsigned int *segments, unsigned int count) {
+        guardedVoid("plantArticulationGetLinkLeafSegments",
+                    [&]() { fillPerLink(articulation, segments, count, 1, "segments", [](const PlantArticulationLink &l, unsigned int *o) { o[0] = l.leaf_segment; }); });
+    }
+
+    PYHELIOS_API void plantArticulationGetLinkLeafSegmentCounts(PlantArticulation *articulation, unsigned int *segment_counts, unsigned int count) {
+        guardedVoid("plantArticulationGetLinkLeafSegmentCounts",
+                    [&]() { fillPerLink(articulation, segment_counts, count, 1, "segment_counts", [](const PlantArticulationLink &l, unsigned int *o) { o[0] = l.leaf_segment_count; }); });
     }
 
     PYHELIOS_API void plantArticulationGetLinkObjectIDs(PlantArticulation *articulation, unsigned int *objIDs, unsigned int count) {

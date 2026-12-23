@@ -1,5 +1,30 @@
 # Changelog
 
+# [v0.1.46] YYYY-XX-XX
+
+- Updated helios-core to v1.3.102
+
+## Plant Architecture
+- Added `leaf_segments` and `leaf_bending_stiffness` to `writePlantStructureUSD()`, `getPlantArticulation()` and `USDExportParameters`, which divide leaf blades into hinged segments so that leaves bend in a physics simulation
+- Added `segmented_leaf_objIDs`, which limits the division to chosen leaves, and `getPlantLeafObjectIDsNearFruit()`, which finds the leaves close to fruit
+- Added `petiole_elastic_modulus`, a Young's modulus for petioles separate from that of wood
+- Added `gravity_preload`, which makes the joints carry the plant's weight in the pose it was grown in, so that it does not sag under gravity
+- Added `damping_ratio`, which damps each joint for the weight it carries; `writePlantStructureUSD()` had rejected this name as removed
+- `PlantArticulationLink` now gives the leaf segment a link stands for, and `PlantArticulationJoint` its hinge axis and spring preload
+- `writePlantStructureUSD()` now raises `ValueError` for a negative or non-finite value of any physical parameter
+- Fixed the mass of leaves in `writePlantStructureUSD()` and `getPlantArticulation()`, which was far too large for young leaves and small leaflets
+- Fixed leaves and fruit missing from `writePlantStructureUSD()` and `getPlantArticulation()` on plants with a compressed crown, such as strawberry
+- Fixed leaflets, flowers and fruit pivoting at the wrong point in `writePlantStructureUSD()` and `getPlantArticulation()`; each now hangs from where it grows
+- Fixed masses in the file written by `writePlantStructureUSD()` being rounded to the nearest milligram
+
+## Physics Engine
+- Leaves divided with `USDExportParameters.leaf_segments` bend in the simulation, and their Context meshes bend with them
+- Added a hinge joint (`PhysicsJointType.HINGE`, `PhysicsLink.hinge_axis`)
+- Added `PhysicsLink.spring_preload`, which holds a link in its rest pose against its weight
+- Added `PhysicsEngine.bindPolymeshVerticesToLinks()`, which makes a Context mesh bend with the links its vertices follow
+- Added `PlantPhysicsArticulation.getLinkLeafSegments()`
+- Fixed plants with compound leaves being thrown apart when `PhysicsEngineParameters.articulation_collisions` is enabled
+
 # [v0.1.45] 2026-12-14
 
 - Updated helios-core to v1.3.101

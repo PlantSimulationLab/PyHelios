@@ -89,10 +89,10 @@ def test_names_for_native_code_must_be_text_without_nul():
 class TestPhysicsEngineStructs:
 
     def test_ctypes_structs_match_c_header(self):
-        header = REPO_ROOT / "native" / "include" / "pyhelios_wrapper_physicsengine.h"
-        if not header.exists():
+        include = REPO_ROOT / "native" / "include"
+        if not include.exists():
             pytest.skip("native/include not available in this test environment")
-        text = header.read_text()
+        text = "".join((include / f"pyhelios_wrapper_{name}.h").read_text() for name in ("physicsengine", "plantarchitecture"))
         macros = dict(re.findall(r"#define (\w+) (\d+)", text))
         scalar = {"float": ctypes.c_float, "int": ctypes.c_int, "unsigned int": ctypes.c_uint, "char": ctypes.c_char}
         pointer = {"const char *": ctypes.c_char_p, "const int *": ctypes.POINTER(ctypes.c_int), "const float *": ctypes.POINTER(ctypes.c_float),
@@ -121,7 +121,8 @@ class TestPhysicsEngineStructs:
 
     def test_dataclasses_cover_mirror_fields(self):
         assert [f.name for f in fields(PhysicsEngineParameters)] == [f[0] for f in pe.CPhysicsEngineParameters._fields_]
-        assert [f.name for f in fields(USDExportParameters)] == [f[0] for f in pe.CUSDExportParameters._fields_]
+        helpers = ("has_segmented_leaf_objIDs", "segmented_leaf_count")
+        assert [f.name for f in fields(USDExportParameters)] == [f[0] for f in pe.CUSDExportParameters._fields_ if f[0] not in helpers]
         mirror = [f[0] for f in pe.CPlantPhysicsParameters._fields_ if not f[0].endswith("_count")]
         assert [f.name for f in fields(PlantPhysicsParameters)] == mirror
 
@@ -191,7 +192,7 @@ class TestPhysicsEngineStructs:
 
     def test_enum_values(self):
         assert [int(v) for v in PhysicsShapeType] == [0, 1, 2, 3, 4]
-        assert [int(v) for v in PhysicsJointType] == [0, 1, 2]
+        assert [int(v) for v in PhysicsJointType] == [0, 1, 2, 3]
         assert [v.name for v in PlantArticulationLinkType] == ["INTERNODE", "PETIOLE", "PEDUNCLE", "LEAF", "FRUIT", "FLOWER"]
 
 
@@ -230,7 +231,8 @@ class TestPhysicsEngineNative:
         native = USDExportParameters._from_c(c)
         python = USDExportParameters()
         for f in fields(USDExportParameters):
-            assert getattr(native, f.name) == pytest.approx(getattr(python, f.name)), f.name
+            a, b = getattr(native, f.name), getattr(python, f.name)
+            assert (a == pytest.approx(b) if isinstance(a, float) else a == b), f.name
         p = pe.CPlantPhysicsParameters()
         pe.lib.getDefaultPlantPhysicsParameters(ctypes.byref(p))
         python = PlantPhysicsParameters()

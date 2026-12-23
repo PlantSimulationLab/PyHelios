@@ -13,6 +13,7 @@
 
 #ifdef PLANTARCHITECTURE_PLUGIN_AVAILABLE
 #include "PlantPhysics.h"
+#include "pyhelios_wrapper_plantarchitecture.h" // PyHeliosUSDExportParameters
 #endif
 
 // Plain-data mirrors of the plug-in's structs. Field order must match the ctypes Structures in
@@ -47,7 +48,8 @@ typedef struct {
 
 // A PhysicsArticulation (PhysicsEngine.h) as flat arrays. Per link (link_count): NUL-separated names and labels,
 // parent_indices, positions (3), orientations (qw, qx, qy, qz), masses, inertia_diagonals (3), joint_types
-// (PhysicsJointType), anchors_in_parent (3), stiffnesses, dampings, armatures, max_rotations, rupture_moments. Per shape
+// (PhysicsJointType), anchors_in_parent (3), hinge_axes (3), stiffnesses, spring_preloads (3), dampings, armatures,
+// max_rotations, rupture_moments. Per shape
 // (shape_count): shape_links (the link it belongs to), shape_types (PhysicsShapeType), shape_sizes (3),
 // shape_positions (3), shape_orientations (4), shape_colors (3), and shape_vertex_counts, the number of convex mesh
 // vertices of each shape, whose positions follow one another in mesh_vertices (3 each). contact_exclusions holds
@@ -64,7 +66,9 @@ typedef struct {
     const float *inertia_diagonals;
     const int *joint_types;
     const float *anchors_in_parent;
+    const float *hinge_axes;
     const float *stiffnesses;
+    const float *spring_preloads;
     const float *dampings;
     const float *armatures;
     const float *max_rotations;
@@ -83,25 +87,6 @@ typedef struct {
 } PyHeliosPhysicsArticulation;
 
 #ifdef PLANTARCHITECTURE_PLUGIN_AVAILABLE
-
-// Mirror of USDExportParameters (PlantArchitecture.h)
-typedef struct {
-    float elastic_modulus;
-    float wood_density;
-    float damping_time_constant;
-    float armature_stability_ratio;
-    float physics_steps_per_second;
-    float static_friction;
-    float dynamic_friction;
-    float restitution;
-    float organ_spring_stiffness;
-    float organ_spring_damping;
-    float leaf_mass_per_area;
-    float fruit_mass;
-    float flower_mass;
-    unsigned int solver_position_iterations;
-    float min_segment_length;
-} PyHeliosUSDExportParameters;
 
 // Mirror of PlantPhysicsParameters (PlantPhysics.h). The link lists are pointer and count.
 typedef struct {
@@ -141,6 +126,7 @@ PYHELIOS_API void physicsEngineAddPositionServo(PhysicsEngine *engine, const cha
 PYHELIOS_API void physicsEngineAddForceTorqueSensor(PhysicsEngine *engine, const char *name, const char *body_name, const float *position);
 PYHELIOS_API void physicsEngineBindObjectToLink(PhysicsEngine *engine, unsigned int objID, unsigned int articulationID, unsigned int link_index);
 PYHELIOS_API void physicsEngineBindObjectToBody(PhysicsEngine *engine, unsigned int objID, const char *body_name);
+PYHELIOS_API void physicsEngineBindPolymeshVerticesToLinks(PhysicsEngine *engine, unsigned int objID, unsigned int articulationID, const unsigned int *vertex_link_indices, unsigned int count);
 PYHELIOS_API void physicsEngineBindTubeNodesToLinks(PhysicsEngine *engine, unsigned int objID, unsigned int articulationID, const unsigned int *node_link_indices, unsigned int count);
 
 // ---------------------------------------------------------------- simulation and instances
@@ -245,6 +231,9 @@ PYHELIOS_API void plantArticulationGetLinkOrientations(PlantArticulation *articu
 PYHELIOS_API void plantArticulationGetLinkRadii(PlantArticulation *articulation, float *radii, unsigned int count);
 PYHELIOS_API void plantArticulationGetLinkHalfLengths(PlantArticulation *articulation, float *half_lengths, unsigned int count);
 PYHELIOS_API void plantArticulationGetLinkMasses(PlantArticulation *articulation, float *masses, unsigned int count);
+// Which segment of a divided leaf each link is, and how many segments that leaf has (0 and 1 for any other link)
+PYHELIOS_API void plantArticulationGetLinkLeafSegments(PlantArticulation *articulation, unsigned int *segments, unsigned int count);
+PYHELIOS_API void plantArticulationGetLinkLeafSegmentCounts(PlantArticulation *articulation, unsigned int *segment_counts, unsigned int count);
 PYHELIOS_API void plantArticulationGetLinkObjectIDs(PlantArticulation *articulation, unsigned int *objIDs, unsigned int count);
 PYHELIOS_API unsigned int plantArticulationGetJointCount(PlantArticulation *articulation);
 PYHELIOS_API void plantArticulationGetJoints(PlantArticulation *articulation, int *parents, int *children, float *stiffnesses, float *dampings, unsigned int count);

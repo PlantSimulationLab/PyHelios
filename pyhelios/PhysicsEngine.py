@@ -47,10 +47,12 @@ class PhysicsJointType(IntEnum):
     WELDED = 0
     BALL = 1
     DETACHABLE = 2
+    #: Turns about PhysicsLink.hinge_axis only, as between two strips of a leaf blade
+    HINGE = 3
 
 
-# The organ a plant articulation link represents: the same enumeration as PlantArchitecture's
-from .PlantArchitecture import PlantArticulationLinkType  # noqa: E402
+# The organ a plant articulation link represents, and the physical properties of a plant: the same classes as PlantArchitecture's
+from .PlantArchitecture import PlantArticulationLinkType, USDExportParameters  # noqa: E402
 
 
 _UINT_MAX = 2 ** 32 - 1
@@ -197,57 +199,6 @@ class PhysicsEngineParameters:
 
 
 @dataclass
-class USDExportParameters:
-    """Physical properties of a plant's wood and organs, as PlantArchitecture::getPlantArticulation() takes them. The defaults match the plug-in's."""
-    #: Young's modulus (Pa) for joint stiffness: K = E I / L
-    elastic_modulus: float = 5e9
-    #: Density (kg/m^3) for mass from capsule volume
-    wood_density: float = 800.0
-    #: Damping time constant (s): damping = stiffness * time constant
-    damping_time_constant: float = 0.02
-    #: Ratio of joint armature to what stability needs at physics_steps_per_second
-    armature_stability_ratio: float = 8.0
-    #: Physics steps per second the armature is sized for
-    physics_steps_per_second: float = 60.0
-    #: Static friction coefficient
-    static_friction: float = 0.5
-    #: Dynamic friction coefficient
-    dynamic_friction: float = 0.3
-    #: Restitution coefficient
-    restitution: float = 0.1
-    #: Stiffness of organ (leaf, fruit, flower) attachment springs
-    organ_spring_stiffness: float = 10.0
-    #: Damping of organ attachment springs
-    organ_spring_damping: float = 1.0
-    #: Leaf mass per area (kg/m^2)
-    leaf_mass_per_area: float = 0.05
-    #: Mass of each fruit (kg)
-    fruit_mass: float = 0.01
-    #: Mass of each flower (kg)
-    flower_mass: float = 0.002
-    #: Solver position iterations (for USD export)
-    solver_position_iterations: int = 32
-    #: Shortest segment length (m) of a link
-    min_segment_length: float = 0.001
-
-    def _to_c(self) -> pe.CUSDExportParameters:
-        c = pe.CUSDExportParameters()
-        for f in fields(self):
-            value = getattr(self, f.name)
-            if f.name == "solver_position_iterations":
-                _number("USDExportParameters", f.name, value, minimum=0, integer=True)
-                c.solver_position_iterations = int(value)
-            else:
-                _number("USDExportParameters", f.name, value)
-                setattr(c, f.name, float(value))
-        return c
-
-    @classmethod
-    def _from_c(cls, c: pe.CUSDExportParameters) -> "USDExportParameters":
-        return cls(**{f.name: (int(getattr(c, f.name)) if f.name == "solver_position_iterations" else float(getattr(c, f.name))) for f in fields(cls)})
-
-
-@dataclass
 class PlantPhysicsParameters:
     """How a plant is simulated by the physics engine. The defaults match PlantPhysicsParameters in the plug-in."""
     #: Give each joint the armature that USDExportParameters::armature_stability_ratio implies
@@ -343,7 +294,13 @@ class PhysicsLink:
     inertia_diagonal: vec3 = field(default_factory=lambda: vec3(0, 0, 0))
     joint_type: PhysicsJointType = PhysicsJointType.WELDED
     anchor_in_parent: vec3 = field(default_factory=lambda: vec3(0, 0, 0))
+    #: Axis of a hinge in the link frame; need not be a unit vector. Not used by other joints.
+    hinge_axis: vec3 = field(default_factory=lambda: vec3(0, 0, 0))
     stiffness: float = 0.0
+    #: Moment in N m, in the link frame, that the spring of a ball joint or hinge exerts on the link in the rest pose. The moment that
+    #: balances the weight beyond the joint keeps the link where it is under gravity. Zero makes the rest pose the relaxed one. Left out
+    #: when PhysicsEngineParameters.gravity is off.
+    spring_preload: vec3 = field(default_factory=lambda: vec3(0, 0, 0))
     damping: float = 0.0
     armature: float = 0.0
     max_rotation: float = 0.0
@@ -369,7 +326,7 @@ class PhysicsArticulation:
         for i, link in enumerate(links):
             if not isinstance(link, PhysicsLink):
                 raise ValueError(f"links[{i}] must be a PhysicsLink, got {type(link).__name__}")
-            for name in ("position", "inertia_diagonal", "anchor_in_parent"):
+            for name in ("position", "inertia_diagonal", "anchor_in_parent", "hinge_axis", "spring_preload"):
                 _require_vec3(getattr(link, name), f"links[{i}].{name}")
             _require_quaternion(link.orientation, f"links[{i}].orientation")
             for field_name in ("mass", "stiffness", "damping", "armature", "max_rotation"):
@@ -403,6 +360,8 @@ class PhysicsArticulation:
             "inertias": np.array([[l.inertia_diagonal.x, l.inertia_diagonal.y, l.inertia_diagonal.z] for l in links] or [[0, 0, 0]], np.float32),
             "joints": np.array([int(l.joint_type) for l in links] or [0], np.int32),
             "anchors": np.array([[l.anchor_in_parent.x, l.anchor_in_parent.y, l.anchor_in_parent.z] for l in links] or [[0, 0, 0]], np.float32),
+            "hinge_axes": np.array([[l.hinge_axis.x, l.hinge_axis.y, l.hinge_axis.z] for l in links] or [[0, 0, 0]], np.float32),
+            "spring_preloads": np.array([[l.spring_preload.x, l.spring_preload.y, l.spring_preload.z] for l in links] or [[0, 0, 0]], np.float32),
             "stiffnesses": np.array([l.stiffness for l in links] or [0], np.float32),
             "dampings": np.array([l.damping for l in links] or [0], np.float32),
             "armatures": np.array([l.armature for l in links] or [0], np.float32),
@@ -431,7 +390,9 @@ class PhysicsArticulation:
         c.inertia_diagonals = pe.fptr(keep["inertias"])
         c.joint_types = pe.iptr(keep["joints"])
         c.anchors_in_parent = pe.fptr(keep["anchors"])
+        c.hinge_axes = pe.fptr(keep["hinge_axes"])
         c.stiffnesses = pe.fptr(keep["stiffnesses"])
+        c.spring_preloads = pe.fptr(keep["spring_preloads"])
         c.dampings = pe.fptr(keep["dampings"])
         c.armatures = pe.fptr(keep["armatures"])
         c.max_rotations = pe.fptr(keep["max_rotations"])
@@ -593,6 +554,16 @@ class PhysicsEngine:
     def bindTubeNodesToLinks(self, objID: int, articulationID: int, node_link_indices: Sequence[int]) -> None:
         nodes = pe.uint_array(list(node_link_indices), "node_link_indices")
         self._call("bindTubeNodesToLinks()", pe.lib.physicsEngineBindTubeNodesToLinks, _require_index(objID, "objID"), _require_index(articulationID, "articulationID"), pe.uptr(nodes), nodes.size)
+
+    def bindPolymeshVerticesToLinks(self, objID: int, articulationID: int, vertex_link_indices: Sequence[int]) -> None:
+        """
+        Make each vertex of a Context polymesh object follow a link, so that the mesh bends with the articulation. Call it before
+        initialize(). vertex_link_indices holds the link of each vertex, in the order of Context.getPolymeshObjectVertices(). addPlant()
+        does this itself for leaves divided into segments.
+        """
+        vertices = pe.uint_array(list(vertex_link_indices), "vertex_link_indices")
+        self._call("bindPolymeshVerticesToLinks()", pe.lib.physicsEngineBindPolymeshVerticesToLinks, _require_index(objID, "objID"), _require_index(articulationID, "articulationID"),
+                   pe.uptr(vertices), vertices.size)
 
     # ---------------------------------------------------------------- simulation and instances
 
@@ -995,6 +966,10 @@ class PlantPhysicsArticulation:
 
     def getLinkObjectIDs(self) -> np.ndarray:
         return self._per_link(pe.lib.plantArticulationGetLinkObjectIDs, np.uint32)
+
+    def getLinkLeafSegments(self) -> Tuple[np.ndarray, np.ndarray]:
+        """(which segment of its leaf each link is, counted from the base of the blade; how many segments that leaf has). 0 and 1 for a leaf in one piece and for any other link."""
+        return self._per_link(pe.lib.plantArticulationGetLinkLeafSegments, np.uint32), self._per_link(pe.lib.plantArticulationGetLinkLeafSegmentCounts, np.uint32)
 
     def getJoints(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """(parent link, child link, stiffness, damping) of every joint"""

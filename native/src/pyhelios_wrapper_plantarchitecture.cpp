@@ -17,6 +17,7 @@
 
 #ifdef PLANTARCHITECTURE_PLUGIN_AVAILABLE
 #include "../include/pyhelios_wrapper_plantarchitecture.h"
+#include "../include/pyhelios_wrapper_usd_parameters.h"
 #include "PlantArchitecture.h"
 #include "CollisionGeometry.h"
 #include "../../helios-core/core/lib/json/json.hpp"
@@ -2514,50 +2515,14 @@ extern "C" {
         }
     }
 
-    PYHELIOS_API int writePlantStructureUSD(PlantArchitecture* plantarch, unsigned int plantID, const char* filename,
-                                             float elastic_modulus, float wood_density, float damping_time_constant,
-                                             float armature_stability_ratio, float physics_steps_per_second,
-                                             float static_friction, float dynamic_friction, float restitution,
-                                             float organ_spring_stiffness, float organ_spring_damping,
-                                             float leaf_mass_per_area, float fruit_mass, float flower_mass,
-                                             unsigned int solver_position_iterations, float min_segment_length) {
-        try {
-            clearError();
-            if (!plantarch) {
-                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "PlantArchitecture pointer is null");
-                return -1;
-            }
+    PYHELIOS_API int writePlantStructureUSDWithParameters(PlantArchitecture* plantarch, unsigned int plantID, const char* filename, const PyHeliosUSDExportParameters* parameters) {
+        return guardedPhytomerCall(plantarch, "writePlantStructureUSD", -1, [&]() -> int {
             if (!filename || std::strlen(filename) == 0) {
-                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "Filename cannot be null or empty");
-                return -1;
+                throw std::invalid_argument("Filename cannot be null or empty");
             }
-
-            USDExportParameters params;
-            params.elastic_modulus = elastic_modulus;
-            params.wood_density = wood_density;
-            params.damping_time_constant = damping_time_constant;
-            params.armature_stability_ratio = armature_stability_ratio;
-            params.physics_steps_per_second = physics_steps_per_second;
-            params.static_friction = static_friction;
-            params.dynamic_friction = dynamic_friction;
-            params.restitution = restitution;
-            params.organ_spring_stiffness = organ_spring_stiffness;
-            params.organ_spring_damping = organ_spring_damping;
-            params.leaf_mass_per_area = leaf_mass_per_area;
-            params.fruit_mass = fruit_mass;
-            params.flower_mass = flower_mass;
-            params.solver_position_iterations = solver_position_iterations;
-            params.min_segment_length = min_segment_length;
-
-            plantarch->writePlantStructureUSD(plantID, std::string(filename), params);
+            plantarch->writePlantStructureUSD(plantID, std::string(filename), pyhelios_usd::fromC(parameters));
             return 0;
-        } catch (const std::exception& e) {
-            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (PlantArchitecture::writePlantStructureUSD): ") + e.what());
-            return -1;
-        } catch (...) {
-            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (PlantArchitecture::writePlantStructureUSD): Unknown error writing USD file.");
-            return -1;
-        }
+        });
     }
 
     PYHELIOS_API int registerGrowthFrame(PlantArchitecture* plantarch, unsigned int plantID, float min_segment_length) {
@@ -5753,14 +5718,10 @@ extern "C" {
 
     // getPlantArticulation: computePlantArticulation() builds and caches the articulation on this
     // thread and returns the link and joint counts; the copy/name functions then read the cache.
-    // params holds 14 floats in USDExportParameters field order, without solver_position_iterations:
-    // [elastic_modulus, wood_density, damping_time_constant, armature_stability_ratio, physics_steps_per_second,
-    //  static_friction, dynamic_friction, restitution, organ_spring_stiffness, organ_spring_damping,
-    //  leaf_mass_per_area, fruit_mass, flower_mass, min_segment_length]
     static thread_local PlantArticulation s_articulation_cache;
 
-    PYHELIOS_API int computePlantArticulation(PlantArchitecture* plantarch, unsigned int plantID, const float* params, unsigned int solver_position_iterations,
-                                              unsigned int* link_count, unsigned int* joint_count) {
+    PYHELIOS_API int computePlantArticulationWithParameters(PlantArchitecture* plantarch, unsigned int plantID, const PyHeliosUSDExportParameters* parameters,
+                                                            unsigned int* link_count, unsigned int* joint_count) {
         if (link_count) {
             *link_count = 0;
         }
@@ -5768,33 +5729,76 @@ extern "C" {
             *joint_count = 0;
         }
         return guardedPhytomerCall(plantarch, "getPlantArticulation", -1, [&]() -> int {
-            if (!params || !link_count || !joint_count) {
-                throw std::invalid_argument("Parameter array or count out-pointer is null");
+            if (!link_count || !joint_count) {
+                throw std::invalid_argument("Count out-pointer is null");
             }
-            USDExportParameters p;
-            p.elastic_modulus = params[0];
-            p.wood_density = params[1];
-            p.damping_time_constant = params[2];
-            p.armature_stability_ratio = params[3];
-            p.physics_steps_per_second = params[4];
-            p.static_friction = params[5];
-            p.dynamic_friction = params[6];
-            p.restitution = params[7];
-            p.organ_spring_stiffness = params[8];
-            p.organ_spring_damping = params[9];
-            p.leaf_mass_per_area = params[10];
-            p.fruit_mass = params[11];
-            p.flower_mass = params[12];
-            p.min_segment_length = params[13];
-            p.solver_position_iterations = solver_position_iterations;
-            s_articulation_cache = plantarch->getPlantArticulation(plantID, p);
+            s_articulation_cache = plantarch->getPlantArticulation(plantID, pyhelios_usd::fromC(parameters));
             *link_count = static_cast<unsigned int>(s_articulation_cache.links.size());
             *joint_count = static_cast<unsigned int>(s_articulation_cache.joints.size());
             return 0;
         });
     }
 
-    // Per link: ints[PYHELIOS_ARTICULATION_LINK_INTS] = [type, parent_index, source_objID, joint(PYHELIOS_JOINT_ID_SIZE)];
+    PYHELIOS_API unsigned int* getPlantLeafObjectIDsNearFruit(PlantArchitecture* plantarch, unsigned int plantID, float distance, unsigned int* count) {
+        if (count) {
+            *count = 0;
+        }
+        return guardedPhytomerCall(plantarch, "getPlantLeafObjectIDsNearFruit", static_cast<unsigned int*>(nullptr), [&]() -> unsigned int* {
+            if (!count) {
+                throw std::invalid_argument("Count pointer is null");
+            }
+            static thread_local std::vector<unsigned int> static_result;
+            static_result = plantarch->getPlantLeafObjectIDsNearFruit(plantID, distance);
+            *count = static_cast<unsigned int>(static_result.size());
+            return static_result.data();
+        });
+    }
+
+    // One link of the cached articulation, for the two functions below
+    static const PlantArticulationLink* cachedArticulationLink(unsigned int link_index, unsigned int* count) {
+        clearError();
+        if (!count) {
+            setError(PYHELIOS_ERROR_INVALID_PARAMETER, "ERROR (PlantArchitecture::getPlantArticulation): Count pointer is null");
+            return nullptr;
+        }
+        *count = 0;
+        if (link_index >= s_articulation_cache.links.size()) {
+            setError(PYHELIOS_ERROR_INVALID_PARAMETER, "ERROR (PlantArchitecture::getPlantArticulation): Link index out of range");
+            return nullptr;
+        }
+        return &s_articulation_cache.links[link_index];
+    }
+
+    PYHELIOS_API const float* getPlantArticulationLinkTriangles(unsigned int link_index, unsigned int* corner_count) {
+        try {
+            const PlantArticulationLink* link = cachedArticulationLink(link_index, corner_count);
+            if (!link) {
+                return nullptr;
+            }
+            static thread_local std::vector<float> static_result;
+            static_result.clear();
+            static_result.reserve(3 * link->segment_triangles.size());
+            for (const helios::vec3& corner : link->segment_triangles) {
+                static_result.insert(static_result.end(), {corner.x, corner.y, corner.z});
+            }
+            *corner_count = static_cast<unsigned int>(link->segment_triangles.size());
+            return static_result.data();
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (PlantArchitecture::getPlantArticulation): ") + e.what());
+            return nullptr;
+        }
+    }
+
+    PYHELIOS_API const unsigned int* getPlantArticulationLinkVertices(unsigned int link_index, unsigned int* vertex_count) {
+        const PlantArticulationLink* link = cachedArticulationLink(link_index, vertex_count);
+        if (!link) {
+            return nullptr;
+        }
+        *vertex_count = static_cast<unsigned int>(link->segment_vertices.size());
+        return link->segment_vertices.data();
+    }
+
+    // Per link: ints[PYHELIOS_ARTICULATION_LINK_INTS] = [type, parent_index, source_objID, joint(PYHELIOS_JOINT_ID_SIZE), leaf_segment, leaf_segment_count];
     //           floats[14] = [position(3), qw, qx, qy, qz, radius, half_length, mass, inertia_diagonal(3)]
     PYHELIOS_API int copyPlantArticulationLinks(int* link_ints, float* link_floats, unsigned int link_count) {
         try {
@@ -5818,6 +5822,8 @@ extern "C" {
                 for (int k = 0; k < PYHELIOS_JOINT_ID_SIZE; ++k) {
                     li[3 + k] = static_cast<int>(jid[k]);
                 }
+                li[3 + PYHELIOS_JOINT_ID_SIZE] = static_cast<int>(l.leaf_segment);
+                li[4 + PYHELIOS_JOINT_ID_SIZE] = static_cast<int>(l.leaf_segment_count);
                 float* lf = link_floats + 14 * i;
                 lf[0] = l.position.x;
                 lf[1] = l.position.y;
@@ -5868,8 +5874,8 @@ extern "C" {
         }
     }
 
-    // Per joint: ints[2] = [parent_index, child_index];
-    //            floats[9] = [anchor_in_parent(3), anchor_in_child(3), stiffness, damping, armature]
+    // Per joint: ints[PYHELIOS_ARTICULATION_JOINT_INTS] = [parent_index, child_index, is_hinge];
+    //            floats[PYHELIOS_ARTICULATION_JOINT_FLOATS] = [anchor_in_parent(3), anchor_in_child(3), stiffness, damping, armature, hinge_axis(3), spring_preload(3)]
     PYHELIOS_API int copyPlantArticulationJoints(int* joint_ints, float* joint_floats, unsigned int joint_count) {
         try {
             clearError();
@@ -5883,9 +5889,11 @@ extern "C" {
             }
             for (unsigned int i = 0; i < joint_count; ++i) {
                 const PlantArticulationJoint& j = s_articulation_cache.joints[i];
-                joint_ints[2 * i] = j.parent_index;
-                joint_ints[2 * i + 1] = j.child_index;
-                float* jf = joint_floats + 9 * i;
+                int* ji = joint_ints + PYHELIOS_ARTICULATION_JOINT_INTS * i;
+                ji[0] = j.parent_index;
+                ji[1] = j.child_index;
+                ji[2] = j.is_hinge ? 1 : 0;
+                float* jf = joint_floats + PYHELIOS_ARTICULATION_JOINT_FLOATS * i;
                 jf[0] = j.anchor_in_parent.x;
                 jf[1] = j.anchor_in_parent.y;
                 jf[2] = j.anchor_in_parent.z;
@@ -5895,6 +5903,12 @@ extern "C" {
                 jf[6] = j.stiffness;
                 jf[7] = j.damping;
                 jf[8] = j.armature;
+                jf[9] = j.hinge_axis.x;
+                jf[10] = j.hinge_axis.y;
+                jf[11] = j.hinge_axis.z;
+                jf[12] = j.spring_preload.x;
+                jf[13] = j.spring_preload.y;
+                jf[14] = j.spring_preload.z;
             }
             return 0;
         } catch (const std::exception& e) {

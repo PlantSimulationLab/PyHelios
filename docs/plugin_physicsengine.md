@@ -59,7 +59,22 @@ with Context() as context:
 - `modulus_of_rupture` (Pa, off by default) makes flexible wood break when its bending moment passes modulus_of_rupture × πr³/4 (green apple wood is about 45–60 MPa). A broken joint loses its spring and hangs limp, in that instance only, until `resetInstance()`; `isLinkBroken()`, `getBrokenLinkCount()` and `setBreakageEnabled()` go with it.
 - With `ground_collisions` and `articulation_collisions`, the ground is frictionless unless `PhysicsEngineParameters.ground_friction` is positive; `ground_rolling_friction` (a few millimeters) stops fallen fruit from rolling away.
 
-Articulations can also be described directly with `PhysicsArticulation`, `PhysicsLink` and `PhysicsCollisionShape`, and models loaded with `addModelFile(filename, prefix)`; `addPositionServo()` drives a model's joint toward a target.
+### Leaves That Bend
+
+Leaves are rigid by default. Setting `leaf_segments` and `leaf_bending_stiffness` in `USDExportParameters` divides their blades into segments joined by hinges, so that a leaf bends when it is pushed and springs back when it is let go (helios-core 1.3.102). How to choose the values is described under \ref PlantArchBendingLeaves "Leaves That Bend in a Physics Simulation" in the plant architecture documentation.
+
+```python
+settings = USDExportParameters(leaf_segments=3, leaf_bending_stiffness=2e-4, petiole_elastic_modulus=1e8,  # placeholders, not measurements
+                               gravity_preload=True, damping_ratio=0.5,
+                               segmented_leaf_objIDs=plants.getPlantLeafObjectIDsNearFruit(plant, 0.05))
+plant_id = engine.addPlant(plants, plant, settings, PlantPhysicsParameters(rigid_internodes=True))
+```
+
+Each segment has its own collision shape, and segments of one leaf do not collide with each other. `updateContextGeometry()` bends the leaf's mesh with its segments. `PlantPhysicsArticulation.getLinkLeafSegments()` tells which segment of its leaf each link is. Preloads are left out when `PhysicsEngineParameters.gravity` is off.
+
+### Articulations Built by Hand
+
+Articulations can also be described directly with `PhysicsArticulation`, `PhysicsLink` and `PhysicsCollisionShape`, and models loaded with `addModelFile(filename, prefix)`; `addPositionServo()` drives a model's joint toward a target. A `PhysicsLink` with joint type `PhysicsJointType.HINGE` turns only about its `hinge_axis`; `spring_preload` holds a link in its rest pose against its weight; and `bindPolymeshVerticesToLinks()` makes a mesh bend with the links its vertices follow.
 
 ## Parallel Instances
 

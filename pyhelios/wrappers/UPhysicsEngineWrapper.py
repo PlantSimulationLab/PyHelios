@@ -15,6 +15,7 @@ import numpy as np
 from ..plugins import helios_lib
 from ..exceptions import check_helios_error
 from .UContextWrapper import UContext
+from .UPlantArchitectureWrapper import CUSDExportParameters
 
 lib = helios_lib
 
@@ -84,7 +85,9 @@ class CPhysicsArticulation(ctypes.Structure):
         ("inertia_diagonals", _FP),
         ("joint_types", _IP),
         ("anchors_in_parent", _FP),
+        ("hinge_axes", _FP),
         ("stiffnesses", _FP),
+        ("spring_preloads", _FP),
         ("dampings", _FP),
         ("armatures", _FP),
         ("max_rotations", _FP),
@@ -100,26 +103,6 @@ class CPhysicsArticulation(ctypes.Structure):
         ("mesh_vertices", _FP),
         ("contact_exclusion_count", ctypes.c_uint),
         ("contact_exclusions", _UP),
-    ]
-
-
-class CUSDExportParameters(ctypes.Structure):
-    _fields_ = [
-        ("elastic_modulus", ctypes.c_float),
-        ("wood_density", ctypes.c_float),
-        ("damping_time_constant", ctypes.c_float),
-        ("armature_stability_ratio", ctypes.c_float),
-        ("physics_steps_per_second", ctypes.c_float),
-        ("static_friction", ctypes.c_float),
-        ("dynamic_friction", ctypes.c_float),
-        ("restitution", ctypes.c_float),
-        ("organ_spring_stiffness", ctypes.c_float),
-        ("organ_spring_damping", ctypes.c_float),
-        ("leaf_mass_per_area", ctypes.c_float),
-        ("fruit_mass", ctypes.c_float),
-        ("flower_mass", ctypes.c_float),
-        ("solver_position_iterations", ctypes.c_uint),
-        ("min_segment_length", ctypes.c_float),
     ]
 
 
@@ -172,6 +155,8 @@ _PROTOTYPES = {
     "physicsEngineBindObjectToLink": ([_E, _U, _U, _U], None),
     "physicsEngineBindObjectToBody": ([_E, _U, _STR], None),
     "physicsEngineBindTubeNodesToLinks": ([_E, _U, _U, _UP, _U], None),
+    # Added in helios-core v1.3.102 together with members of the structs above, so a library without it cannot be used
+    "physicsEngineBindPolymeshVerticesToLinks": ([_E, _U, _U, _UP, _U], None),
     "physicsEngineInitialize": ([_E, ctypes.POINTER(CPhysicsEngineParameters)], None),
     "physicsEngineCreateInstance": ([_E], _U),
     "physicsEngineGetInstanceCount": ([_E], _U),
@@ -251,6 +236,8 @@ _PLANT_PROTOTYPES = {
     "plantArticulationGetLinkHalfLengths": ([_A, _FP, _U], None),
     "plantArticulationGetLinkMasses": ([_A, _FP, _U], None),
     "plantArticulationGetLinkObjectIDs": ([_A, _UP, _U], None),
+    "plantArticulationGetLinkLeafSegments": ([_A, _UP, _U], None),
+    "plantArticulationGetLinkLeafSegmentCounts": ([_A, _UP, _U], None),
     "plantArticulationGetJointCount": ([_A], _U),
     "plantArticulationGetJoints": ([_A, _IP, _IP, _FP, _FP, _U], None),
     "plantArticulationFindLinksInBox": ([_A, _I, _FP, _FP, _UP], _UP),

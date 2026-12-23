@@ -593,11 +593,6 @@ class TestPlantArchitectureUSDValidation:
         with pytest.raises(ValueError, match="empty"):
             plantarch.writePlantStructureUSD(0, "")
 
-    def test_write_plant_structure_usd_rejects_removed_damping_ratio(self):
-        plantarch = self._stub_plantarch()
-        with pytest.raises(ValueError, match="damping_time_constant"):
-            plantarch.writePlantStructureUSD(0, "out.usda", damping_ratio=0.1)
-
     def test_write_plant_structure_usd_rejects_a_positional_damping_value(self):
         """The slot after wood_density used to be damping_ratio; a positional value there must not become a time constant."""
         plantarch = self._stub_plantarch()
@@ -609,6 +604,15 @@ class TestPlantArchitectureUSDValidation:
         ({"armature_stability_ratio": 0.0}, "armature_stability_ratio"),
         ({"physics_steps_per_second": 0.0}, "physics_steps_per_second"),
         ({"physics_steps_per_second": -60.0}, "physics_steps_per_second"),
+        ({"damping_ratio": -0.1}, "damping_ratio"),
+        ({"leaf_segments": 0}, "leaf_segments"),
+        ({"leaf_segments": 2.5, "leaf_bending_stiffness": 1e-4}, "leaf_segments"),
+        ({"leaf_segments": 3}, "leaf_bending_stiffness"),
+        ({"leaf_bending_stiffness": float("nan")}, "leaf_bending_stiffness"),
+        ({"segmented_leaf_objIDs": "12"}, "segmented_leaf_objIDs"),
+        ({"segmented_leaf_objIDs": [3, -1]}, "segmented_leaf_objIDs"),
+        ({"petiole_elastic_modulus": -1.0}, "petiole_elastic_modulus"),
+        ({"gravity_preload": 1}, "gravity_preload"),
     ])
     def test_write_plant_structure_usd_rejects_out_of_range_joint_parameters(self, kwargs, match):
         plantarch = self._stub_plantarch()

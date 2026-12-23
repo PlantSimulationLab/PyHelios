@@ -7,6 +7,7 @@
 
 #if defined(ROBOTICS_PLUGIN_AVAILABLE) && defined(PLANTARCHITECTURE_PLUGIN_AVAILABLE)
 #include "../include/pyhelios_wrapper_robotics.h"
+#include "../include/pyhelios_wrapper_usd_parameters.h"
 #include "FruitHarvestTask.h"
 
 #include <cmath>
@@ -231,23 +232,7 @@ extern "C" {
 
     PYHELIOS_API void fruitHarvestTaskPlantArticulationParameters(const PyHeliosFruitHarvestTaskParameters *parameters, PyHeliosUSDExportParameters *plant_physics) {
         guardedVoid("fruitHarvestTaskPlantArticulationParameters", [&]() {
-            requirePointer(plant_physics, "plant_physics");
-            const USDExportParameters p = FruitHarvestTask::plantArticulationParameters(fromC(parameters));
-            plant_physics->elastic_modulus = p.elastic_modulus;
-            plant_physics->wood_density = p.wood_density;
-            plant_physics->damping_time_constant = p.damping_time_constant;
-            plant_physics->armature_stability_ratio = p.armature_stability_ratio;
-            plant_physics->physics_steps_per_second = p.physics_steps_per_second;
-            plant_physics->static_friction = p.static_friction;
-            plant_physics->dynamic_friction = p.dynamic_friction;
-            plant_physics->restitution = p.restitution;
-            plant_physics->organ_spring_stiffness = p.organ_spring_stiffness;
-            plant_physics->organ_spring_damping = p.organ_spring_damping;
-            plant_physics->leaf_mass_per_area = p.leaf_mass_per_area;
-            plant_physics->fruit_mass = p.fruit_mass;
-            plant_physics->flower_mass = p.flower_mass;
-            plant_physics->solver_position_iterations = p.solver_position_iterations;
-            plant_physics->min_segment_length = p.min_segment_length;
+            pyhelios_usd::toC(FruitHarvestTask::plantArticulationParameters(fromC(parameters)), plant_physics);
         });
     }
 

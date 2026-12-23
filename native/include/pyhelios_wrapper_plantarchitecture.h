@@ -7,7 +7,9 @@
 // Flat layouts shared with pyhelios/wrappers/UPlantArchitectureWrapper.py, which reads them back with
 // getPlantArchitectureMarshalLayout() and refuses to marshal through a library built with other sizes.
 #define PYHELIOS_JOINT_ID_SIZE 6
-#define PYHELIOS_ARTICULATION_LINK_INTS (3 + PYHELIOS_JOINT_ID_SIZE)
+#define PYHELIOS_ARTICULATION_LINK_INTS (5 + PYHELIOS_JOINT_ID_SIZE)
+#define PYHELIOS_ARTICULATION_JOINT_INTS 3
+#define PYHELIOS_ARTICULATION_JOINT_FLOATS 15
 #define PYHELIOS_LEAF_SHAPE_FLOATS 13
 // getFloralBudState(): per flower or fruit [organ_axis(3), organ_normal(3), FloralPlacement, collision_turn_axis(3), collision_turn_angle]
 #define PYHELIOS_FLORAL_ORGAN_STATE_FLOATS 11
@@ -15,6 +17,36 @@
 #include "pyhelios_wrapper_common.h"
 
 #ifdef PLANTARCHITECTURE_PLUGIN_AVAILABLE
+
+// Mirror of USDExportParameters (PlantArchitecture.h), shared by the plantarchitecture, physicsengine and robotics wrappers.
+// Field order must match CUSDExportParameters in pyhelios/wrappers/UPlantArchitectureWrapper.py. Booleans travel as int.
+// segmented_leaf_objIDs (segmented_leaf_count values) is used only when has_segmented_leaf_objIDs is not zero; otherwise
+// every leaf is divided. An empty list with has_segmented_leaf_objIDs set divides none.
+typedef struct {
+    float elastic_modulus;
+    float wood_density;
+    float damping_time_constant;
+    float armature_stability_ratio;
+    float physics_steps_per_second;
+    float static_friction;
+    float dynamic_friction;
+    float restitution;
+    float organ_spring_stiffness;
+    float organ_spring_damping;
+    float leaf_mass_per_area;
+    float fruit_mass;
+    float flower_mass;
+    unsigned int solver_position_iterations;
+    float min_segment_length;
+    unsigned int leaf_segments;
+    float leaf_bending_stiffness;
+    int has_segmented_leaf_objIDs;
+    const unsigned int *segmented_leaf_objIDs;
+    unsigned int segmented_leaf_count;
+    float petiole_elastic_modulus;
+    int gravity_preload;
+    float damping_ratio;
+} PyHeliosUSDExportParameters;
 
 #ifdef __cplusplus
 extern "C" {
@@ -61,6 +93,8 @@ PYHELIOS_API int listShootTypeLabels(PlantArchitecture* plantarch, const char* p
 PYHELIOS_API unsigned int* getAllPlantObjectIDs(PlantArchitecture* plantarch, unsigned int plantID, int* count);
 PYHELIOS_API unsigned int* getAllPlantUUIDs(PlantArchitecture* plantarch, unsigned int plantID, bool include_hidden, int* count);
 // Leaf queries. Both return thread-local static storage; do NOT free.
+/** @brief PlantArchitecture::getPlantLeafObjectIDsNearFruit(); valid until the next call on this thread */
+PYHELIOS_API unsigned int* getPlantLeafObjectIDsNearFruit(PlantArchitecture* plantarch, unsigned int plantID, float distance, unsigned int* count);
 PYHELIOS_API unsigned int* getPlantLeafObjectIDs(PlantArchitecture* plantarch, unsigned int plantID, int* count);
 // *count is set to the number of BASE POSITIONS; the returned buffer holds 3*count floats (x,y,z each).
 PYHELIOS_API float* getPlantLeafBases(PlantArchitecture* plantarch, unsigned int plantID, int* count);
@@ -149,13 +183,9 @@ PYHELIOS_API unsigned int* getPlantCollisionRelevantObjectIDs(PlantArchitecture*
 PYHELIOS_API int writePlantMeshVertices(PlantArchitecture* plantarch, unsigned int plantID, const char* filename);
 PYHELIOS_API int writePlantStructureXML(PlantArchitecture* plantarch, unsigned int plantID, const char* filename);
 PYHELIOS_API int writeQSMCylinderFile(PlantArchitecture* plantarch, unsigned int plantID, const char* filename);
-PYHELIOS_API int writePlantStructureUSD(PlantArchitecture* plantarch, unsigned int plantID, const char* filename,
-                                         float elastic_modulus, float wood_density, float damping_time_constant,
-                                         float armature_stability_ratio, float physics_steps_per_second,
-                                         float static_friction, float dynamic_friction, float restitution,
-                                         float organ_spring_stiffness, float organ_spring_damping,
-                                         float leaf_mass_per_area, float fruit_mass, float flower_mass,
-                                         unsigned int solver_position_iterations, float min_segment_length);
+// The WithParameters functions replaced writePlantStructureUSD() and computePlantArticulation(), which took the settings as separate
+// values: a library that has only the old ones is reported as out of date instead of ignoring the newer settings.
+PYHELIOS_API int writePlantStructureUSDWithParameters(PlantArchitecture* plantarch, unsigned int plantID, const char* filename, const PyHeliosUSDExportParameters* parameters);
 PYHELIOS_API int registerGrowthFrame(PlantArchitecture* plantarch, unsigned int plantID, float min_segment_length);
 PYHELIOS_API int writePlantGrowthUSD(PlantArchitecture* plantarch, unsigned int plantID, const char* filename, float seconds_per_frame);
 PYHELIOS_API int clearGrowthFrames(PlantArchitecture* plantarch, unsigned int plantID);
@@ -625,14 +655,18 @@ PYHELIOS_API int resetPlantPose(PlantArchitecture* plantarch, unsigned int plant
 /** @brief PlantArchitecture::bakePlantPose() */
 PYHELIOS_API int bakePlantPose(PlantArchitecture* plantarch, unsigned int plantID);
 
-/** @brief PlantArchitecture::getPlantArticulation(); caches the result on this thread. params = 14 USDExportParameters floats (see the .cpp) */
-PYHELIOS_API int computePlantArticulation(PlantArchitecture* plantarch, unsigned int plantID, const float* params, unsigned int solver_position_iterations,
-                                          unsigned int* link_count, unsigned int* joint_count);
-/** @brief Copy cached links: link_ints[PYHELIOS_ARTICULATION_LINK_INTS*n] = [type, parent, source_objID, joint(6)], link_floats[14*n] */
+/** @brief PlantArchitecture::getPlantArticulation(); caches the result on this thread */
+PYHELIOS_API int computePlantArticulationWithParameters(PlantArchitecture* plantarch, unsigned int plantID, const PyHeliosUSDExportParameters* parameters,
+                                                        unsigned int* link_count, unsigned int* joint_count);
+/** @brief Copy cached links: link_ints[PYHELIOS_ARTICULATION_LINK_INTS*n] = [type, parent, source_objID, joint(6), leaf_segment, leaf_segment_count], link_floats[14*n] */
 PYHELIOS_API int copyPlantArticulationLinks(int* link_ints, float* link_floats, unsigned int link_count);
+/** @brief Triangle corners of a segment of a divided leaf (3 floats each, three corners per triangle); valid until the next call on this thread */
+PYHELIOS_API const float* getPlantArticulationLinkTriangles(unsigned int link_index, unsigned int* corner_count);
+/** @brief Indices of the leaf's mesh vertices that move with a segment; valid until the cache is computed again or cleared */
+PYHELIOS_API const unsigned int* getPlantArticulationLinkVertices(unsigned int link_index, unsigned int* vertex_count);
 /** @brief Name of a cached link; returns its full length */
 PYHELIOS_API int getPlantArticulationLinkName(unsigned int link_index, char* buffer, int buffer_size);
-/** @brief Copy cached joints: joint_ints[2*n], joint_floats[9*n] */
+/** @brief Copy cached joints: joint_ints[PYHELIOS_ARTICULATION_JOINT_INTS*n], joint_floats[PYHELIOS_ARTICULATION_JOINT_FLOATS*n] */
 PYHELIOS_API int copyPlantArticulationJoints(int* joint_ints, float* joint_floats, unsigned int joint_count);
 /** @brief Release the cached articulation of this thread */
 PYHELIOS_API void clearPlantArticulationCache();

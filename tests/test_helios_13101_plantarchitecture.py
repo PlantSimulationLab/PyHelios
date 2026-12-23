@@ -96,7 +96,7 @@ class TestPurePython13101:
     def test_wrapper_marshals_six_uint_joint_ids(self):
         from pyhelios.wrappers import UPlantArchitectureWrapper as w
         assert w.JOINT_ID_SIZE == 6
-        assert w.ARTICULATION_LINK_INTS == 9
+        assert w.ARTICULATION_LINK_INTS == 11
         with pytest.raises(ValueError, match="6 values"):
             w._joint_array([4, 1, 2, 3, 4])
 
