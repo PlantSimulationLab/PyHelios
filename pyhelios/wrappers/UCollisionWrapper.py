@@ -7,8 +7,9 @@ plug-in always links collisiondetection, so they are present whenever PlantArchi
 """
 
 import ctypes
-from typing import Tuple
+from typing import List, Sequence, Tuple
 
+from .UContextWrapper import UContext
 from ..plugins import helios_lib
 from ..exceptions import check_helios_error
 
@@ -38,6 +39,19 @@ try:
     _COLLISION_GEOMETRY_AVAILABLE = True
 except AttributeError:
     _COLLISION_GEOMETRY_AVAILABLE = False
+
+_U = ctypes.POINTER(ctypes.c_uint)
+
+_SLICING_AVAILABLE = False
+try:
+    helios_lib.collisionSliceAtPlanes.argtypes = [
+        ctypes.POINTER(UContext), _U, ctypes.c_uint, ctypes.POINTER(ctypes.c_int), _P, ctypes.c_uint, ctypes.c_float,
+        ctypes.POINTER(_U), _U, ctypes.POINTER(_U), _U, ctypes.POINTER(_U), _U]
+    helios_lib.collisionSliceAtPlanes.restype = None
+    helios_lib.collisionSliceAtPlanes.errcheck = _check_error
+    _SLICING_AVAILABLE = True
+except AttributeError:
+    _SLICING_AVAILABLE = False
 
 
 def _require(name: str) -> None:
@@ -75,3 +89,22 @@ def closestPointsSegmentTriangle(p, q, a, b, c) -> Tuple[float, tuple, tuple]:
     s_pt, t_pt = _Vec3(), _Vec3()
     d2 = helios_lib.collisionClosestPointsSegmentTriangle(_v(p), _v(q), _v(a), _v(b), _v(c), s_pt, t_pt)
     return float(d2), tuple(s_pt), tuple(t_pt)
+
+
+def sliceAtPlanes(context, uuids: Sequence[int], planes: Sequence[Tuple[int, float]],
+                  tolerance: float) -> Tuple[List[int], List[int], List[int]]:
+    """Return (created, removed, uncut) UUIDs. Each plane is (axis, position), axis 0 for x and 1 for y."""
+    if not _SLICING_AVAILABLE:
+        raise NotImplementedError(
+            "collision.sliceAtBounds is not available in the loaded native library. It requires a library "
+            "built from this version of PyHelios with the plantarchitecture plug-in; rebuild with: "
+            "build_scripts/build_helios --clean"
+        )
+    ids = (ctypes.c_uint * len(uuids))(*uuids)
+    axes = (ctypes.c_int * len(planes))(*(axis for axis, _ in planes))
+    positions = (ctypes.c_float * len(planes))(*(position for _, position in planes))
+    pointers = [_U() for _ in range(3)]
+    counts = [ctypes.c_uint(0) for _ in range(3)]
+    outputs = [out for pair in zip(pointers, counts) for out in (ctypes.byref(pair[0]), ctypes.byref(pair[1]))]
+    helios_lib.collisionSliceAtPlanes(context, ids, len(uuids), axes, positions, len(planes), tolerance, *outputs)
+    return tuple(list(p[:n.value]) if n.value else [] for p, n in zip(pointers, counts))

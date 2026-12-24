@@ -74,11 +74,13 @@ PyHelios makes images in three ways. Pick by what the image is for, and ask the 
   available does not mean a backend exists; constructing a `RadiationModel` raises without one.
 - **Periodic scenes need `RadiationModel.enforcePeriodicBoundary()`** (rows, a plot cut from a larger
   field). Without it, edge plants get extra side light and see a dark void below the horizon.
-- **The periodic period is the bounding box of *all* geometry, not the ground.**
-  `enforcePeriodicBoundary()` places the wrap faces on `Context.getDomainBoundingBox()`. A leaf that
-  overhangs the ground widens the period, which leaves ground-free gaps between copies and makes the
-  plant spacing wrong. After building the scene, crop to the ground's extent with
-  `Context.cropDomain()` / `cropDomainX()` / `cropDomainY()`, or make the ground cover every primitive.
+- **The periodic period is the bounding box of *all* traced geometry, not the ground.**
+  `enforcePeriodicBoundary()` places the wrap faces on the bounding box of the primitives given to
+  `updateGeometry()` that are not invisible. A leaf that overhangs the ground widens the period, which
+  leaves ground-free gaps between copies and makes the plant spacing wrong. After building the scene,
+  cut at the ground's edges with `collision.sliceAtBounds()` and set `invisibility_flag` to 1 on what
+  lies outside, crop to the ground's extent with `Context.cropDomain()` / `cropDomainX()` /
+  `cropDomainY()` (which delete whole primitives), or make the ground cover every primitive.
 - **Set optical properties on named materials in large scenes.** `reflectivity_spectrum`,
   `transmissivity_spectrum`, `reflectivity_<band>`, `transmissivity_<band>`, `emissivity_<band>` and the
   surface-layer data can be set once with `Context.setMaterialData()` on a material assigned to the

@@ -597,6 +597,19 @@ PYHELIOS_API void collisionClosestPointOnTriangle(const float* p, const float* a
 /** @brief Closest points between segment p-q and triangle a-b-c; returns the squared distance between them */
 PYHELIOS_API float collisionClosestPointsSegmentTriangle(const float* p, const float* q, const float* a, const float* b, const float* c, float* on_segment, float* on_triangle);
 
+/**
+ * @brief Cut primitives along axis-aligned planes (CollisionDetection::slicePrimitives)
+ * @param uuids Primitives to cut where they cross a plane by more than the tolerance
+ * @param axes One per plane: 0 for a plane of constant x, 1 for a plane of constant y
+ * @param positions One per plane: its x or y
+ * @param tolerance A primitive reaching past a plane by no more than this is left whole
+ * @param created Output: the triangles made (valid until the next call on this thread)
+ * @param removed Output: the primitives they replace, which no longer exist
+ * @param uncut Output: primitives that cross a plane but cannot be cut, left as they were
+ */
+PYHELIOS_API void collisionSliceAtPlanes(helios::Context* context, const unsigned int* uuids, unsigned int count, const int* axes, const float* positions, unsigned int plane_count, float tolerance,
+                                         unsigned int** created, unsigned int* created_count, unsigned int** removed, unsigned int* removed_count, unsigned int** uncut, unsigned int* uncut_count);
+
 //=============================================================================
 // helios-core 1.3.98: plant joint poses and articulation
 // joint = 6 uints [type, shootID, node_index, petiole_index, bud_index, flower_index] (flower_index since 1.3.101)

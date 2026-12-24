@@ -1,7 +1,8 @@
 """
-Exact closest-point queries between segments, points and triangles (``helios::collision``).
+Exact closest-point queries between segments, points and triangles (``helios::collision``), and
+cutting primitives along the edges of a rectangle (:func:`sliceAtBounds`).
 
-These are the geometric primitives the collision detection plug-in's capsule queries are built
+The closest-point queries are the geometric primitives the collision detection plug-in's capsule queries are built
 on, exposed so that segment-triangle distances can be measured without building a BVH. They
 work on plain coordinates and need no Context.
 
@@ -18,7 +19,8 @@ Example:
     1.0
 """
 
-from typing import Tuple
+import math
+from typing import List, Optional, Sequence, Tuple
 
 from .wrappers import UCollisionWrapper as _collision_wrapper
 from .wrappers.DataTypes import vec3
@@ -27,6 +29,7 @@ __all__ = [
     "closestPointsOnSegments",
     "closestPointOnTriangle",
     "closestPointsSegmentTriangle",
+    "sliceAtBounds",
 ]
 
 
@@ -123,3 +126,52 @@ def closestPointsSegmentTriangle(p: vec3, q: vec3, a: vec3, b: vec3, c: vec3) ->
         _check_vec3(name, v)
     d2, s_pt, t_pt = _collision_wrapper.closestPointsSegmentTriangle(_xyz(p), _xyz(q), _xyz(a), _xyz(b), _xyz(c))
     return d2, vec3(*s_pt), vec3(*t_pt)
+
+
+def sliceAtBounds(context, uuids: Sequence[int], xbounds: Optional[Tuple[float, float]] = None,
+                  ybounds: Optional[Tuple[float, float]] = None,
+                  tolerance: float = 1e-4) -> Tuple[List[int], List[int], List[int]]:
+    """Cut primitives where they cross the edges of a rectangle in x and y.
+
+    Each primitive that reaches across an edge is replaced by triangles that meet at it. Nothing is
+    thrown away: the pieces outside the rectangle stay in the Context, as do primitives wholly
+    outside it. The pieces keep the primitive's data and material, and belong to the same object
+    (those of a tile belong to no object, because a tile's members can only be patches).
+
+    Use it to prepare a scene for ``RadiationModel.enforcePeriodicBoundary()``: cut at the edges of
+    the ground, then set the primitive data ``invisibility_flag`` to 1 on what lies outside.
+
+    Args:
+        context: The Context that holds the primitives
+        uuids: Primitives to cut
+        xbounds: (min, max) of the rectangle in x, or None to make no cut across x
+        ybounds: (min, max) of the rectangle in y, or None to make no cut across y
+        tolerance: A primitive that reaches past an edge by no more than this distance (m) is left
+            whole. The pieces are separated by about 1e-5 m, so keep it above that.
+
+    Returns:
+        ``(new_uuids, removed_uuids, uncut_uuids)``: the triangles made, the primitives they replace
+        (which no longer exist), and those that cross an edge but cannot be cut and are unchanged:
+        voxels, primitives with a normal map but no texture, and primitives with texture
+        coordinates outside [0, 1].
+
+    Raises:
+        ValueError: If neither bound is given, or one is not finite with min < max
+        NotImplementedError: If the native library was built without this function
+    """
+    planes = []
+    for axis, name, bounds in ((0, "xbounds", xbounds), (1, "ybounds", ybounds)):
+        if bounds is None:
+            continue
+        low, high = (float(b) for b in bounds)
+        if not (math.isfinite(low) and math.isfinite(high) and low < high):
+            raise ValueError(f"{name} must be (min, max) with min < max, got {bounds}")
+        planes += [(axis, low), (axis, high)]
+    if not planes:
+        raise ValueError("Give xbounds, ybounds or both")
+    if not (math.isfinite(tolerance) and tolerance >= 0):
+        raise ValueError(f"tolerance must be zero or more, got {tolerance}")
+    uuids = [int(u) for u in uuids]
+    if not uuids:
+        return [], [], []
+    return _collision_wrapper.sliceAtPlanes(context.getNativePtr(), uuids, planes, float(tolerance))

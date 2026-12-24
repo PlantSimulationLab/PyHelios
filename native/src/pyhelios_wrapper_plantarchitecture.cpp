@@ -18,7 +18,10 @@
 #ifdef PLANTARCHITECTURE_PLUGIN_AVAILABLE
 #include "../include/pyhelios_wrapper_plantarchitecture.h"
 #include "PlantArchitecture.h"
+#include "CollisionDetection.h"
 #include "CollisionGeometry.h"
+#include <iostream>
+#include <set>
 #include "../../helios-core/core/lib/json/json.hpp"
 
 // Helper functions for JSON serialization (outside extern "C" - internal C++ helpers)
@@ -5529,6 +5532,109 @@ extern "C" {
         }
     }
 
+    // ---- Cutting primitives along planes (CollisionDetection::slicePrimitives) ---- //
+
+    // Whether the slicer can cut a primitive: it makes triangles, which carry a normal map only with a texture, and it refuses texture coordinates outside [0,1] (a repeated texture)
+    static bool isSliceable(const helios::Context* context, uint UUID) {
+        const helios::PrimitiveType type = context->getPrimitiveType(UUID);
+        if (type != helios::PRIMITIVE_TYPE_PATCH && type != helios::PRIMITIVE_TYPE_TRIANGLE) {
+            return false;
+        }
+        if (context->getPrimitiveTextureFile(UUID).empty()) {
+            return context->getPrimitiveNormalMapKind(UUID) == helios::NORMAL_MAP_NONE;
+        }
+        for (const helios::vec2& uv : context->getPrimitiveTextureUV(UUID)) {
+            if (uv.x < 0.f || uv.x > 1.f || uv.y < 0.f || uv.y > 1.f) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    PYHELIOS_API void collisionSliceAtPlanes(helios::Context* context, const unsigned int* uuids, unsigned int count, const int* axes, const float* positions, unsigned int plane_count, float tolerance,
+                                             unsigned int** created, unsigned int* created_count, unsigned int** removed, unsigned int* removed_count, unsigned int** uncut, unsigned int* uncut_count) {
+        static thread_local std::vector<unsigned int> created_out, removed_out, uncut_out;
+        clearError();
+        try {
+            if (!context || (count > 0 && !uuids) || !axes || !positions || !created || !created_count || !removed || !removed_count || !uncut || !uncut_count) {
+                setError(PYHELIOS_ERROR_INVALID_PARAMETER, "ERROR (collision::sliceAtBounds): Null pointer argument");
+                return;
+            }
+            created_out.clear();
+            removed_out.clear();
+            uncut_out.clear();
+
+            const std::set<uint> given(uuids, uuids + count);
+            for (uint UUID : given) {
+                if (!context->doesPrimitiveExist(UUID)) {
+                    setError(PYHELIOS_ERROR_UUID_NOT_FOUND, "ERROR (collision::sliceAtBounds): Primitive with UUID of " + std::to_string(UUID) + " does not exist in the Context.");
+                    return;
+                }
+            }
+
+            CollisionDetection slicer(context);
+            slicer.disableMessages();
+            helios::WarningAggregator warnings;
+            std::vector<uint> pending(given.begin(), given.end());
+            std::set<uint> refused;
+            for (unsigned int k = 0; k < plane_count; k++) {
+                const bool is_x = axes[k] == 0;
+                const float position = positions[k];
+
+                std::vector<uint> kept;
+                std::vector<uint> crossing;
+                for (uint UUID : pending) {
+                    float low = std::numeric_limits<float>::max();
+                    float high = std::numeric_limits<float>::lowest();
+                    for (const helios::vec3& vertex : context->getPrimitiveVertices(UUID)) {
+                        const float value = is_x ? vertex.x : vertex.y;
+                        low = std::min(low, value);
+                        high = std::max(high, value);
+                    }
+                    if (low >= position - tolerance || high <= position + tolerance) {
+                        kept.push_back(UUID);
+                    } else if (!isSliceable(context, UUID)) {
+                        kept.push_back(UUID);
+                        refused.insert(UUID);
+                    } else {
+                        crossing.push_back(UUID);
+                    }
+                }
+
+                // Three points of the plane. The slicer uses the plane they span, not the triangle.
+                const std::vector<helios::vec3> plane = is_x ? std::vector<helios::vec3>{helios::make_vec3(position, 0, 0), helios::make_vec3(position, 1, 0), helios::make_vec3(position, 1, 1)}
+                                                             : std::vector<helios::vec3>{helios::make_vec3(0, position, 0), helios::make_vec3(1, position, 0), helios::make_vec3(1, position, 1)};
+                const std::vector<uint> pieces = slicer.slicePrimitives(crossing, plane, warnings);
+                pending = std::move(kept);
+                pending.insert(pending.end(), pieces.begin(), pieces.end());
+            }
+            warnings.report(std::cerr, true);
+
+            for (uint UUID : pending) {
+                if (given.find(UUID) == given.end()) {
+                    created_out.push_back(UUID);
+                }
+            }
+            std::sort(created_out.begin(), created_out.end());
+            for (uint UUID : given) {
+                if (!context->doesPrimitiveExist(UUID)) {
+                    removed_out.push_back(UUID);
+                }
+            }
+            uncut_out.assign(refused.begin(), refused.end());
+
+            *created = created_out.data();
+            *created_count = static_cast<unsigned int>(created_out.size());
+            *removed = removed_out.data();
+            *removed_count = static_cast<unsigned int>(removed_out.size());
+            *uncut = uncut_out.data();
+            *uncut_count = static_cast<unsigned int>(uncut_out.size());
+        } catch (const std::exception& e) {
+            setError(PYHELIOS_ERROR_RUNTIME, std::string("ERROR (collision::sliceAtBounds): ") + e.what());
+        } catch (...) {
+            setError(PYHELIOS_ERROR_UNKNOWN, "ERROR (collision::sliceAtBounds): Unknown error.");
+        }
+    }
 
     // Nitrogen model controls
 

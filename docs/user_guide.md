@@ -761,6 +761,8 @@ The `pyhelios.collision` module (helios-core 1.3.96) gives the exact closest-poi
 | `collision.closestPointOnTriangle(p, a, b, c)` | the point of triangle a-b-c nearest p |
 | `collision.closestPointsSegmentTriangle(p, q, a, b, c)` | `(squared_distance, point_on_segment, point_on_triangle)`; zero, at the crossing, if the segment pierces the triangle |
 
+The module also has `collision.sliceAtBounds(context, uuids, xbounds, ybounds)`, which cuts primitives along the edges of a rectangle and returns `(new_uuids, removed_uuids, uncut_uuids)`. The pieces outside are kept. Cutting at the ground's edges and setting `invisibility_flag` to 1 on what lies outside prepares a scene for a periodic boundary without deleting geometry.
+
 ```python
 import math
 from pyhelios import collision
