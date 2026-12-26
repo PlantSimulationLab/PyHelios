@@ -10,6 +10,7 @@
 #include "pyhelios_wrapper_plantarchitecture.h"
 
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace pyhelios_usd {
@@ -38,6 +39,13 @@ namespace pyhelios_usd {
         params.leaf_bending_stiffness = p->leaf_bending_stiffness;
         params.petiole_elastic_modulus = p->petiole_elastic_modulus;
         params.damping_ratio = p->damping_ratio;
+        if (p->physx_solver_type != 0 && p->physx_solver_type != 1) {
+            throw std::invalid_argument("physx_solver_type must be 0 (TGS) or 1 (PGS), but " + std::to_string(p->physx_solver_type) + " was given");
+        }
+        params.physx_solver_type = p->physx_solver_type == 1 ? "PGS" : "TGS";
+        params.contact_stiffness = p->contact_stiffness;
+        params.contact_damping = p->contact_damping;
+        params.max_joint_velocity = p->max_joint_velocity;
         params.gravity_preload = p->gravity_preload != 0;
         if (p->has_segmented_leaf_objIDs != 0) {
             if (p->segmented_leaf_count > 0 && !p->segmented_leaf_objIDs) {
@@ -72,6 +80,10 @@ namespace pyhelios_usd {
         p->leaf_bending_stiffness = params.leaf_bending_stiffness;
         p->petiole_elastic_modulus = params.petiole_elastic_modulus;
         p->damping_ratio = params.damping_ratio;
+        p->physx_solver_type = params.physx_solver_type == "PGS" ? 1 : 0;
+        p->contact_stiffness = params.contact_stiffness;
+        p->contact_damping = params.contact_damping;
+        p->max_joint_velocity = params.max_joint_velocity;
         p->gravity_preload = params.gravity_preload ? 1 : 0;
         static thread_local std::vector<uint> segmented_leaves;
         segmented_leaves = params.segmented_leaf_objIDs.value_or(std::vector<uint>());

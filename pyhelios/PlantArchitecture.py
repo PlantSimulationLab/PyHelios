@@ -342,6 +342,10 @@ def _physics_number(name: str, value, positive: bool = False) -> float:
     return float(value)
 
 
+#: Solvers of PhysX, in the order of the native physx_solver_type
+PHYSX_SOLVER_TYPES = ("TGS", "PGS")
+
+
 @dataclass
 class USDExportParameters:
     """Physical properties of a plant's wood and organs, for a physics simulation. The defaults match the plug-in's.
@@ -355,8 +359,8 @@ class USDExportParameters:
     wood_density: float = 800.0
     #: Damping time constant (s): damping = stiffness * time constant
     damping_time_constant: float = 0.02
-    #: Ratio of joint armature to what stability needs at physics_steps_per_second
-    armature_stability_ratio: float = 8.0
+    #: Cap on each joint's own natural frequency, as a multiple of physics_steps_per_second. Lower is more stable; PhysX does not hold plants up at 8.
+    armature_stability_ratio: float = 1.0
     #: Physics steps per second the armature is sized for
     physics_steps_per_second: float = 60.0
     #: Static friction coefficient
@@ -393,6 +397,15 @@ class USDExportParameters:
     gravity_preload: bool = False
     #: Least damping of each joint, as a fraction of the critical damping of everything beyond it. 0 leaves the damping above.
     damping_ratio: float = 0.0
+    #: PhysX solver written to the USD file, "TGS" or "PGS". A stage that references the plant uses its own physics scene, whose
+    #: physxScene:solverType then has to be set to match.
+    physx_solver_type: str = "TGS"
+    #: Contact stiffness (N/m) of every link except fruit, in the USD file. 0 makes every contact rigid.
+    contact_stiffness: float = 0.0
+    #: Contact damping (N s/m) of every link except fruit, in the USD file; used when contact_stiffness is positive
+    contact_damping: float = 0.0
+    #: Cap on the speed of every joint (degrees/s), in the USD file. 0 sets no cap.
+    max_joint_velocity: float = 0.0
 
     def _to_c(self) -> "plantarch_wrapper.CUSDExportParameters":
         c = plantarch_wrapper.CUSDExportParameters()
@@ -403,6 +416,10 @@ class USDExportParameters:
                 if isinstance(value, bool) or not isinstance(value, numbers.Integral) or not minimum <= value <= 0xFFFFFFFF:
                     raise ValueError(f"{f.name} must be an int of at least {minimum}, got {value!r}")
                 setattr(c, f.name, int(value))
+            elif f.name == "physx_solver_type":
+                if value not in PHYSX_SOLVER_TYPES:
+                    raise ValueError(f"physx_solver_type must be one of {PHYSX_SOLVER_TYPES}, got {value!r}")
+                c.physx_solver_type = PHYSX_SOLVER_TYPES.index(value)
             elif f.name == "gravity_preload":
                 if not isinstance(value, (bool, np.bool_)):
                     raise ValueError(f"gravity_preload must be a bool, got {type(value).__name__}")
@@ -436,6 +453,8 @@ class USDExportParameters:
                 values[f.name] = list(raw[:c.segmented_leaf_count]) if c.has_segmented_leaf_objIDs else None
             elif f.name == "gravity_preload":
                 values[f.name] = bool(raw)
+            elif f.name == "physx_solver_type":
+                values[f.name] = PHYSX_SOLVER_TYPES[raw]
             else:
                 values[f.name] = raw
         return cls(**values)
@@ -4088,14 +4107,18 @@ class PlantArchitecture:
                                flower_mass: float = 0.002,
                                solver_position_iterations: int = 32,
                                min_segment_length: float = 0.001,
-                               armature_stability_ratio: float = 8.0,
+                               armature_stability_ratio: float = 1.0,
                                physics_steps_per_second: float = 60.0,
                                damping_ratio: float = 0.0,
                                leaf_segments: int = 1,
                                leaf_bending_stiffness: float = 0.0,
                                segmented_leaf_objIDs: Optional[Sequence[int]] = None,
                                petiole_elastic_modulus: float = 0.0,
-                               gravity_preload: bool = False) -> None:
+                               gravity_preload: bool = False,
+                               physx_solver_type: str = "TGS",
+                               contact_stiffness: float = 0.0,
+                               contact_damping: float = 0.0,
+                               max_joint_velocity: float = 0.0) -> None:
         """
         Export plant structure as a USD articulated rigid body for NVIDIA IsaacSim physics.
 
@@ -4143,6 +4166,11 @@ class PlantArchitecture:
                 :meth:`getPlantLeafObjectIDsNearFruit`. None divides every leaf; an empty list divides none.
             petiole_elastic_modulus: Young's modulus (Pa) of petioles and leaflet stalks; 0 uses elastic_modulus
             gravity_preload: Preload every joint to carry the weight beyond it, so that the plant keeps its shape under gravity
+            physx_solver_type: PhysX solver of the file's physics scene, "TGS" or "PGS" (helios-core 1.3.102+). A stage that references
+                the plant uses its own scene, whose ``physxScene:solverType`` then has to be set to match.
+            contact_stiffness: Contact stiffness (N/m) of every link except fruit; 0 makes every contact rigid
+            contact_damping: Contact damping (N*s/m) of every link except fruit; used when contact_stiffness is positive
+            max_joint_velocity: Cap on the speed of every joint (degrees/s); 0 sets no cap
 
         Raises:
             ValueError: If plant_id is negative, filename is empty, a parameter is out of range, or
@@ -4152,6 +4180,10 @@ class PlantArchitecture:
         Note:
             Joint damping is proportional to stiffness (``damping_time_constant``), and ``damping_ratio``
             only raises it where that is less. Before helios-core 1.3.90 ``damping_ratio`` set the damping by itself.
+
+            A plant that a robot pushes can be thrown apart by PhysX in a single step. ``physx_solver_type="PGS"``,
+            ``solver_position_iterations=8``, ``contact_stiffness=200``, ``contact_damping=2``, ``max_joint_velocity=3000`` and
+            ``physics_steps_per_second=120`` made this about 10 times rarer in tests, but did not rule it out.
 
         Example:
             >>> plantarch.writePlantStructureUSD(plant_id, "plant.usda")
@@ -4181,7 +4213,11 @@ class PlantArchitecture:
             segmented_leaf_objIDs=segmented_leaf_objIDs,
             petiole_elastic_modulus=petiole_elastic_modulus,
             gravity_preload=gravity_preload,
-            damping_ratio=damping_ratio)._to_c()
+            damping_ratio=damping_ratio,
+            physx_solver_type=physx_solver_type,
+            contact_stiffness=contact_stiffness,
+            contact_damping=contact_damping,
+            max_joint_velocity=max_joint_velocity)._to_c()
 
         absolute_path = _resolve_user_path(filename)
 
@@ -8939,7 +8975,7 @@ class PlantArchitecture:
                              flower_mass: float = 0.002,
                              solver_position_iterations: int = 32,
                              min_segment_length: float = 0.001,
-                             armature_stability_ratio: float = 8.0,
+                             armature_stability_ratio: float = 1.0,
                              physics_steps_per_second: float = 60.0,
                              damping_ratio: float = 0.0,
                              leaf_segments: int = 1,

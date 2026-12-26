@@ -5043,6 +5043,10 @@ class CUSDExportParameters(ctypes.Structure):
         ("petiole_elastic_modulus", ctypes.c_float),
         ("gravity_preload", ctypes.c_int),
         ("damping_ratio", ctypes.c_float),
+        ("physx_solver_type", ctypes.c_int),
+        ("contact_stiffness", ctypes.c_float),
+        ("contact_damping", ctypes.c_float),
+        ("max_joint_velocity", ctypes.c_float),
     ]
 
 

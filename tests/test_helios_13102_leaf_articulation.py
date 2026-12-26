@@ -78,10 +78,11 @@ class TestLeafSettings:
 
     @pytest.mark.parametrize("parameters", [USDExportParameters(), USDExportParameters(segmented_leaf_objIDs=[], fruit_mass=0.125),
                                             USDExportParameters(leaf_segments=4, leaf_bending_stiffness=0.25, segmented_leaf_objIDs=[3, 5], petiole_elastic_modulus=2.0 ** 26, gravity_preload=True,
-                                                                damping_ratio=0.5)])
+                                                                damping_ratio=0.5),
+                                            USDExportParameters(physx_solver_type="PGS", contact_stiffness=200.0, contact_damping=2.0, max_joint_velocity=3000.0)])
     def test_settings_survive_the_c_struct(self, parameters):
         back = USDExportParameters._from_c(parameters._to_c())
-        for name in ("leaf_segments", "leaf_bending_stiffness", "segmented_leaf_objIDs", "petiole_elastic_modulus", "gravity_preload", "damping_ratio", "fruit_mass"):
+        for name in ("leaf_segments", "leaf_bending_stiffness", "segmented_leaf_objIDs", "petiole_elastic_modulus", "gravity_preload", "damping_ratio", "physx_solver_type", "contact_stiffness", "contact_damping", "max_joint_velocity", "fruit_mass"):
             expected = getattr(parameters, name)
             assert getattr(back, name) == (pytest.approx(expected) if isinstance(expected, float) else expected), name
 
@@ -94,6 +95,11 @@ class TestLeafSettings:
         ({"segmented_leaf_objIDs": [1.5]}, "segmented_leaf_objIDs"),
         ({"gravity_preload": "yes"}, "gravity_preload"),
         ({"damping_ratio": float("inf")}, "damping_ratio"),
+        ({"physx_solver_type": "pgs"}, "physx_solver_type"),
+        ({"physx_solver_type": 1}, "physx_solver_type"),
+        ({"contact_stiffness": -1.0}, "contact_stiffness"),
+        ({"contact_damping": float("nan")}, "contact_damping"),
+        ({"max_joint_velocity": "fast"}, "max_joint_velocity"),
     ])
     def test_bad_settings_are_named(self, kwargs, match):
         with pytest.raises(ValueError, match=match):
@@ -221,6 +227,34 @@ class TestLeafArticulation:
                      lambda: plants.getPlantLeafObjectIDsNearFruit(plant, 0.1)):
             with pytest.raises(NotImplementedError, match="1.3.102.*rebuild"):
                 call()
+
+    def test_links_are_at_their_centers_of_mass(self, context, strawberry):
+        """The origin of a leaf is the center of its surface, not the average of its vertices, many of which are in the stalk of a leaflet"""
+        plants, plant = strawberry
+        leaves = [link for link in plants.getPlantArticulation(plant).links if link.type == PlantArticulationLinkType.LEAF]
+        for link in leaves:
+            moment, area = np.zeros(3), 0.0
+            for UUID in context.getObjectPrimitiveUUIDs(link.source_objID):
+                if context.doesPrimitiveDataExist(UUID, "object_label") and context.getPrimitiveData(UUID, "object_label") == "petiolule":
+                    continue
+                a = context.getPrimitiveArea(UUID)
+                moment += a * np.mean([array(v) for v in context.getPrimitiveVertices(UUID)], axis=0)
+                area += a
+            assert array(link.position) == pytest.approx(moment / area, abs=2e-4)
+
+    def test_usd_file_states_centers_of_mass_and_push_settings(self, strawberry, tmp_path):
+        plants, plant = strawberry
+        plain, pushed = tmp_path / "plain.usda", tmp_path / "pushed.usda"
+        plants.writePlantStructureUSD(plant, plain)
+        plants.writePlantStructureUSD(plant, pushed, physx_solver_type="PGS", solver_position_iterations=8, contact_stiffness=200, contact_damping=2, max_joint_velocity=3000)
+        plain, pushed = plain.read_text(), pushed.read_text()
+        for text in (plain, pushed):
+            assert text.count("physics:centerOfMass = (0, 0, 0)") == text.count('"PhysicsRigidBodyAPI"') > 100
+        assert 'solverType = "TGS"' in plain and "compliantContact" not in plain and "maxJointVelocity" not in plain
+        assert 'solverType = "PGS"' in pushed and "compliantContactStiffness = 200" in pushed and "compliantContactDamping = 2" in pushed
+        assert pushed.count("physxJoint:maxJointVelocity = 3000") == pushed.count("physxJoint:armature")
+        fruit = sum(link.type == PlantArticulationLinkType.FRUIT for link in plants.getPlantArticulation(plant).links)
+        assert pushed.count("PhysicsMaterials/WoodMaterial>") == fruit > 0, "only fruit keep rigid contact"
 
     def test_unknown_plant_raises(self, strawberry):
         plants, _ = strawberry

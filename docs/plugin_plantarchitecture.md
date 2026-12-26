@@ -3464,6 +3464,24 @@ The stiffnesses above are placeholders that show the units, not measurements for
 - **Damping.** Soft petioles that carry much weight can sway for several seconds after they are let go. `damping_ratio` damps each joint for the weight beyond it: 0.5 settles a leaf within a swing or two.
 - **Limits.** The blade bends along its length but does not fold about its midrib. Only leaves built by the default leaf prototype can be divided; leaves read from an OBJ file or built by a custom prototype function stay in one piece, and a warning gives their number.
 
+### Plants That Are Pushed in PhysX {#PlantArchPushedPlants}
+
+When a robot pushes a plant, PhysX's TGS solver can diverge within a single step and throw the plant apart, whether or not its leaves bend. In IsaacSim 6.1, 93 of 984 strawberry and cherry tomato plants pushed along varied paths at 120 steps per second did so with TGS, 32 iterations and rigid contact, and 8 with these settings (helios-core 1.3.102):
+
+```python
+plantarch.writePlantStructureUSD(
+    plant_id, "strawberry.usda",
+    physx_solver_type="PGS",
+    solver_position_iterations=8,    # more iterations do not help when the solver diverges
+    contact_stiffness=200,           # N/m; slightly soft contact on everything but fruit
+    contact_damping=2,               # N s/m
+    max_joint_velocity=3000,         # degrees/s, well above what a pushed leaf reaches
+    physics_steps_per_second=120,    # 60 is not enough for plants that are pushed
+)
+```
+
+A stage that references the plant has its own physics scene, so set its `physxScene:solverType` to `PGS` as well. A plant still diverges now and then, so reset a simulation in which any link moves faster than about 20 m/s.
+
 ### Articulation Without a File
 
 `getPlantArticulation(plant_id, ...)` (helios-core 1.3.98) builds the same links and joints that `writePlantStructureUSD()` exports and returns them as a `PlantArticulation`, so a physics engine can be driven directly from Python. It takes the same physical parameters as `writePlantStructureUSD()`. Each `PlantArticulationLink` has a name, type (internode, petiole, peduncle, leaf, fruit or flower), parent link index (every parent precedes its children), center-of-mass position, orientation quaternion `(qw, qx, qy, qz)`, capsule radius and half length, mass, principal inertia, source object ID, and the `PlantJointID` of the skeleton joint that carries it (see [Re-posing a Grown Plant](#PlantArchPose)); a flower or fruit link names its own `PEDICEL` joint (helios-core 1.3.101+; before, its peduncle joint). Each `PlantArticulationJoint` gives the parent and child link indices, the anchor in each link's frame, and the stiffness, damping and armature.

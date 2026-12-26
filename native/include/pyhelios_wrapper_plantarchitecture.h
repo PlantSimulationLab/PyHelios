@@ -46,6 +46,10 @@ typedef struct {
     float petiole_elastic_modulus;
     int gravity_preload;
     float damping_ratio;
+    int physx_solver_type; // 0 for "TGS", 1 for "PGS"
+    float contact_stiffness;
+    float contact_damping;
+    float max_joint_velocity;
 } PyHeliosUSDExportParameters;
 
 #ifdef __cplusplus

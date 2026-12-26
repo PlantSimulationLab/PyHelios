@@ -16,6 +16,11 @@
 - Fixed leaves and fruit missing from `writePlantStructureUSD()` and `getPlantArticulation()` on plants with a compressed crown, such as strawberry
 - Fixed leaflets, flowers and fruit pivoting at the wrong point in `writePlantStructureUSD()` and `getPlantArticulation()`; each now hangs from where it grows
 - Fixed masses in the file written by `writePlantStructureUSD()` being rounded to the nearest milligram
+- Fixed the center of mass and inertia of leaves, flowers and fruit in `writePlantStructureUSD()` and `getPlantArticulation()`, which was centimeters off for many leaflets and fruit
+- `writePlantStructureUSD()` now writes the center of mass of every link, which PhysX had taken from the collision shape
+- Added `physx_solver_type`, `contact_stiffness`, `contact_damping` and `max_joint_velocity` to `writePlantStructureUSD()`, which make it rarer for PhysX to throw a pushed plant apart
+- The default `armature_stability_ratio` is now 1 instead of 8, at which PhysX does not hold plants up
+- Fixed the display mesh of peduncles in the file written by `writePlantStructureUSD()`, which was drawn away from the peduncle
 
 ## Physics Engine
 - Leaves divided with `USDExportParameters.leaf_segments` bend in the simulation, and their Context meshes bend with them
