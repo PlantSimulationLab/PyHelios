@@ -4,7 +4,8 @@ getPlantArticulation() and USDExportParameters, getPlantLeafObjectIDsNearFruit()
 and mesh binding.
 """
 
-import math
+import dataclasses
+import inspect
 
 import numpy as np
 import pytest
@@ -79,7 +80,7 @@ class TestLeafSettings:
     @pytest.mark.parametrize("parameters", [USDExportParameters(), USDExportParameters(segmented_leaf_objIDs=[], fruit_mass=0.125),
                                             USDExportParameters(leaf_segments=4, leaf_bending_stiffness=0.25, segmented_leaf_objIDs=[3, 5], petiole_elastic_modulus=2.0 ** 26, gravity_preload=True,
                                                                 damping_ratio=0.5),
-                                            USDExportParameters(physx_solver_type="PGS", contact_stiffness=200.0, contact_damping=2.0, max_joint_velocity=3000.0)])
+                                            USDExportParameters(physx_solver_type="TGS", contact_stiffness=0.0, contact_damping=0.5, max_joint_velocity=0.0)])
     def test_settings_survive_the_c_struct(self, parameters):
         back = USDExportParameters._from_c(parameters._to_c())
         for name in ("leaf_segments", "leaf_bending_stiffness", "segmented_leaf_objIDs", "petiole_elastic_modulus", "gravity_preload", "damping_ratio", "physx_solver_type", "contact_stiffness", "contact_damping", "max_joint_velocity", "fruit_mass"):
@@ -104,6 +105,13 @@ class TestLeafSettings:
     def test_bad_settings_are_named(self, kwargs, match):
         with pytest.raises(ValueError, match=match):
             USDExportParameters(**kwargs)._to_c()
+
+    @pytest.mark.parametrize("method", [PlantArchitecture.writePlantStructureUSD, PlantArchitecture.getPlantArticulation])
+    def test_keyword_defaults_are_those_of_the_settings(self, method):
+        settings = {f.name: f.default for f in dataclasses.fields(USDExportParameters)}
+        keywords = {name: p.default for name, p in inspect.signature(method).parameters.items() if name in settings}
+        assert len(keywords) > 15
+        assert keywords == {name: settings[name] for name in keywords}
 
     @pytest.mark.parametrize("name", ["hinge_axis", "spring_preload"])
     def test_hinge_vectors_must_be_vec3(self, name):
@@ -245,11 +253,12 @@ class TestLeafArticulation:
     def test_usd_file_states_centers_of_mass_and_push_settings(self, strawberry, tmp_path):
         plants, plant = strawberry
         plain, pushed = tmp_path / "plain.usda", tmp_path / "pushed.usda"
-        plants.writePlantStructureUSD(plant, plain)
-        plants.writePlantStructureUSD(plant, pushed, physx_solver_type="PGS", solver_position_iterations=8, contact_stiffness=200, contact_damping=2, max_joint_velocity=3000)
+        plants.writePlantStructureUSD(plant, plain, physx_solver_type="TGS", solver_position_iterations=32, contact_stiffness=0, max_joint_velocity=0)
+        plants.writePlantStructureUSD(plant, pushed)
         plain, pushed = plain.read_text(), pushed.read_text()
         for text in (plain, pushed):
             assert text.count("physics:centerOfMass = (0, 0, 0)") == text.count('"PhysicsRigidBodyAPI"') > 100
+        assert "solverPositionIterationCount = 32\n" in plain and "solverPositionIterationCount = 8\n" in pushed
         assert 'solverType = "TGS"' in plain and "compliantContact" not in plain and "maxJointVelocity" not in plain
         assert 'solverType = "PGS"' in pushed and "compliantContactStiffness = 200" in pushed and "compliantContactDamping = 2" in pushed
         assert pushed.count("physxJoint:maxJointVelocity = 3000") == pushed.count("physxJoint:armature")

@@ -379,8 +379,9 @@ class USDExportParameters:
     fruit_mass: float = 0.01
     #: Mass of each flower (kg)
     flower_mass: float = 0.002
-    #: Solver position iterations (for USD export)
-    solver_position_iterations: int = 32
+    #: PhysX solver position iterations, in the USD file. PhysX runs every articulation in a scene at the highest count of any of them, and one
+    #: without a count at 32, so a robot in the scene has to be given this count too. With "TGS", use at least 32.
+    solver_position_iterations: int = 8
     #: Shortest segment length (m) of a link
     min_segment_length: float = 0.001
     #: Number of rigid segments each leaf blade is divided into along its midrib, joined by hinges. More than 1 needs
@@ -399,13 +400,13 @@ class USDExportParameters:
     damping_ratio: float = 0.0
     #: PhysX solver written to the USD file, "TGS" or "PGS". A stage that references the plant uses its own physics scene, whose
     #: physxScene:solverType then has to be set to match.
-    physx_solver_type: str = "TGS"
+    physx_solver_type: str = "PGS"
     #: Contact stiffness (N/m) of every link except fruit, in the USD file. 0 makes every contact rigid.
-    contact_stiffness: float = 0.0
+    contact_stiffness: float = 200.0
     #: Contact damping (N s/m) of every link except fruit, in the USD file; used when contact_stiffness is positive
-    contact_damping: float = 0.0
+    contact_damping: float = 2.0
     #: Cap on the speed of every joint (degrees/s), in the USD file. 0 sets no cap.
-    max_joint_velocity: float = 0.0
+    max_joint_velocity: float = 3000.0
 
     def _to_c(self) -> "plantarch_wrapper.CUSDExportParameters":
         c = plantarch_wrapper.CUSDExportParameters()
@@ -4105,7 +4106,7 @@ class PlantArchitecture:
                                leaf_mass_per_area: float = 0.05,
                                fruit_mass: float = 0.01,
                                flower_mass: float = 0.002,
-                               solver_position_iterations: int = 32,
+                               solver_position_iterations: int = 8,
                                min_segment_length: float = 0.001,
                                armature_stability_ratio: float = 1.0,
                                physics_steps_per_second: float = 60.0,
@@ -4115,10 +4116,10 @@ class PlantArchitecture:
                                segmented_leaf_objIDs: Optional[Sequence[int]] = None,
                                petiole_elastic_modulus: float = 0.0,
                                gravity_preload: bool = False,
-                               physx_solver_type: str = "TGS",
-                               contact_stiffness: float = 0.0,
-                               contact_damping: float = 0.0,
-                               max_joint_velocity: float = 0.0) -> None:
+                               physx_solver_type: str = "PGS",
+                               contact_stiffness: float = 200.0,
+                               contact_damping: float = 2.0,
+                               max_joint_velocity: float = 3000.0) -> None:
         """
         Export plant structure as a USD articulated rigid body for NVIDIA IsaacSim physics.
 
@@ -4149,7 +4150,8 @@ class PlantArchitecture:
             leaf_mass_per_area: Leaf mass per unit area (kg/m^2)
             fruit_mass: Mass per fruit (kg)
             flower_mass: Mass per flower (kg)
-            solver_position_iterations: PhysX articulation solver position iteration count
+            solver_position_iterations: PhysX articulation solver position iteration count. PhysX runs every articulation in a
+                scene at the highest count of any of them, and one without a count at 32, so give a robot in the scene this count too.
             min_segment_length: Minimum segment length (m); shorter segments are skipped
             armature_stability_ratio: Cap on each joint's own natural frequency, as a multiple of
                 the physics step rate. Lower is more stable. Must be positive.
@@ -4181,9 +4183,9 @@ class PlantArchitecture:
             Joint damping is proportional to stiffness (``damping_time_constant``), and ``damping_ratio``
             only raises it where that is less. Before helios-core 1.3.90 ``damping_ratio`` set the damping by itself.
 
-            A plant that a robot pushes can be thrown apart by PhysX in a single step. ``physx_solver_type="PGS"``,
-            ``solver_position_iterations=8``, ``contact_stiffness=200``, ``contact_damping=2``, ``max_joint_velocity=3000`` and
-            ``physics_steps_per_second=120`` made this about 10 times rarer in tests, but did not rule it out.
+            The solver settings are for plants that a robot pushes. A stage that references the plant has its own physics scene: set
+            ``physxScene:solverType`` to PGS there, give the robot the same iteration count, and run at 120 steps per second. With
+            TGS a push can throw a plant apart, and at 8 iterations plants droop by centimeters, so use at least 32 with it.
 
         Example:
             >>> plantarch.writePlantStructureUSD(plant_id, "plant.usda")
@@ -8973,7 +8975,7 @@ class PlantArchitecture:
                              leaf_mass_per_area: float = 0.05,
                              fruit_mass: float = 0.01,
                              flower_mass: float = 0.002,
-                             solver_position_iterations: int = 32,
+                             solver_position_iterations: int = 8,
                              min_segment_length: float = 0.001,
                              armature_stability_ratio: float = 1.0,
                              physics_steps_per_second: float = 60.0,

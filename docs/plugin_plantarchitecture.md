@@ -3464,23 +3464,23 @@ The stiffnesses above are placeholders that show the units, not measurements for
 - **Damping.** Soft petioles that carry much weight can sway for several seconds after they are let go. `damping_ratio` damps each joint for the weight beyond it: 0.5 settles a leaf within a swing or two.
 - **Limits.** The blade bends along its length but does not fold about its midrib. Only leaves built by the default leaf prototype can be divided; leaves read from an OBJ file or built by a custom prototype function stay in one piece, and a warning gives their number.
 
-### Plants That Are Pushed in PhysX {#PlantArchPushedPlants}
+### Plants in a PhysX Scene of Your Own {#PlantArchPushedPlants}
 
-When a robot pushes a plant, PhysX's TGS solver can diverge within a single step and throw the plant apart, whether or not its leaves bend. In IsaacSim 6.1, 93 of 984 strawberry and cherry tomato plants pushed along varied paths at 120 steps per second did so with TGS, 32 iterations and rigid contact, and 8 with these settings (helios-core 1.3.102):
+The solver settings in the file were chosen for plants that a robot pushes (helios-core 1.3.102). Some of them belong to the physics scene, and a stage that references the plant has its own, so set these there:
 
-```python
-plantarch.writePlantStructureUSD(
-    plant_id, "strawberry.usda",
-    physx_solver_type="PGS",
-    solver_position_iterations=8,    # more iterations do not help when the solver diverges
-    contact_stiffness=200,           # N/m; slightly soft contact on everything but fruit
-    contact_damping=2,               # N s/m
-    max_joint_velocity=3000,         # degrees/s, well above what a pushed leaf reaches
-    physics_steps_per_second=120,    # 60 is not enough for plants that are pushed
-)
-```
+- **Solver.** Set `physxScene:solverType` to `PGS`. With TGS, a push can throw a plant apart within a single step, whether or not its leaves bend, and leaves sag by about a centimeter.
+- **Iterations.** PhysX runs every articulation in the scene at the highest position iteration count of any of them, and one without a count at 32. Give the robot the plant's count (`solver_position_iterations`, 8 by default), or the scene runs at the robot's. At 8, steps took 2.6 to 2.9 times less time than at 32. If the scene has to use TGS, use at least 32 for the plants: at 8 they droop by centimeters.
+- **Step rate.** Use 120 steps per second, and set `physics_steps_per_second=120` to match. 60 is not enough for plants that are pushed.
 
-A stage that references the plant has its own physics scene, so set its `physxScene:solverType` to `PGS` as well. A plant still diverges now and then, so reset a simulation in which any link moves faster than about 20 m/s.
+In IsaacSim 6.1, strawberry and cherry tomato plants were pushed along varied paths at 120 steps per second, with this many blowing up (a link passing 20 m/s, or a position that is not finite):
+
+| Settings | Plants that blew up |
+|---|---|
+| TGS, 32 iterations, rigid contact, no joint speed cap | 193 of 1968 |
+| PGS, 32 iterations, and the default contact and joint speed cap | 15 of 1968 |
+| PGS, 8 iterations, and the default contact and joint speed cap | 0 of 608 |
+
+Leaves sagged by at most 5 mm with PGS at 8 iterations, and by less at 32. A plant can still blow up now and then, so reset a simulation in which any link moves faster than about 20 m/s.
 
 ### Articulation Without a File
 
