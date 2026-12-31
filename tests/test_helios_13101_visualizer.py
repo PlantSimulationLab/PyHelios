@@ -14,7 +14,7 @@ import struct
 
 import pytest
 
-from pyhelios import Context
+from pyhelios import Context, Global
 from pyhelios.Visualizer import (
     Visualizer,
     VisualizerError,
@@ -567,6 +567,24 @@ class TestVisualizer13101PathTracing:
         output = tmp_path / "sun.png"
         _render_cpu(vis, output, exposure_stops=-6.0, view_transform=PathTraceViewTransform.STANDARD,
                     pixel_filter=PathTracePixelFilter.BOX)
+
+    def test_light_sources_light_the_render(self, scene, tmp_path):
+        """Without sky or sun the picture is black, until a light source over the scene is on."""
+        _, vis, _ = scene
+        vis.setPathTraceSkyUniform(RGBcolor(0, 0, 0), 0.0)
+
+        def brightest() -> float:
+            output = tmp_path / "render.exr"
+            _render_cpu(vis, output)
+            _, _, channels = Global.readEXR(output)
+            return max(float(channel.max()) for channel in channels.values())
+
+        assert brightest() == 0
+        lamp = vis.addDiskLightSource(vec3(0, 0, 3), 0.5, vec3(math.pi, 0, 0))
+        vis.setLightSourceIntensity(lamp, 100.0)
+        assert brightest() > 0.1
+        vis.disableLightSource(lamp)
+        assert brightest() == 0
 
     def test_physical_sky_with_a_separate_sun_is_an_error(self, scene, tmp_path):
         _, vis, _ = scene

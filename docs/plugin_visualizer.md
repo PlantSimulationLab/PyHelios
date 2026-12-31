@@ -703,7 +703,7 @@ As of helios-core 1.3.101, light sources of a finite size can be placed in the s
 
 **A rectangle or disk emits upward (toward +z) until it is rotated**, and nothing is lit from behind its emitting face. Its `rotation` is a `vec3` of three angles in **radians**, applied about the x-, then y-, then z-axis (not a `SphericalCoord`), so `rotation=vec3(math.pi, 0, 0)` turns a panel to emit downward. A panel hung above a canopy without this rotation lights nothing below it.
 
-Each method returns an identifier that stays valid for as long as its source exists: deleting one source does not change the identifiers of the others (unlike the source identifiers of the radiation model). At most 25 light sources can exist at a time. Light sources illuminate the scene but are not themselves drawn, and they have an effect only with the `"phong"` or `"phong_shadowed"` lighting model.
+Each method returns an identifier that stays valid for as long as its source exists: deleting one source does not change the identifiers of the others (unlike the source identifiers of the radiation model). At most 25 light sources that are on can light the OpenGL view; path-traced renders take any number. Light sources illuminate the scene but are not themselves drawn, and they have an effect only with the `"phong"` or `"phong_shadowed"` lighting model.
 
 ```python
 import math
@@ -1021,7 +1021,7 @@ vis.setPathTraceSkyNishita(PathTraceNishitaSky(dust_density=2.0))  # a little ha
 vis.renderPathTraced("canopy_sky.png", PathTraceSettings(exposure_stops=-5.0))
 ```
 
-The Visualizer's light sources (\ref LightSources) and its OpenGL lighting settings (`setLightColor()`, `setLightIntensityFactor()`, `setExposure()`, ambient colors) do not affect path-traced renders.
+The light sources that are on (\ref LightSources) light a path-traced render too, alone or together with the sky and sun; for a scene lit by them alone, give the sky a strength of 0. Their intensity is then in the units of the sun's irradiance: a surface whose whole view is filled by a source of intensity 800 receives as much light as a sun of 800 W/m\f$^2\f$ gives it from straight above. A source is also seen, as a shape of its brightness, from the side it emits to. The OpenGL lighting settings (`setLightColor()`, `setLightIntensityFactor()`, `setExposure()`, ambient colors) do not affect path-traced renders.
 
 ### Materials {#PathTraceMaterials}
 

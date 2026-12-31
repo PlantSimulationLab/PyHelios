@@ -3663,7 +3663,7 @@ class Visualizer:
         does only when its intensity is (d/R)**2. A small source that is to light a scene from a distance
         therefore needs a large intensity; set it with :meth:`setLightSourceIntensity`.
 
-        At most 25 light sources can exist at a time.
+        At most 25 sources that are on can light the OpenGL view; :meth:`renderPathTraced` takes any number.
 
         Args:
             position: Center of the sphere
@@ -3699,7 +3699,7 @@ class Visualizer:
 
         The intensity (default 1, set with :meth:`setLightSourceIntensity`) is the brightness of the
         panel's surface; see :meth:`addSphereLightSource` for what that means for a small or distant source.
-        At most 25 light sources can exist at a time.
+        At most 25 sources that are on can light the OpenGL view; :meth:`renderPathTraced` takes any number.
 
         Args:
             position: Center of the rectangle
@@ -3735,7 +3735,8 @@ class Visualizer:
         are those of the radiation model's ``addDiskRadiationSource()``.
 
         The intensity (default 1, set with :meth:`setLightSourceIntensity`) is the brightness of the disk's
-        surface; see :meth:`addSphereLightSource`. At most 25 light sources can exist at a time.
+        surface; see :meth:`addSphereLightSource`. At most 25 sources that are on can light the OpenGL view;
+        :meth:`renderPathTraced` takes any number.
 
         Args:
             position: Center of the disk
@@ -4029,6 +4030,10 @@ class Visualizer:
         :meth:`setLightIntensityFactor` does not scale the light sources; :meth:`setExposure` brightens or
         darkens the whole image.
 
+        In a path-traced render (:meth:`renderPathTraced`) the intensity is in the units of the irradiance of
+        :meth:`setPathTraceSun`: a surface whose whole view is filled by a source of intensity 800 receives as
+        much light as a sun of 800 W/m^2 gives it from straight above.
+
         Args:
             light_id: Identifier of the light source
             intensity: Surface brightness of the source (default 1). Must not be negative.
@@ -4086,8 +4091,8 @@ class Visualizer:
         """
         Turn a light source off without deleting it.
 
-        A source that is off gives no light and costs nothing to draw. Its position, size, color,
-        intensity and identifier are kept, and it still counts toward the 25 light sources that can exist.
+        A source that is off gives no light, costs nothing to draw and does not count toward the 25 that can
+        light the OpenGL view. Its position, size, color, intensity and identifier are kept.
 
         Args:
             light_id: Identifier of the light source
@@ -4409,12 +4414,14 @@ class Visualizer:
         :meth:`buildContextGeometry` first; :meth:`plotUpdate` is not needed. Surfaces are thin two-sided
         sheets with their color as albedo: a glossy dielectric coat over a diffuse layer that reflects and,
         optionally, transmits light. They are lit by the sky (:meth:`setPathTraceSkyUniform`, white with
-        strength 1 by default, or :meth:`setPathTraceSkyNishita`) and the sun (:meth:`setPathTraceSun`, or
-        the sun of the physical sky), including light reflected and transmitted between surfaces.
+        strength 1 by default, or :meth:`setPathTraceSkyNishita`), the sun (:meth:`setPathTraceSun`, or
+        the sun of the physical sky) and the light sources that are on (:meth:`addSphereLightSource` and the
+        like), including light reflected and transmitted between surfaces. A light source is also seen, as a
+        shape of its brightness. For a scene lit by light sources alone, give the sky a strength of 0.
         :meth:`enableSmoothShading` / :meth:`disableSmoothShading` and :meth:`disableNormalMaps` apply here
-        as in the OpenGL view. The light sources (:meth:`addSphereLightSource` and the like) and the OpenGL
-        lighting settings (:meth:`setLightColor`, :meth:`setLightIntensityFactor`, :meth:`setExposure`,
-        ambient colors) do not affect path-traced renders; only the light direction is shared.
+        as in the OpenGL view. The OpenGL lighting settings (:meth:`setLightColor`,
+        :meth:`setLightIntensityFactor`, :meth:`setExposure`, ambient colors) do not affect path-traced
+        renders; the light direction and the light sources are shared.
 
         The coat and transmission are set per material with Context material data, via
         ``Context.setMaterialData(material_label, label, value)``; every label is optional:
